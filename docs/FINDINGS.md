@@ -1915,7 +1915,7 @@ answer* as *the client having been told*.
   which moved the test's pause from before the write to after it. The numbers, not the version,
   are what settled it — so measure the old binary before believing the new one.
 
-## Absence is not a fault: one unmapped record-not-found took a whole user's room list down (2026-11-28, fix pending release)
+## Absence is not a fault: one unmapped record-not-found took a whole user's room list down (2026-11-28, v0.2.28)
 
 A `POST /_matrix/client/v4/sync` that failed with `500 M_UNKNOWN: internal server error` in the
 lab reproduced in 240 ms locally, and one row of one room was the cause.
@@ -1942,3 +1942,19 @@ lab reproduced in 240 ms locally, and one row of one room was the cause.
   redact anything on Lattice — see [TODO.md](TODO.md). The service refuses to append a redaction
   of an unknown event, which is right for a client, so the compat test writes the row a peer may
   leave behind straight through `EventRepo.Create`.
+
+### Reading it live, and what the log can and cannot prove (2026-11-28, v0.2.28)
+
+- **Timing is the tell.** The three dangling redactions arrived at 18:25 and 18:33 UTC; the first
+  500 for `/_matrix/client/v4/sync` is minutes later, 61 of them in the hour before the fix was
+  deployed and zero in the minutes after. Before that day the log holds none. A fault that starts
+  when a room's data arrives is a data fault, whatever the client was changed to that week.
+- **The request log only holds failures**, so "no lines since the restart" is not "no traffic".
+  The store that proves a client is being answered is `sliding_sync_connections`: `last_pos` and
+  `ack_pos` advance only on a successful build, so read those before believing an empty log.
+- **The room's owner was one account.** `users` holds exactly one row on this server, so a fault in
+  a room that one of them is in is a fault in everyone's room list — which is why the fatal answer
+  was expensive here and would be anywhere.
+- **A health probe may leave an account behind; deactivation does not.** Register, exercise,
+  `POST /account/deactivate`: the user row is gone afterwards, its rooms with it, and `users` is
+  back to the count it had before. Worth knowing before a check is left in the database.
