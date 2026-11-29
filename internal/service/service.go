@@ -179,6 +179,19 @@ func New(db *persist.Database, serverName string, tokens *auth.TokenService, opt
 	if err := s.RepairDefaultPushRules(context.Background()); err != nil {
 		return nil, err
 	}
+	// Every timeline this server reads is sorted by a position it counts for itself, and the
+	// events written before that column existed have none - which would sort a room's whole past
+	// before anything counted. So the positions are counted once, here, the way the schema is
+	// brought up when the database is opened.
+	if err := s.RepairTopoPositions(context.Background()); err != nil {
+		return nil, err
+	}
+	// Which event is a leaf is read off a table rather than off the graph, because the read is on
+	// the path of every send - and a table that is only ever added to drifts into a set of
+	// branches that stops matching the graph it names.
+	if err := s.RepairGraphLeaves(context.Background()); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 

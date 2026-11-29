@@ -75,12 +75,16 @@ func (s *Service) HandleSendTransaction(ctx context.Context, peer, txnID string,
 	}
 
 	results := make(federation.PDUResults, len(txn.PDUs))
+	// What a peer brought is counted per room on the way in, so the line below can name the
+	// rooms rather than a number.
+	accepted := make(map[string]int, len(txn.PDUs))
 	for _, pdu := range txn.PDUs {
 		eventID, problem := s.queuePDU(ctx, peer, txn.TxnID, pdu)
 		if problem != "" {
 			results[eventID] = federation.PDUResult{Error: problem}
 			continue
 		}
+		accepted[roomOfPDU(pdu, "", "")]++
 		results[eventID] = federation.PDUResult{}
 	}
 
@@ -98,6 +102,20 @@ func (s *Service) HandleSendTransaction(ctx context.Context, peer, txnID string,
 		ReceivedTS: s.NowMS(),
 	}); err != nil {
 		return nil, matrix.ErrInternal(err)
+	}
+	// A room's events arriving is the one federation fact an operator needs and never saw.
+	// Refusals were logged and acceptances were not, so "the room shows nothing" could only be
+	// answered by somebody else's logs: a peer that delivered and a peer that never tried looked
+	// the same from here. Receipts and device lists are left out of it, because those arrive by
+	// the minute and would bury the line that matters.
+	if len(accepted) > 0 {
+		rooms := make([]string, 0, len(accepted))
+		events := 0
+		for roomID, count := range accepted {
+			rooms = append(rooms, fmt.Sprintf("%s (%d)", roomID, count))
+			events += count
+		}
+		log.Printf("federation: %s delivered %d event(s) in %d room(s): %s", peer, events, len(rooms), strings.Join(rooms, ", "))
 	}
 	s.Notify()
 	return answer, nil

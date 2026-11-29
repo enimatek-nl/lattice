@@ -125,6 +125,10 @@ func (s *Service) AppendEvent(ctx context.Context, draft *EventDraft) (*persist.
 			event.IsState = true
 		}
 		event.RelatesTo, event.RelType = relationOf(content)
+		// An event made here cites the room's own leaves, so its place in the graph is counted
+		// from them like any other: the depth this server wrote for it is a claim its peers may
+		// or may not believe, and the position is what the room's timelines are read in.
+		event.TopoPos = topoPosition(events, draft.RoomID, packet.prevIDs, event.Depth)
 		if err := events.Create(event); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
@@ -159,6 +163,7 @@ func (s *Service) AppendEvent(ctx context.Context, draft *EventDraft) (*persist.
 			EventID:        event.EventID,
 			Depth:          event.Depth,
 			OriginServerTS: event.OriginServerTS,
+			TopoPos:        event.TopoPos,
 		}); err != nil {
 			return fmt.Errorf("advance the graph leaves: %w", err)
 		}

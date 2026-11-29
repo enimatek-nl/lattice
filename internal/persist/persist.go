@@ -196,7 +196,8 @@ func seedForwardExtremities(gdb *gorm.DB) error {
 			continue
 		}
 		var newest Event
-		if err := gdb.Where("room_id = ? AND stream_pos = ?", row.RoomID, row.StreamPos).
+		if err := gdb.Select("event_id, room_id, stream_pos, depth, origin_server_ts, topo_pos").
+			Where("room_id = ? AND stream_pos = ?", row.RoomID, row.StreamPos).
 			First(&newest).Error; err != nil {
 			if IsNotFound(err) {
 				continue
@@ -208,6 +209,7 @@ func seedForwardExtremities(gdb *gorm.DB) error {
 			EventID:        newest.EventID,
 			Depth:          newest.Depth,
 			OriginServerTS: newest.OriginServerTS,
+			TopoPos:        newest.TopoPos,
 		}).Error; err != nil {
 			return err
 		}

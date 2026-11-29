@@ -124,7 +124,28 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       this server does not make: a member who joined after the events were written is entitled to
       them under `shared`, and nothing asks a peer for them. Same family as the gap-filling line
       below, one floor down (queue C).
-- [ ] **A timeline is ordered by when it arrived, not by where it sits in the graph.** Measured
+- [x] **The table of graph leaves had drifted so far that every message this server sent forked the
+      room again.** Closed 2026-11-29. `forward_extremities` is the set a new event cites in its
+      `prev_events`, and it is only ever added to: a row is retired when a later event cites it
+      *in that same write*, so every path that stores an event beside that write — the state a join
+      handed over, an event named as somebody's authority, an outlier promoted into the timeline —
+      leaves the row behind. Measured on a copy of the live database: **248 rows for four rooms,
+      156 of them naming an event another event in this server's own store cites, 89 naming an
+      outlier or a rejected event**; in `#iaa` the table held 245 rows and of the 20 a new event
+      cited, **19 were superseded events and 1 a real leaf**. So every message `@tim` sent arrived
+      at the other servers with 20 predecessors of which 19 were already in the room's past, and
+      every server had to place it inside a fork — which is what the reporter saw as messages
+      appearing in a random place in the channel, and what the log showed as 21 forward extremities,
+      more than the 20 an event can cite. Three changes: `RepairGraphLeaves` rebuilds the table from
+      the graph on start (measured on that copy: 248 rows to 5, 0 stale, 0 outliers), the promoted
+      outlier branch of `storeIncomingPDU` advances the leaves like every other write, and leaves
+      are read in this server's own counted order rather than by the `depth` a sender claimed.
+      Covered by `TestGraphLeavesAreRebuiltFromTheGraph` and
+      `TestGraphLeavesOfAHandwrittenLeafSurviveASecondStart`: without the repair that test builds a
+      message on `["$outlier","$root"]`, with it on `["$second"]`. What this does *not* do: the room
+      still has two real leaves, and closing a fork needs state resolution over the graph, which
+      stays in the queue below.
+- [x] **A timeline is ordered by when it arrived, not by where it sits in the graph.** Closed 2026-11-29: `events` carries `TopoPos`, this server's own count of where an event sits (`internal/service/topo.go`), counted on both append paths and counted once for the rows already on disk by `RepairTopoPositions`. `History`, `TimelineFor` and `TimelineUntil` now order by `topo_pos, stream_pos`, and where no predecessor is held the fallback is the claimed `depth`, exactly as sketched below. Two traps: GORM leaves a zero field out of the INSERT, so a `topo_pos` column without `default:0` arrives NULL on a row written before the repair, and NULL is not 0 to `topo_pos = 0` — measured on a copy of the live database, where the first version counted 0 of 569 events and the fixed one counts all 569. Measured
       2026-11-28 against the live server and the deployed tag v0.2.27, in `#iaa`
       (`!hezPjQIMauLaKRxQvc:cluephone.org`), where `@tim:lattice.cybertim.net` had just rejoined.
       `EventRepoImpl.History` — which answers `/messages`, and `/relations` and `/threads` through
@@ -173,8 +194,13 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       fix. Grep the class:
       `matrix.ErrInternal(err)` around a `Get`/`GetInRoom`/`Content` call is a missing row turned
       into a fault; `persist.IsNotFound` is the mapping (FINDINGS.md).
-- [ ] **A departed member comes back when state arrives out of order, and then their server keeps
-      receiving the room.** `room_memberships` is written in arrival order, so of two member events
+- [x] **A departed member comes back when state arrives out of order, and then their server keeps
+      receiving the room.** Closed 2026-11-29 with the position above: `stateTakes` compares the arriving
+      event's graph position with the position of what the room holds for that key, an older arrival
+      leaves the state alone and says so in the log, and a side effect runs only for a membership that
+      took. The four members named below are still held wrong on the live database: the repair counts
+      positions, it does not re-decide state already settled, and re-deciding it is state resolution.
+ `room_memberships` is written in arrival order, so of two member events
       for one user the one that arrives last wins, not the one that is newer in the graph. Measured
       in that same room: `@xiro:rixo.nl` (leave at 03-02, join at 03-01) is held as `join`;
       `@sander:tessera.oele.net` (leave 11-06, and a leave and a join both stamped 10-29 13:57) is
@@ -188,7 +214,7 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       while it has at least one member with `join`. Shape of the fix: what the state is after an event
       comes out of state resolution over the graph, not out of which write arrived last - the same
       topological position the item above needs, and the reason asaroton gives for the same rule.
-- [ ] **Nothing says a room arrived.** An accepted inbound `/send` transaction is applied without a
+- [x] **Nothing says a room arrived.** Closed 2026-11-29: `HandleSendTransaction` prints one line per accepted transaction naming the peer, the number of events, the rooms and how many each carried — receipts and device lists folded into that line rather than logged per minute. An accepted inbound `/send` transaction is applied without a
       log line, and Caddy in front of this deployment writes no access log at all, so an operator
       watching a room that shows nothing can prove neither that a peer delivered it nor that nobody
       did. That cost three rounds of this investigation: the room's operator could see only their

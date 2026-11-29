@@ -1958,3 +1958,43 @@ lab reproduced in 240 ms locally, and one row of one room was the cause.
 - **A health probe may leave an account behind; deactivation does not.** Register, exercise,
   `POST /account/deactivate`: the user row is gone afterwards, its rooms with it, and `users` is
   back to the count it had before. Worth knowing before a check is left in the database.
+
+## A leaf table is a cache, and a cache only ever added to stops describing the graph (2026-11-29)
+
+A room showed its messages in a different order to every user but the one who sent them. The cause
+was not in the reading of the timeline; it was in the set a new event attaches to.
+
+- **What was measured, on a copy of the live database.** `forward_extremities` held 248 rows for
+  four rooms: 156 naming an event another event in this server's own `events` table cites, and 89
+  naming an outlier or a rejected event. In `#iaa` the table held 245 rows and of the 20 a new event
+  cited, 19 were superseded. Every message this server sent therefore claimed 20 predecessors, 19 of
+  them already in the room's past, and every receiving server had to place that message inside a
+  fork. The same room logged `21 forward extremities, more than the 20 an event can cite`.
+- **The shape of the bug: retire the row in the write, or never retire it.** The table is read on
+  every send, so it is kept rather than derived - but a row is removed only by the write of the
+  event that cites it. Every path that stores an event beside that write (the state a join handed
+  over, an event named as somebody's authority, an outlier promoted into the timeline) leaves a
+  phantom leaf behind, and a phantom leaf is permanent: nothing will ever cite it, because it was
+  already cited.
+- **Keep the outliers out of it, and keep the set rebuildable.** An event kept as somebody's history
+  is not a branch to build on whatever the table says, and `depth` is the sending server's own
+  number - an outlier from 2021 can name the largest depth in the room. So the leaves are read in
+  this server's counted order, and the table is rebuilt from the graph on start (`RepairGraphLeaves`,
+  versioned like the other repairs): measured on that copy, 248 rows to 5, none stale, none an
+  outlier.
+- **A cache rebuild needs the graph, and the graph is in a JSON column.** SQLite answers it with
+  `json_each` over `prev_events`, guarded by `json_valid` because `json_each` *errors* on anything
+  that is not an array. Give the walk a covering index (`room_id, prev_events`) or it reads every
+  event's signed form, which is the largest column in the table.
+- **`default:0` on a counter column is load-bearing, not decoration.** GORM omits a zero-valued
+  field from the INSERT, so a new `topo_pos` column without a default arrives NULL for every row
+  written between the migration and the repair that counts it - and `topo_pos = 0` does not match
+  NULL. Measured: 0 of 569 events counted, then, with the default and `coalesce`, 569 of 569.
+- **A probe against a copy of production is the cheapest way to know a repair works.** Open a copy
+  with `persist.NewDatabase`, build a `service.Service` over it, and the repairs run for real
+  against 569 real events in milliseconds. Nothing about the deployment is touched, and the numbers
+  are not a test fixture's numbers.
+- **`X and this server disagree about m.room.member/… from a snapshot` is a symptom of a fork, not a
+  fault of its own.** It is the gap fill refusing to let a peer's snapshot overwrite a key this
+  server already holds. As long as a room has two live leaves the two views can differ; the line is
+  worth reading as a fork counter, and closing the fork is state resolution, still unwritten.

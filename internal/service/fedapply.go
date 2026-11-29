@@ -365,7 +365,10 @@ func (s *Service) storeCitedState(pdu matrix.Object, eventID, version, roomID st
 		}); err != nil && !persist.IsDuplicate(err) {
 			return fmt.Errorf("keep the room a cited event belongs to: %w", err)
 		}
-		if err := persist.NewEventRepo(tx).Create(event); err != nil && !persist.IsDuplicate(err) {
+		events := persist.NewEventRepo(tx)
+		// Counted before the row exists, from the predecessors held at this moment.
+		event.TopoPos = topoPosition(events, roomID, idsOfPDUList(pdu, "prev_events"), event.Depth)
+		if err := events.Create(event); err != nil && !persist.IsDuplicate(err) {
 			return fmt.Errorf("keep the event a room cited: %w", err)
 		}
 		if err := persist.NewStateRepo(tx).Upsert(&persist.RoomState{
@@ -584,6 +587,10 @@ func (s *Service) storeIncomingPDU(ctx context.Context, pdu matrix.Object, event
 	joined := ""
 	err = s.db.Tx(func(tx *gorm.DB) error {
 		events := persist.NewEventRepo(tx)
+		// Where this belongs in the room is decided now, from the predecessors held at this
+		// moment: it is what every timeline read of the room sorts by, and it is what says
+		// whether this event is newer than the state it carries.
+		event.TopoPos = topoPosition(events, roomID, idsOfPDUList(pdu, "prev_events"), event.Depth)
 		if err := events.Create(event); err != nil {
 			if persist.IsDuplicate(err) {
 				// The event is already here: some other path reached it first - the state a
@@ -598,8 +605,26 @@ func (s *Service) storeIncomingPDU(ctx context.Context, pdu matrix.Object, event
 					// part of the room's state - and this arrival is the event happening here,
 					// not somebody's history of it. Outliers are kept out of a client's
 					// history, so the room would hold a hole where its own join sits.
-					if _, err := events.PromoteToTimeline(eventID, pos); err != nil {
+					promoted, err := events.PromoteToTimeline(eventID, pos)
+					if err != nil {
 						return fmt.Errorf("bring the event %s into the timeline: %w", eventID, err)
+					}
+					// An outlier that becomes a timeline event becomes a leaf too, and the
+					// leaves it cited stop being leaves. Skipping that is how a room ends up
+					// building new events on branches its own graph walked past: the events
+					// handed over by a join are stored without touching the leaves - rightly,
+					// as somebody's history is not this server's leaf - and this branch is
+					// where such an event starts being one.
+					if promoted {
+						if err := events.AdvanceForwardExtremities(roomID, idsOfPDUList(pdu, "prev_events"),
+							&persist.ForwardExtremity{
+								EventID:        eventID,
+								Depth:          event.Depth,
+								OriginServerTS: event.OriginServerTS,
+								TopoPos:        event.TopoPos,
+							}); err != nil {
+							return fmt.Errorf("advance the graph leaves of %s: %w", eventID, err)
+						}
 					}
 				}
 				return nil
@@ -614,22 +639,37 @@ func (s *Service) storeIncomingPDU(ctx context.Context, pdu matrix.Object, event
 		}
 		if event.IsState {
 			state := persist.NewStateRepo(tx)
-			if err := state.Upsert(&persist.RoomState{
-				RoomID:    roomID,
-				Type:      event.Type,
-				StateKey:  event.StateKey,
-				EventID:   event.EventID,
-				StreamPos: pos,
-				Sender:    event.Sender,
-				Content:   event.Content,
-			}); err != nil {
-				return fmt.Errorf("update the room state: %w", err)
-			}
-			if err := s.applySideEffects(tx, draft, event, pos); err != nil {
-				log.Printf("federation: the side effects of %s could not be applied: %v", event.EventID, err)
-			}
-			if event.Type == matrix.TypeMember && event.StateKey != "" && membershipIsJoin(event.Content) {
-				joined = event.StateKey
+			// An event takes a piece of state when it is newer in the graph than what the room
+			// holds for that key - not when it arrived later. A peer handing a room's past over
+			// backwards delivers a room's old member events after its new ones, and the last
+			// write to arrive would resurrect a member whose leave this server already holds.
+			// That resurrection is not cosmetic: the server they left goes back on the room's
+			// destination list and stays there, receiving a room nobody on it is in.
+			takes, heldAt := stateTakes(state, events, roomID, event)
+			if !takes {
+				log.Printf("federation: %s/%s of %s arrives at %d in the graph and the room holds %d there: the state stands",
+					event.Type, event.StateKey, roomID, event.TopoPos, heldAt)
+			} else {
+				if err := state.Upsert(&persist.RoomState{
+					RoomID:    roomID,
+					Type:      event.Type,
+					StateKey:  event.StateKey,
+					EventID:   event.EventID,
+					StreamPos: pos,
+					Sender:    event.Sender,
+					Content:   event.Content,
+				}); err != nil {
+					return fmt.Errorf("update the room state: %w", err)
+				}
+				if err := s.applySideEffects(tx, draft, event, pos); err != nil {
+					log.Printf("federation: the side effects of %s could not be applied: %v", event.EventID, err)
+				}
+				// Only a membership that took is a membership this room gained: an older join
+				// arriving after a newer leave must not announce devices for it, because the
+				// room it names did not gain a member.
+				if event.Type == matrix.TypeMember && event.StateKey != "" && membershipIsJoin(event.Content) {
+					joined = event.StateKey
+				}
 			}
 		}
 		if event.Type == matrix.TypeRedaction && redactionTargetKnown(events, roomID, event) {
@@ -641,6 +681,7 @@ func (s *Service) storeIncomingPDU(ctx context.Context, pdu matrix.Object, event
 			EventID:        event.EventID,
 			Depth:          event.Depth,
 			OriginServerTS: event.OriginServerTS,
+			TopoPos:        event.TopoPos,
 		}); err != nil {
 			return fmt.Errorf("advance the graph leaves: %w", err)
 		}

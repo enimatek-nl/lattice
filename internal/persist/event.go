@@ -16,7 +16,7 @@ import (
 // covers.
 type Event struct {
 	EventID string `json:"event_id" gorm:"uniqueIndex;size:255"`
-	RoomID  string `json:"room_id" gorm:"index:idx_event_room_stream,priority:1;index:idx_event_room_rel,priority:1;size:255"`
+	RoomID  string `json:"room_id" gorm:"index:idx_event_room_stream,priority:1;index:idx_event_room_rel,priority:1;index:idx_event_room_topo,priority:1;size:255"`
 	// StreamPos is a globally monotonic position used for sync tokens and
 	// pagination.
 	StreamPos uint64 `json:"stream_pos" gorm:"uniqueIndex;index:idx_event_room_stream,priority:2"`
@@ -27,11 +27,24 @@ type Event struct {
 	// and friends is the empty string: without this flag a client cannot tell a
 	// state event from a message, ignores the room name change, and cannot find
 	// the room version any more.
-	IsState         bool   `json:"is_state"`
-	Sender          string `json:"sender" gorm:"size:255"`
-	OriginServerTS  int64  `json:"origin_server_ts"`
-	Content         string `json:"content" gorm:"type:text"`
-	Depth           int64  `json:"depth"`
+	IsState        bool   `json:"is_state"`
+	Sender         string `json:"sender" gorm:"size:255"`
+	OriginServerTS int64  `json:"origin_server_ts"`
+	Content        string `json:"content" gorm:"type:text"`
+	Depth          int64  `json:"depth"`
+	// TopoPos is this event's place in the room's graph as *this server* counts it: one past the
+	// highest position it holds among the event's predecessors, or, when it holds none of them,
+	// the depth the sender claimed. Neither of the two obvious keys will do on its own. The depth
+	// a sender writes is the sender's own claim, and a broken or willing peer can put any number
+	// in it. Arrival order is only graph order while events happen to arrive in graph order, and
+	// a peer handing a room's past over backwards does the opposite - which is what a join into a
+	// room that lives elsewhere does. So the position is computed here, kept in the row, and is
+	// what every timeline read sorts by, with StreamPos as the tie-break.
+	// A default of 0 is not cosmetics: GORM leaves a zero field out of the INSERT, so a column
+	// without one arrives NULL on a row written between the migration and the repair pass that
+	// counts it - and NULL is not 0 to a query, which silently skips that repair for every event
+	// in the room. Rows an older build wrote do hold NULL, and the reads below coalesce those.
+	TopoPos         int64  `json:"-" gorm:"index:idx_event_room_topo,priority:2;default:0"`
 	Redacted        bool   `json:"redacted"`
 	RedactionReason string `json:"-" gorm:"size:255"`
 	// RedactionEvent holds the serialised m.room.redaction event that redacted
@@ -57,7 +70,12 @@ type Event struct {
 	// what the event *is*: in room version 3 and later the event id is the hash of the
 	// event including its prev_events and auth_events, so deriving them again later -
 	// from a graph that has moved on - would describe a different event.
-	PrevEvents string `json:"-" gorm:"type:text"`
+	//
+	// PrevEvents carries a second index column, with room_id first, so that a room's graph can
+	// be walked from a covering index: recomputing which events are leaves reads every
+	// (room_id, prev_events) pair, and without that index the read is of every event's signed
+	// form - which is the largest column in the table.
+	PrevEvents string `json:"-" gorm:"type:text;index:idx_event_room_prev,priority:2"`
 	AuthEvents string `json:"-" gorm:"type:text"`
 	// SoftFailed marks an event that did not pass its auth checks against its auth
 	// chain but is kept anyway: a later event may still cite it, and what decides the
@@ -85,12 +103,19 @@ type Event struct {
 // It is kept as rows rather than derived on the fly because deriving it means asking
 // which of a room's events are not named by any other event - a full scan of the room
 // on every send. Depth and OriginServerTS ride along so the leaves can be ordered the
-// way the specification asks, deepest first.
+// way the specification asks, deepest first, and TopoPos rides along because a claimed
+// depth is the sending server's own number: an event kept as an outlier can name the
+// largest depth in the room while sitting in a branch from 2021, and a leaf chosen on
+// that claim attaches a new message to a decade-old fork.
 type ForwardExtremity struct {
 	RoomID         string `json:"room_id" gorm:"uniqueIndex:uq_extremity_event,priority:1;index:idx_extremity_room,priority:1;size:255"`
 	EventID        string `json:"event_id" gorm:"uniqueIndex:uq_extremity_event,priority:2;size:255"`
 	Depth          int64  `json:"depth" gorm:"index:idx_extremity_room,priority:2"`
 	OriginServerTS int64  `json:"origin_server_ts" gorm:"index:idx_extremity_room,priority:3"`
+	// TopoPos is the graph position of the event this row names, copied when the row is
+	// written. It leads the order in which leaves are read, and [RepairGraphLeaves] refreshes
+	// it along with the set itself.
+	TopoPos int64 `json:"-"`
 
 	gorm.Model
 }
@@ -215,10 +240,30 @@ type EventRepo interface {
 	// in a listing.
 	ByPositions(roomID string, positions []uint64) (map[uint64]*Event, error)
 	ListByIDs(ids []string) ([]*Event, error)
-	// History returns events of a room ordered by stream position, descending
-	// when dir is "b" (backwards) and ascending when dir is "f". from is the
-	// exclusive stream position to start at.
+	// History returns events of a room ordered by their place in the graph,
+	// descending when dir is "b" (backwards) and ascending when dir is "f". from
+	// is the exclusive stream position of the event to start at; the walk itself
+	// goes through the graph, so an event that arrived late but sits early in the
+	// room is walked early.
 	History(roomID string, from uint64, dir string, limit int, notBefore uint64) ([]*Event, error)
+	// TopoPositionsOf lists the graph positions held for these events, skipping
+	// the ones this server does not hold. A caller counting where a new event
+	// belongs asks its predecessors that question.
+	TopoPositionsOf(eventIDs []string) ([]int64, error)
+	// TopoPositionOf returns the graph position of one event, and whether it is held.
+	TopoPositionOf(eventID string) (int64, bool)
+	// HighestTopoPosition is the largest graph position a room holds, or 0 when it
+	// holds no counted event yet.
+	HighestTopoPosition(roomID string) (int64, error)
+	// SetTopoPosition records a counted graph position.
+	SetTopoPosition(eventID string, topo int64) error
+	// RoomsOfCountedEvents lists the rooms holding events whose graph position was
+	// never counted, so a repair pass can walk them one room at a time.
+	RoomsNeedingTopoPositions(limit int) ([]string, error)
+	// RoomEventsForTopoRepair lists one room's events with their predecessors, in
+	// the order a walk over the graph settles: by claimed depth, then by arrival.
+	// A repair pass counts positions over that order and writes them back.
+	RoomEventsForTopoRepair(roomID string, limit int) ([]*Event, error)
 	// TimelineUntil reads a room's events in a window of the stream, oldest first, capped at
 	// the newest end: what a reader that stopped at `since` should be shown, up to and
 	// including `until`. A leave section needs exactly that bound - a former member is shown
@@ -268,6 +313,11 @@ type EventRepo interface {
 	// AdvanceForwardExtremities replaces the leaves a new event cited with the new
 	// event, so the graph has one leaf again rather than one per fork.
 	AdvanceForwardExtremities(roomID string, consumed []string, added *ForwardExtremity) error
+	// RepairGraphLeaves rebuilds the recorded leaves of every room from the graph: a row
+	// whose event another held event cites is a leaf that was walked past, and an event that
+	// nothing cites and that is in no row is a leaf nobody will build on. It returns the rows
+	// dropped and written, and it is idempotent.
+	RepairGraphLeaves() (dropped int64, written int64, err error)
 	// HistoryByTimestamp finds events around an origin_server_ts; "b" searches
 	// backwards in time, "f" forwards.
 	HistoryByTimestamp(roomID string, ts int64, dir string, limit int) ([]*Event, error)
@@ -373,27 +423,116 @@ func hiddenFromTimeline(q *gorm.DB) *gorm.DB {
 }
 
 // History implements [EventRepo].
+//
+// The walk goes through the graph. A token still names an event by its stream position, because
+// that is what a client was handed, and that event's graph position is what the page is cut at.
+// A token that names no event of this room - a sync token, or the `end` of a room this server
+// knows nothing newer about - has no graph position to speak of, and then the arrival bound is
+// all there is and does the right thing: the newest events of the room, newest first.
 func (r *EventRepoImpl) History(roomID string, from uint64, dir string, limit int, notBefore uint64) ([]*Event, error) {
 	var events []*Event
 	q := hiddenFromTimeline(r.db.Where("room_id = ?", roomID))
 	if from > 0 {
-		if dir == "f" {
+		if anchor, ok := r.topoOfStreamPos(roomID, from); ok {
+			if dir == "f" {
+				q = q.Where("topo_pos > ?", anchor)
+			} else {
+				q = q.Where("topo_pos < ?", anchor)
+			}
+		} else if dir == "f" {
 			q = q.Where("stream_pos > ?", from)
 		} else {
 			q = q.Where("stream_pos < ?", from)
 		}
 	}
 	if notBefore > 0 {
-		q = q.Where("stream_pos >= ?", notBefore)
+		if anchor, ok := r.topoOfStreamPos(roomID, notBefore); ok {
+			q = q.Where("topo_pos >= ?", anchor)
+		} else {
+			q = q.Where("stream_pos >= ?", notBefore)
+		}
 	}
-	order := "stream_pos desc"
+	order := "topo_pos desc, stream_pos desc"
 	if dir == "f" {
-		order = "stream_pos asc"
+		order = "topo_pos asc, stream_pos asc"
 	}
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
 	err := q.Order(order).Find(&events).Error
+	return events, err
+}
+
+// topoOfStreamPos answers where the event a token names sits in the graph. It is held only
+// for a stream position this room wrote, which is the difference between a token of this
+// room's walk and a token taken from the account's sync.
+func (r *EventRepoImpl) topoOfStreamPos(roomID string, streamPos uint64) (int64, bool) {
+	var event Event
+	err := r.db.Select("topo_pos").Where("room_id = ? AND stream_pos = ?", roomID, streamPos).First(&event).Error
+	if err != nil || event.TopoPos == 0 {
+		return 0, false
+	}
+	return event.TopoPos, true
+}
+
+// TopoPositionsOf implements [EventRepo].
+func (r *EventRepoImpl) TopoPositionsOf(eventIDs []string) ([]int64, error) {
+	if len(eventIDs) == 0 {
+		return nil, nil
+	}
+	var positions []int64
+	err := r.db.Model(&Event{}).Where("event_id IN ? AND topo_pos > 0", eventIDs).Pluck("topo_pos", &positions).Error
+	return positions, err
+}
+
+// TopoPositionOf implements [EventRepo].
+func (r *EventRepoImpl) TopoPositionOf(eventID string) (int64, bool) {
+	var event Event
+	err := r.db.Select("topo_pos").Where("event_id = ?", eventID).First(&event).Error
+	if err != nil || event.TopoPos == 0 {
+		return 0, false
+	}
+	return event.TopoPos, true
+}
+
+// HighestTopoPosition implements [EventRepo].
+func (r *EventRepoImpl) HighestTopoPosition(roomID string) (int64, error) {
+	var highest int64
+	err := r.db.Model(&Event{}).Where("room_id = ?", roomID).
+		Select("COALESCE(MAX(topo_pos), 0)").Scan(&highest).Error
+	return highest, err
+}
+
+// SetTopoPosition implements [EventRepo].
+func (r *EventRepoImpl) SetTopoPosition(eventID string, topo int64) error {
+	return r.db.Model(&Event{}).Where("event_id = ?", eventID).
+		Update("topo_pos", topo).Error
+}
+
+// RoomsNeedingTopoPositions implements [EventRepo].
+func (r *EventRepoImpl) RoomsNeedingTopoPositions(limit int) ([]string, error) {
+	var rooms []string
+	q := r.db.Model(&Event{}).Where("coalesce(topo_pos, 0) = 0").Distinct().Order("room_id asc").Pluck("room_id", &rooms)
+	if err := q.Error; err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(rooms) > limit {
+		rooms = rooms[:limit]
+	}
+	return rooms, nil
+}
+
+// RoomEventsForTopoRepair implements [EventRepo].
+func (r *EventRepoImpl) RoomEventsForTopoRepair(roomID string, limit int) ([]*Event, error) {
+	var events []*Event
+	q := r.db.Select("event_id", "prev_events", "depth", "origin_server_ts", "stream_pos",
+		"coalesce(topo_pos, 0) AS topo_pos").
+		Where("room_id = ?", roomID).
+		Order("depth asc, origin_server_ts asc, stream_pos asc")
+	if limit > 0 {
+		q = q.Limit(limit)
+	}
+	err := q.Find(&events).Error
 	return events, err
 }
 
@@ -404,10 +543,13 @@ func (r *EventRepoImpl) TimelineUntil(roomID string, since, until uint64, limit 
 	}
 	var events []*Event
 	q := hiddenFromTimeline(r.db.Where("room_id = ? AND stream_pos > ? AND stream_pos <= ?", roomID, since, until))
+	// Which events are in the window is a question about arrival - that is what a reader has not
+	// been shown yet. Which of them to keep when they do not fit, and in what order to hand them
+	// over, are questions about the graph.
 	if limit > 0 {
-		q = q.Order("stream_pos desc").Limit(limit)
+		q = q.Order("topo_pos desc, stream_pos desc").Limit(limit)
 	} else {
-		q = q.Order("stream_pos asc")
+		q = q.Order("topo_pos asc, stream_pos asc")
 	}
 	err := q.Find(&events).Error
 	if err != nil {
@@ -460,10 +602,14 @@ func (r *EventRepoImpl) TimelineFor(roomIDs []string, since uint64, limit int) (
 	}
 	var events []*Event
 	q := hiddenFromTimeline(r.db.Where("room_id IN ? AND stream_pos > ?", roomIDs, since))
+	// The window is the end of the room's graph, not the end of the arrival log. A peer that hands
+	// events over backwards would otherwise fill a client's window with the room's past and leave
+	// the room's newest message outside every window the client is given - which is how a room
+	// that joined successfully came to look as though nothing was ever sent in it.
 	if limit > 0 {
-		q = q.Order("stream_pos desc").Limit(limit)
+		q = q.Order("topo_pos desc, stream_pos desc").Limit(limit)
 	} else {
-		q = q.Order("stream_pos asc")
+		q = q.Order("topo_pos asc, stream_pos asc")
 	}
 	err := q.Find(&events).Error
 	if err != nil {
@@ -604,7 +750,10 @@ func (r *EventRepoImpl) RecentEventIDs(roomID string, limit int, excludeType str
 func (r *EventRepoImpl) ForwardExtremities(roomID string, limit int) ([]string, error) {
 	var ids []string
 	q := r.db.Model(&ForwardExtremity{}).Where("room_id = ?", roomID)
-	q = q.Order("depth desc, origin_server_ts desc, event_id desc")
+	// This server's own count of where a leaf sits leads, because `depth` is what the sender
+	// wrote: a row naming a stale depth makes a new event attach to a fork nobody is on, and a
+	// message sent now then lands in the middle of 2021 for every other server in the room.
+	q = q.Order("topo_pos desc, depth desc, origin_server_ts desc, event_id desc")
 	if limit > 0 {
 		q = q.Limit(limit)
 	}
@@ -625,6 +774,125 @@ func (r *EventRepoImpl) AdvanceForwardExtremities(roomID string, consumed []stri
 	}
 	added.RoomID = roomID
 	return r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(added).Error
+}
+
+// RepairGraphLeaves implements [EventRepo].
+//
+// Two wrongs are in this table when it has been written by the paths that missed a step, and the
+// graph is the only thing that can tell them apart. A row whose event is cited by another event
+// this server holds names a leaf that was walked past, and it stays wrong forever: every send
+// reads the table and never the graph. An event that nothing cites and that has no row is a leaf
+// no new event will ever attach to, which is a branch that stops growing here.
+//
+// An event kept as an outlier is not a leaf either, whatever its row says. It was stored as
+// somebody's description of their past - the state a join handed over, an event named as
+// authority - and building on it would attach what happens here to a piece of history the room
+// itself does not show its clients.
+//
+// An event that records no predecessors at all is not a leaf either, and that one is a decision
+// rather than an observation. Such a row comes from before prev_events were stored, so the graph
+// says nothing about it: taken literally, every one of them is a leaf, and a room upgraded from
+// that build would gain a fork per event in it. The rule the upgrade has always used stands - the
+// room's newest event is where the next one attaches - and [seedForwardExtremities] still writes
+// it for the rooms this walk leaves untouched.
+//
+// The walk needs SQLite's JSON1: a prev_events array is expanded with json_each, and a
+// malformed array is answered by json_valid first because json_each is an error, not an empty
+// set, on anything that is not an array.
+func (r *EventRepoImpl) RepairGraphLeaves() (int64, int64, error) {
+	// Two kinds of row are wrong in the way a table drifts: one naming an event another held
+	// event cites - a leaf that was walked past and never retired - and one naming an event this
+	// server will not build on for a reason the event itself says: kept as an outlier (somebody's
+	// history rather than what happened here), rejected, or gone.
+	result := r.db.Exec(`
+		delete from forward_extremities
+		where deleted_at is null and (
+			not exists (
+				select 1 from events e
+				where e.room_id = forward_extremities.room_id
+				  and e.event_id = forward_extremities.event_id
+				  and e.deleted_at is null
+				  and e.not_in_timeline = 0 and e.rejected_reason = ''
+			)
+			or exists (
+				select 1 from events c, json_each(coalesce(nullif(c.prev_events, ''), '[]')) j
+				where json_valid(c.prev_events)
+				  and c.room_id = forward_extremities.room_id
+				  and c.deleted_at is null
+				  and c.event_id <> forward_extremities.event_id
+				  and j.value = forward_extremities.event_id
+			)
+		)`)
+	if result.Error != nil {
+		return 0, 0, result.Error
+	}
+	dropped := result.RowsAffected
+	if err := r.db.Where("deleted_at IS NOT NULL").Unscoped().Delete(&ForwardExtremity{}).Error; err != nil {
+		return dropped, 0, err
+	}
+
+	// What is missing needs its graph position, and an event citing only predecessors this
+	// server does not hold has no counted position of its own to fall back on; the highest
+	// position in the room it belongs to is where a leaf that arrived unattached really sits.
+	type leaf struct {
+		RoomID         string
+		EventID        string
+		Depth          int64
+		OriginServerTS int64
+		TopoPos        int64
+		Highest        int64
+	}
+	var missing []leaf
+	if err := r.db.Raw(`
+		select e.room_id, e.event_id, e.depth, e.origin_server_ts,
+		       coalesce(e.topo_pos, 0) as topo_pos,
+		       (select coalesce(max(x.topo_pos), 0) from events x
+		         where x.room_id = e.room_id and x.deleted_at is null) as highest
+		from events e
+		where e.deleted_at is null and e.not_in_timeline = 0 and e.rejected_reason = ''
+		  and coalesce(e.prev_events, '') <> ''
+		  and not exists (
+		      select 1 from events c, json_each(coalesce(nullif(c.prev_events, ''), '[]')) j
+		      where json_valid(c.prev_events)
+		        and c.room_id = e.room_id and c.deleted_at is null
+		        and c.event_id <> e.event_id and j.value = e.event_id
+		  )
+		  and not exists (
+		      select 1 from forward_extremities f
+		      where f.deleted_at is null and f.room_id = e.room_id and f.event_id = e.event_id
+		  )`).Scan(&missing).Error; err != nil {
+		return dropped, 0, err
+	}
+	written := int64(0)
+	for _, row := range missing {
+		topo := row.TopoPos
+		if topo == 0 {
+			topo = row.Highest
+		}
+		record := &ForwardExtremity{
+			RoomID:         row.RoomID,
+			EventID:        row.EventID,
+			Depth:          row.Depth,
+			OriginServerTS: row.OriginServerTS,
+			TopoPos:        topo,
+		}
+		if err := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(record).Error; err != nil {
+			return dropped, written, err
+		}
+		written++
+	}
+	// The positions of the rows that stay are refreshed: they were copied from events that may
+	// have been counted after the row was written, and a leaf read at a position it no longer
+	// holds is a leaf sorted in the wrong place.
+	if err := r.db.Exec(`
+		update forward_extremities set topo_pos = (
+		    select e.topo_pos from events e
+		    where e.room_id = forward_extremities.room_id and e.event_id = forward_extremities.event_id
+		      and e.deleted_at is null
+		) where deleted_at is null`).Error; err != nil {
+		return dropped, written, err
+	}
+	return dropped, written, nil
 }
 
 // HistoryByTimestamp implements [EventRepo].
