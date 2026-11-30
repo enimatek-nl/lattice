@@ -95,6 +95,12 @@ type Event struct {
 	gorm.Model
 }
 
+// MaxForwardExtremities is how many graph leaves one room may hold, and it is the specification's
+// own ceiling: prev_events carries at most 20 ids, so a room recorded with more leaves than that
+// cannot be built on without silently citing fewer than it holds. [RepairRoomGraphLeaves] keeps
+// the deepest this many, which is also what a send cites.
+const MaxForwardExtremities = 20
+
 // ForwardExtremity records that an event is a leaf of a room's graph: no other
 // event cites it in prev_events. New events attach to the leaves, so this is the set
 // that decides where the next event goes, and the set that has to converge between
@@ -315,9 +321,13 @@ type EventRepo interface {
 	AdvanceForwardExtremities(roomID string, consumed []string, added *ForwardExtremity) error
 	// RepairGraphLeaves rebuilds the recorded leaves of every room from the graph: a row
 	// whose event another held event cites is a leaf that was walked past, and an event that
-	// nothing cites and that is in no row is a leaf nobody will build on. It returns the rows
-	// dropped and written, and it is idempotent.
+	// nothing cites and that is in no row is a leaf nobody will build on. Every room is capped
+	// at [MaxForwardExtremities]. It returns the rows dropped and written, and it is idempotent.
 	RepairGraphLeaves() (dropped int64, written int64, err error)
+	// RepairRoomGraphLeaves rebuilds one room's leaves the same way and keeps at most `keep`
+	// of them, deepest first; a `keep` of zero or less leaves the set uncapped. It is what a
+	// room needs the moment a join writes it, when the boot-time pass is long over.
+	RepairRoomGraphLeaves(roomID string, keep int) (dropped int64, written int64, err error)
 	// HistoryByTimestamp finds events around an origin_server_ts; "b" searches
 	// backwards in time, "f" forwards.
 	HistoryByTimestamp(roomID string, ts int64, dir string, limit int) ([]*Event, error)
@@ -800,13 +810,50 @@ func (r *EventRepoImpl) AdvanceForwardExtremities(roomID string, consumed []stri
 // malformed array is answered by json_valid first because json_each is an error, not an empty
 // set, on anything that is not an array.
 func (r *EventRepoImpl) RepairGraphLeaves() (int64, int64, error) {
+	// Rooms are rebuilt one at a time because the cap is a per-room rule, and a room's graph is
+	// bounded by what this server was handed for it rather than by anything global.
+	var roomIDs []string
+	if err := r.db.Model(&Event{}).Distinct().Where("deleted_at is null").Pluck("room_id", &roomIDs).Error; err != nil {
+		return 0, 0, err
+	}
+	var dropped, written int64
+	for _, roomID := range roomIDs {
+		d, w, err := r.RepairRoomGraphLeaves(roomID, MaxForwardExtremities)
+		if err != nil {
+			return dropped, written, err
+		}
+		dropped += d
+		written += w
+	}
+	// Rows an older build soft-deleted are gone outright: no read in this file sees them, and
+	// the one thing they still take part in is the unique index over room and event.
+	if err := r.db.Where("deleted_at IS NOT NULL").Unscoped().Delete(&ForwardExtremity{}).Error; err != nil {
+		return dropped, written, err
+	}
+	return dropped, written, nil
+}
+
+// RepairRoomGraphLeaves implements [EventRepo].
+//
+// The cap is not a courtesy to the database, it is the difference between a room that works and
+// one that does not. A new event cites the leaves this table names, and an event can name at most
+// [MaxForwardExtremities] predecessors, so a room recorded with more leaves than that cannot be
+// built on honestly: this server was already citing fewer than it holds, and every peer then has
+// to place what it sends inside a fork. Measured in a room joined the day this was found: 123
+// rows for 172 events, because a state snapshot arrives as events whose predecessors this server
+// does not hold, and every one of those is, read literally, a leaf.
+//
+// So the deepest `keep` are kept and the rest are dropped. Which of them are deepest is decided
+// in the same order [ForwardExtremities] reads in, so what survives is exactly what a send would
+// have cited anyway.
+func (r *EventRepoImpl) RepairRoomGraphLeaves(roomID string, keep int) (int64, int64, error) {
 	// Two kinds of row are wrong in the way a table drifts: one naming an event another held
 	// event cites - a leaf that was walked past and never retired - and one naming an event this
 	// server will not build on for a reason the event itself says: kept as an outlier (somebody's
 	// history rather than what happened here), rejected, or gone.
 	result := r.db.Exec(`
 		delete from forward_extremities
-		where deleted_at is null and (
+		where room_id = ? and deleted_at is null and (
 			not exists (
 				select 1 from events e
 				where e.room_id = forward_extremities.room_id
@@ -822,34 +869,47 @@ func (r *EventRepoImpl) RepairGraphLeaves() (int64, int64, error) {
 				  and c.event_id <> forward_extremities.event_id
 				  and j.value = forward_extremities.event_id
 			)
-		)`)
+		)`, roomID)
 	if result.Error != nil {
 		return 0, 0, result.Error
 	}
 	dropped := result.RowsAffected
-	if err := r.db.Where("deleted_at IS NOT NULL").Unscoped().Delete(&ForwardExtremity{}).Error; err != nil {
+
+	// How many rows may still be written is asked before the candidates are read, because a
+	// capped room has to choose the deepest of a crowd rather than take the crowd. An event
+	// citing only predecessors this server does not hold has no counted position of its own to
+	// fall back on, so the query ranks it by the highest position in the room it belongs to -
+	// which is where a leaf that arrived unattached really sits.
+	var held int64
+	if err := r.db.Model(&ForwardExtremity{}).Where("room_id = ? AND deleted_at IS NULL", roomID).
+		Count(&held).Error; err != nil {
 		return dropped, 0, err
 	}
-
-	// What is missing needs its graph position, and an event citing only predecessors this
-	// server does not hold has no counted position of its own to fall back on; the highest
-	// position in the room it belongs to is where a leaf that arrived unattached really sits.
+	slots := int64(-1)
+	if keep > 0 {
+		slots = int64(keep) - held
+		if slots < 0 {
+			slots = 0
+		}
+	}
+	if slots == 0 {
+		// The room already holds deeper leaves than anything written here could be.
+		return dropped, 0, r.trimRoomLeaves(roomID, keep)
+	}
 	type leaf struct {
-		RoomID         string
 		EventID        string
 		Depth          int64
 		OriginServerTS int64
-		TopoPos        int64
-		Highest        int64
+		RankPos        int64
 	}
 	var missing []leaf
-	if err := r.db.Raw(`
-		select e.room_id, e.event_id, e.depth, e.origin_server_ts,
-		       coalesce(e.topo_pos, 0) as topo_pos,
-		       (select coalesce(max(x.topo_pos), 0) from events x
-		         where x.room_id = e.room_id and x.deleted_at is null) as highest
+	query := r.db.Raw(`
+		select e.event_id, e.depth, e.origin_server_ts,
+		       (case when coalesce(e.topo_pos, 0) > 0 then e.topo_pos
+		             else (select coalesce(max(x.topo_pos), 0) from events x
+		                   where x.room_id = e.room_id and x.deleted_at is null) end) as rank_pos
 		from events e
-		where e.deleted_at is null and e.not_in_timeline = 0 and e.rejected_reason = ''
+		where e.room_id = ? and e.deleted_at is null and e.not_in_timeline = 0 and e.rejected_reason = ''
 		  and coalesce(e.prev_events, '') <> ''
 		  and not exists (
 		      select 1 from events c, json_each(coalesce(nullif(c.prev_events, ''), '[]')) j
@@ -860,21 +920,22 @@ func (r *EventRepoImpl) RepairGraphLeaves() (int64, int64, error) {
 		  and not exists (
 		      select 1 from forward_extremities f
 		      where f.deleted_at is null and f.room_id = e.room_id and f.event_id = e.event_id
-		  )`).Scan(&missing).Error; err != nil {
+		  )
+		order by rank_pos desc, e.origin_server_ts desc, e.depth desc, e.event_id desc`, roomID)
+	if slots > 0 {
+		query = query.Limit(int(slots))
+	}
+	if err := query.Scan(&missing).Error; err != nil {
 		return dropped, 0, err
 	}
 	written := int64(0)
 	for _, row := range missing {
-		topo := row.TopoPos
-		if topo == 0 {
-			topo = row.Highest
-		}
 		record := &ForwardExtremity{
-			RoomID:         row.RoomID,
+			RoomID:         roomID,
 			EventID:        row.EventID,
 			Depth:          row.Depth,
 			OriginServerTS: row.OriginServerTS,
-			TopoPos:        topo,
+			TopoPos:        row.RankPos,
 		}
 		if err := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(record).Error; err != nil {
 			return dropped, written, err
@@ -889,10 +950,27 @@ func (r *EventRepoImpl) RepairGraphLeaves() (int64, int64, error) {
 		    select e.topo_pos from events e
 		    where e.room_id = forward_extremities.room_id and e.event_id = forward_extremities.event_id
 		      and e.deleted_at is null
-		) where deleted_at is null`).Error; err != nil {
+		) where deleted_at is null and room_id = ?`, roomID).Error; err != nil {
 		return dropped, written, err
 	}
-	return dropped, written, nil
+	return dropped, written, r.trimRoomLeaves(roomID, keep)
+}
+
+// trimRoomLeaves keeps the deepest `keep` leaves of one room and drops the rest. An uncapped ask
+// is a no-op, which is what a caller with no cap means.
+func (r *EventRepoImpl) trimRoomLeaves(roomID string, keep int) error {
+	if keep <= 0 {
+		return nil
+	}
+	return r.db.Exec(`
+		delete from forward_extremities
+		where room_id = ? and deleted_at is null
+		  and event_id not in (
+		      select event_id from forward_extremities
+		      where room_id = ? and deleted_at is null
+		      order by topo_pos desc, depth desc, origin_server_ts desc, event_id desc
+		      limit ?
+		  )`, roomID, roomID, keep).Error
 }
 
 // HistoryByTimestamp implements [EventRepo].
