@@ -17,7 +17,6 @@ import (
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/power"
-	"gorm.io/gorm"
 )
 
 // A join across servers is three steps, and the middle one is the reason the other two
@@ -225,7 +224,7 @@ func (s *Service) joinThroughThisServer(ctx context.Context, transport *federati
 	// name goes in the template and so in the signed event; the server asked to take the join
 	// still decides whether it believes it.
 	authorised := s.joinAuthoriser(ctx, roomID, userID)
-	prevIDs, authIDs, depth, unsigned, err := s.joinShapeHere(ctx, roomID, userID, version, authorised)
+	prevIDs, authIDs, depth, unsigned, err := s.membershipShapeHere(ctx, roomID, userID, version, matrix.MembershipJoin, authorised, true)
 	if err != nil {
 		return nil, err
 	}
@@ -565,77 +564,6 @@ func isUnrecognized(err error) bool {
 		strings.Contains(text, "404")
 }
 
-// joinShapeHere is the join template this server would hand a peer for a room it holds: where a
-// new event attaches to the graph, which state authorises it, and the membership the join
-// replaces. The server answering make_join and a server that is in a room but does not host it
-// and finishes the join itself need the same shape, and two copies of that arithmetic drifting
-// apart is a join one server signs and every other one refuses.
-func (s *Service) joinShapeHere(ctx context.Context, roomID, userID, version, authorised string) ([]string, []string, int64, matrix.Object, error) {
-	var (
-		prevIDs  []string
-		authIDs  []string
-		depth    int64
-		unsigned matrix.Object
-	)
-	if err := s.db.Tx(func(tx *gorm.DB) error {
-		events := persist.NewEventRepo(tx)
-		leaves, err := events.ForwardExtremities(roomID, maxPrevEvents)
-		if err != nil {
-			return matrix.ErrInternal(err)
-		}
-		prevIDs = leaves
-		depth, err = depthAfter(events, roomID, prevIDs)
-		if err != nil {
-			return err
-		}
-		key := userID
-		// The membership the room holds for this user is what the join will replace, and
-		// the replacement is only legible next to what came before it: a client shown a
-		// join cannot tell an accepted invitation from a knock that was let in. The room's
-		// server is the one that knows, so it puts that in the shape it hands over - in
-		// "unsigned", which is not signed and is not part of what the joining server hashes.
-		if previous, err := persist.NewStateRepo(tx).Get(roomID, matrix.TypeMember, userID); err == nil {
-			unsigned = matrix.Object{}
-			var before matrix.Object
-			if err := matrix.DecodeContent(matrix.RawMessage(previous.Content), &before); err == nil && len(before) > 0 {
-				unsigned["prev_content"] = before
-			}
-			if previous.Sender != "" {
-				unsigned["prev_sender"] = previous.Sender
-			}
-			if len(unsigned) == 0 {
-				unsigned = nil
-			}
-		} else if !persist.IsNotFound(err) {
-			return matrix.ErrInternal(err)
-		}
-		// The membership is part of the draft because the membership decides which state
-		// the auth selection names: a join has to cite the room's join rule, and a draft
-		// without content reads as a membership change of no kind, which quietly answers
-		// make_join with an auth set the joining server's own rules then refuse.
-		// The witness belongs in the auth events. A join that names the user who vouched for it
-		// cites that user's membership as part of what authorises it, and a chain built as though
-		// the claim were not there is a chain the room's own rules refuse the next time they are
-		// read - which is not at make_join, but later, when the join is cited as authority for
-		// something else.
-		draft := matrix.Object{"membership": matrix.MembershipJoin}
-		if authorised != "" {
-			draft["join_authorised_via_users_server"] = authorised
-		}
-		authIDs, err = selectAuthEvents(persist.NewStateRepo(tx), &EventDraft{
-			RoomID:   roomID,
-			Type:     matrix.TypeMember,
-			StateKey: &key,
-			Sender:   userID,
-			Content:  matrix.Encode(draft),
-		}, version)
-		return err
-	}); err != nil {
-		return nil, nil, 0, nil, err
-	}
-	return prevIDs, authIDs, depth, unsigned, nil
-}
-
 // ServeMakeJoin answers a peer's make_join for a room this server hosts: the room
 // version, and the shape of the join event that would attach to this server's graph.
 //
@@ -645,17 +573,9 @@ func (s *Service) joinShapeHere(ctx context.Context, roomID, userID, version, au
 // a stale graph is the reason two servers then hold two histories that have to be
 // resolved later.
 func (s *Service) ServeMakeJoin(ctx context.Context, roomID, userID, peer string, versions []string) (matrix.Object, error) {
-	room, err := s.db.RoomRepo.Get(roomID)
+	room, err := s.roomForShape(ctx, roomID, peer)
 	if err != nil {
-		if persist.IsNotFound(err) {
-			return nil, matrix.ErrNotFound("this server holds no room %s", roomID)
-		}
-		return nil, matrix.ErrInternal(err)
-	}
-	if acl, err := s.roomServerACL(ctx, roomID); err != nil {
 		return nil, err
-	} else if !federation.ServerAllowed(acl, peer) {
-		return nil, matrix.ErrForbidden("this room excludes %s", peer)
 	}
 	// A name that is not a user id names no membership, so it shapes no join: the answer
 	// would be a template for a sender no server can sign for. `make_knock` and `make_leave`
@@ -687,35 +607,12 @@ func (s *Service) ServeMakeJoin(ctx context.Context, roomID, userID, peer string
 	// would be refusing after the other server had already signed an event and spent its attempt,
 	// with nothing to show for failing over to another server.
 	authorised := s.joinAuthoriser(ctx, roomID, userID)
-	prevIDs, authIDs, depth, unsigned, err := s.joinShapeHere(ctx, roomID, userID, version, authorised)
+	prevIDs, authIDs, depth, unsigned, err := s.membershipShapeHere(ctx, roomID, userID, version, matrix.MembershipJoin, authorised, true)
 	if err != nil {
 		return nil, err
 	}
-	template := matrix.Object{
-		"room_id":          roomID,
-		"type":             matrix.TypeMember,
-		"sender":           userID,
-		"state_key":        userID,
-		"origin_server_ts": s.NowMS(),
-		"depth":            depth,
-		"prev_events":      pduIDList(prevIDs),
-		"auth_events":      pduIDList(authIDs),
-		// The membership is part of the shape. A template without content is not a
-		// join waiting to be signed but a shape a peer cannot finish: gomatrixserverlib
-		// marshals the content member of its proto event and fails on an empty one, so
-		// an answer that leaves it out cannot be signed at all.
-		"content": func() matrix.Object {
-			content := matrix.Object{"membership": matrix.MembershipJoin}
-			if authorised != "" {
-				content["join_authorised_via_users_server"] = authorised
-			}
-			return content
-		}(),
-	}
-	if unsigned != nil {
-		template["unsigned"] = unsigned
-	}
-	return matrix.Object{"room_version": version, "event": template}, nil
+	return matrix.Object{"room_version": version,
+		"event": s.membershipTemplate(roomID, userID, matrix.MembershipJoin, prevIDs, authIDs, depth, unsigned, authorised)}, nil
 }
 
 // joinAuthoriser names a user this server can vouch for to authorise a restricted join: one of its

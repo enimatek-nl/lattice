@@ -11,7 +11,6 @@ import (
 	"github.com/enimatek-nl/lattice/internal/federation"
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
-	"gorm.io/gorm"
 )
 
 // A knock is a request to join that the room has to be able to see. Which is the whole
@@ -215,65 +214,22 @@ func (s *Service) sendKnock(ctx context.Context, transport *federation.Transport
 // knock that would attach to this server's graph. As with make_leave, a shape is not an
 // authorisation - the room decides when the signed event arrives.
 func (s *Service) ServeMakeKnock(ctx context.Context, roomID, userID, peer string) (matrix.Object, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	room, err := s.db.RoomRepo.Get(roomID)
+	room, err := s.roomForShape(ctx, roomID, peer)
 	if err != nil {
-		if persist.IsNotFound(err) {
-			return nil, matrix.ErrNotFound("this server holds no room %s", roomID)
-		}
-		return nil, matrix.ErrInternal(err)
-	}
-	if acl, err := s.roomServerACL(ctx, roomID); err != nil {
 		return nil, err
-	} else if !federation.ServerAllowed(acl, peer) {
-		return nil, matrix.ErrForbidden("this room excludes %s", peer)
 	}
 	if !matrix.IsUserID(userID) {
 		return nil, matrix.ErrInvalidRequest("%s is not a user this server can name", userID)
 	}
 	version := RoomVersionOf(room)
-	var (
-		prevIDs []string
-		authIDs []string
-		depth   int64
-	)
-	err = s.db.Tx(func(tx *gorm.DB) error {
-		events := persist.NewEventRepo(tx)
-		leaves, err := events.ForwardExtremities(roomID, maxPrevEvents)
-		if err != nil {
-			return matrix.ErrInternal(err)
-		}
-		prevIDs = leaves
-		depth, err = depthAfter(events, roomID, prevIDs)
-		if err != nil {
-			return err
-		}
-		authIDs, err = selectAuthEvents(persist.NewStateRepo(tx), &EventDraft{
-			RoomID:   roomID,
-			Type:     matrix.TypeMember,
-			StateKey: &userID,
-			Sender:   userID,
-			Content:  matrix.Encode(matrix.Object{"membership": matrix.MembershipKnock}),
-		}, version)
-		return err
-	})
+	// A knock names no witness, and it ends no membership the room could explain, so it is
+	// the one shape of the three that reports nothing about a membership before it.
+	prevIDs, authIDs, depth, unsigned, err := s.membershipShapeHere(ctx, roomID, userID, version, matrix.MembershipKnock, "", false)
 	if err != nil {
 		return nil, err
 	}
-	template := matrix.Object{
-		"room_id":          roomID,
-		"type":             matrix.TypeMember,
-		"sender":           userID,
-		"state_key":        userID,
-		"origin_server_ts": s.NowMS(),
-		"depth":            depth,
-		"prev_events":      pduIDList(prevIDs),
-		"auth_events":      pduIDList(authIDs),
-		"content":          matrix.Object{"membership": matrix.MembershipKnock},
-	}
-	return matrix.Object{"room_version": version, "event": template}, nil
+	return matrix.Object{"room_version": version,
+		"event": s.membershipTemplate(roomID, userID, matrix.MembershipKnock, prevIDs, authIDs, depth, unsigned, "")}, nil
 }
 
 // ServeSendKnock takes a knock event a server signed for a room this server hosts, and
