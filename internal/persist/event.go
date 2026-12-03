@@ -126,13 +126,13 @@ type ForwardExtremity struct {
 	gorm.Model
 }
 
-// decodeStringList decodes a JSON array of strings, returning nothing for a column
-// that was never filled.
 // PrevEventIDs names the graph edges of a stored event: the events this one says it was
 // built on. An id there that this server does not hold is a hole in the room's history that
 // the room itself pointed at.
 func (e *Event) PrevEventIDs() []string { return decodeStringList(e.PrevEvents) }
 
+// decodeStringList decodes a JSON array of strings, returning nothing for a column
+// that was never filled.
 func decodeStringList(raw string) []string {
 	if raw == "" {
 		return nil

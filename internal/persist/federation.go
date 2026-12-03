@@ -168,7 +168,6 @@ func (r *ReceivedPDURepoImpl) Pending(limit int) ([]*ReceivedPDU, error) {
 	return pdus, err
 }
 
-// Get implements [ReceivedPDURepo].
 // List implements [ReceivedPDURepo].
 func (r *ReceivedPDURepoImpl) List(limit int) ([]*ReceivedPDU, error) {
 	var rows []*ReceivedPDU
@@ -180,6 +179,7 @@ func (r *ReceivedPDURepoImpl) List(limit int) ([]*ReceivedPDU, error) {
 	return rows, err
 }
 
+// Get implements [ReceivedPDURepo].
 func (r *ReceivedPDURepoImpl) Get(eventID string) (*ReceivedPDU, error) {
 	var pdu ReceivedPDU
 	if err := r.db.Where("event_id = ?", eventID).First(&pdu).Error; err != nil {

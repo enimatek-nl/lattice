@@ -375,13 +375,6 @@ func withoutSignatures(object matrix.Object) matrix.Object {
 	return out
 }
 
-// ContentHashOf returns the content hash of an event in the room version it lives in.
-//
-// The difference from [ContentHash] is one property. Room versions 3 and later define
-// no event_id property at all - the id is what the reference hash comes out as, and the
-// id a client sees is added on the way out of the origin server - so a server re-checking
-// an event it received has to leave that field out, or it hashes an event nobody signed.
-// Room versions 1 and 2 carry the id, and the hash covers it.
 // RedactedForm returns the event as this server would hold it after the room version's
 // redaction algorithm: the published form of the event, with the properties the version
 // destroys gone.
@@ -393,6 +386,13 @@ func RedactedForm(event matrix.Object, roomVersion string) matrix.Object {
 	return Redact(asPublished(event, roomVersion), roomVersion)
 }
 
+// ContentHashOf returns the content hash of an event in the room version it lives in.
+//
+// The difference from [ContentHash] is one property. Room versions 3 and later define
+// no event_id property at all - the id is what the reference hash comes out as, and the
+// id a client sees is added on the way out of the origin server - so a server re-checking
+// an event it received has to leave that field out, or it hashes an event nobody signed.
+// Room versions 1 and 2 carry the id, and the hash covers it.
 func ContentHashOf(event matrix.Object, roomVersion string) ([32]byte, error) {
 	return ContentHash(asPublished(event, roomVersion))
 }
