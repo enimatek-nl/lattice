@@ -32,8 +32,10 @@
 package stateres
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/authcheck"
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -159,7 +161,7 @@ func split(g *authcheck.Graph, sets []authcheck.State) (authcheck.State, []*auth
 			out = append(out, event)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b *authcheck.Event) int { return cmp.Compare(a.ID, b.ID) })
 	return unconflicted, out
 }
 
@@ -206,7 +208,7 @@ func fullConflictedSet(g *authcheck.Graph, sets []authcheck.State, conflicted []
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b *authcheck.Event) int { return cmp.Compare(a.ID, b.ID) })
 	return dedupeEvents(out)
 }
 
@@ -380,7 +382,7 @@ func reverseTopologicalPowerOrder(g *authcheck.Graph, events []*authcheck.Event)
 	}
 	out := make([]*authcheck.Event, 0, len(events))
 	for len(ready) > 0 {
-		sort.SliceStable(ready, func(i, j int) bool { return smaller(g, creators, ready[i], ready[j]) })
+		slices.SortStableFunc(ready, func(a, b *authcheck.Event) int { return compareAuthEvents(g, creators, a, b) })
 		next := ready[0]
 		ready = ready[1:]
 		out = append(out, next)
@@ -407,7 +409,9 @@ func reverseTopologicalPowerOrder(g *authcheck.Graph, events []*authcheck.Event)
 			for id := range left {
 				candidates = append(candidates, byID[id])
 			}
-			sort.SliceStable(candidates, func(i, j int) bool { return smaller(g, creators, candidates[i], candidates[j]) })
+			slices.SortStableFunc(candidates, func(a, b *authcheck.Event) int {
+				return compareAuthEvents(g, creators, a, b)
+			})
 			out = append(out, candidates[0])
 			delete(left, candidates[0].ID)
 		}
@@ -415,19 +419,19 @@ func reverseTopologicalPowerOrder(g *authcheck.Graph, events []*authcheck.Event)
 	return out
 }
 
-// smaller compares two events by the relation the reverse topological power ordering
-// uses: sender power level (higher first), then origin_server_ts, then event id. Each
-// sender's level is read from the power levels event that event was itself authorised
-// against, which is why two events can be compared by different tables of levels.
-func smaller(g *authcheck.Graph, creators []string, x, y *authcheck.Event) bool {
-	lx, ly := senderLevel(g, creators, x), senderLevel(g, creators, y)
-	if lx != ly {
-		return lx > ly
+// compareAuthEvents orders two events by the relation the reverse topological power
+// ordering uses: sender power level (higher first), then origin_server_ts, then event id
+// - as the negative-zero-positive answer slices.SortStableFunc wants. Each sender's level
+// is read from the power levels event that event was itself authorised against, which is
+// why two events can be compared by different tables of levels.
+func compareAuthEvents(g *authcheck.Graph, creators []string, x, y *authcheck.Event) int {
+	if lx, ly := senderLevel(g, creators, x), senderLevel(g, creators, y); lx != ly {
+		return cmp.Compare(ly, lx)
 	}
-	if x.OriginServerTS != y.OriginServerTS {
-		return x.OriginServerTS < y.OriginServerTS
+	if byTS := cmp.Compare(x.OriginServerTS, y.OriginServerTS); byTS != 0 {
+		return byTS
 	}
-	return x.ID < y.ID
+	return strings.Compare(x.ID, y.ID)
 }
 
 // senderLevel reads the power level an event's sender held, from the power levels event
@@ -482,17 +486,17 @@ func roomCreatorsOf(g *authcheck.Graph) []string {
 func mainlineOrder(g *authcheck.Graph, state authcheck.State, events []*authcheck.Event) []*authcheck.Event {
 	base := mainlineOf(g, state)
 	sorted := dedupeEvents(events)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		pi, pj := mainlinePosition(g, sorted[i], base), mainlinePosition(g, sorted[j], base)
+	slices.SortStableFunc(sorted, func(a, b *authcheck.Event) int {
+		pi, pj := mainlinePosition(g, a, base), mainlinePosition(g, b, base)
 		if pi != pj {
 			// A larger position means the event's authority reaches back further, and
 			// the ordering puts that event first.
-			return pi > pj
+			return cmp.Compare(pj, pi)
 		}
-		if sorted[i].OriginServerTS != sorted[j].OriginServerTS {
-			return sorted[i].OriginServerTS < sorted[j].OriginServerTS
+		if a.OriginServerTS != b.OriginServerTS {
+			return cmp.Compare(a.OriginServerTS, b.OriginServerTS)
 		}
-		return sorted[i].ID < sorted[j].ID
+		return strings.Compare(a.ID, b.ID)
 	})
 	return sorted
 }
