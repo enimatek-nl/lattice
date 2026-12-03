@@ -1120,16 +1120,11 @@ func powerField(levels matrix.PowerLevelsContent, field string) (int64, bool) {
 // rule from the earliest implementations that version 10 did away with.
 func intValue(value any, strict bool) (int64, error) {
 	switch typed := value.(type) {
-	case int64:
-		return typed, nil
-	case int:
-		return int64(typed), nil
-	case json.Number:
-		parsed, err := typed.Int64()
-		if err != nil {
-			return 0, fmt.Errorf("is not a whole number: %s", typed.String())
-		}
-		return parsed, nil
+	case int64, int, json.Number:
+		// The shapes a decoder produces an integer in are [matrix.WholeNumber]'s;
+		// what is left here is what only this rule has: a float, and the string a
+		// pre-10 room version accepted.
+		return matrix.WholeNumber(value)
 	case float64:
 		if typed != float64(int64(typed)) {
 			return 0, fmt.Errorf("is not a whole number: %v", typed)

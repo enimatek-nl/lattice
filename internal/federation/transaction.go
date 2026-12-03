@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -81,7 +80,7 @@ func ParseTransaction(txnID string, body matrix.Object) (*Transaction, error) {
 	if !ok || origin == "" {
 		return nil, matrix.ErrBadJSON(fmt.Errorf("the transaction carries no origin server name"))
 	}
-	ts, err := exactInt(body["origin_server_ts"])
+	ts, err := matrix.WholeNumber(body["origin_server_ts"])
 	if err != nil {
 		return nil, matrix.ErrBadJSON(fmt.Errorf("the transaction's origin_server_ts %v", err))
 	}
@@ -298,26 +297,6 @@ func objectList(value any, field string, required bool) ([]matrix.Object, error)
 		out = append(out, object)
 	}
 	return out, nil
-}
-
-// exactInt reads an integer without letting it pass through a float, because
-// origin_server_ts is compared against milliseconds and a value that arrives as
-// 1.79e12 is a rounding error away from being wrong.
-func exactInt(value any) (int64, error) {
-	switch typed := value.(type) {
-	case int64:
-		return typed, nil
-	case int:
-		return int64(typed), nil
-	case json.Number:
-		parsed, err := typed.Int64()
-		if err != nil {
-			return 0, fmt.Errorf("is not a whole number: %s", typed.String())
-		}
-		return parsed, nil
-	default:
-		return 0, fmt.Errorf("is not a number: %v", value)
-	}
 }
 
 // ValidTxnID reports whether a peer's transaction id is usable as a key. It is checked
