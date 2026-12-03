@@ -657,6 +657,12 @@ func (s *Service) ServeMakeJoin(ctx context.Context, roomID, userID, peer string
 	} else if !federation.ServerAllowed(acl, peer) {
 		return nil, matrix.ErrForbidden("this room excludes %s", peer)
 	}
+	// A name that is not a user id names no membership, so it shapes no join: the answer
+	// would be a template for a sender no server can sign for. `make_knock` and `make_leave`
+	// have always said so here; the join is the one that answered.
+	if !matrix.IsUserID(userID) {
+		return nil, matrix.ErrInvalidRequest("%s is not a user this server can name", userID)
+	}
 	version := RoomVersionOf(room)
 	if len(versions) > 0 {
 		agreed := false
