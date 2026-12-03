@@ -20,7 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,7 +211,7 @@ func (s *KeySet) KeyIDs() []string {
 	for keyID := range s.Keys {
 		ids = append(ids, keyID)
 	}
-	sort.Strings(ids)
+	slices.Sort(ids)
 	return ids
 }
 

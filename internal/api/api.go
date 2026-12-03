@@ -21,7 +21,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -147,7 +146,7 @@ func New(svc *service.Service, store *auth.Store, cfg Config) *App {
 // restores it from the route table.
 func (a *App) handleUnknownEndpoint(w http.ResponseWriter, r *http.Request) {
 	if allowed := a.methodsFor(r.URL.Path); len(allowed) > 0 && !containsMethod(allowed, r.Method) {
-		sort.Strings(allowed)
+		slices.Sort(allowed)
 		w.Header().Set("Allow", strings.Join(allowed, ", "))
 		err := matrix.ErrUnrecognized("no handler for %s %s; this endpoint accepts %s",
 			r.Method, r.URL.Path, strings.Join(allowed, ", "))

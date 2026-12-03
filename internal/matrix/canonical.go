@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 )
 
@@ -141,7 +141,7 @@ func encodeCanonicalMap(out *bytes.Buffer, value map[string]any, depth int) erro
 	}
 	// Sorting Go strings compares their bytes, which for UTF-8 is the same order
 	// as comparing code points.
-	sort.Strings(keys)
+	slices.Sort(keys)
 	out.WriteByte('{')
 	for i, key := range keys {
 		if i > 0 {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,7 +177,7 @@ func patternKeys(patterns []slidingStatePattern) string {
 	for _, pattern := range patterns {
 		keys = append(keys, pattern.key())
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return strings.Join(keys, ",")
 }
 

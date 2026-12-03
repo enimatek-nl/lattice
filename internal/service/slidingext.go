@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 
 	"github.com/enimatek-nl/lattice/internal/auth"
@@ -158,7 +158,7 @@ func slidingExtensionScope(plans map[string]*slidingRoomPlan) slidingScope {
 		scope.joined[roomID] = plan.entry.membership == "join"
 		scope.order = append(scope.order, roomID)
 	}
-	sort.Strings(scope.order)
+	slices.Sort(scope.order)
 	return scope
 }
 

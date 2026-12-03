@@ -477,7 +477,7 @@ func (s *Service) DeviceListChanges(ctx context.Context, viewer string, from, to
 	if len(lists.Changed) == 0 {
 		return nil, nil
 	}
-	sort.Strings(lists.Changed)
+	slices.Sort(lists.Changed)
 	lists.Left = []string{}
 	return lists, nil
 }

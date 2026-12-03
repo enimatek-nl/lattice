@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/authcheck"
@@ -1088,7 +1087,7 @@ func (s *Service) roomHeroes(ctx context.Context, roomID string) map[string]bool
 			plain = append(plain, member.UserID)
 		}
 	}
-	sort.Strings(plain)
+	slices.Sort(plain)
 	for _, user := range plain {
 		if len(heroes) >= heroesPerRoom {
 			break
