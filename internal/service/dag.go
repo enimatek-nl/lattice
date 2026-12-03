@@ -114,11 +114,12 @@ func (s *Service) BuildPDU(ctx context.Context, tx *gorm.DB, draft *EventDraft, 
 		"prev_events":      pduIDList(prevIDs),
 		"auth_events":      pduIDList(authIDs),
 	}
-	if !(eventcrypto.UsesHashedRoomIDs(version) && draft.Type == matrix.TypeCreate) {
-		// Room version 12 leaves the room out of its create event: the room's id is the
-		// hash of that event, so the event cannot name a room that does not exist until
-		// the event is signed. Every other event in such a room names the room, and every
-		// room version before it names it in the create event too.
+	// Room version 12 leaves the room out of its create event: the room's id is the
+	// hash of that event, so the event cannot name a room that does not exist until
+	// the event is signed. Every other event in such a room names the room, and every
+	// room version before it names it in the create event too.
+	hashedRoomCreate := eventcrypto.UsesHashedRoomIDs(version) && draft.Type == matrix.TypeCreate
+	if !hashedRoomCreate {
 		object["room_id"] = draft.RoomID
 	}
 	if !usesDerivedEventIDs(version) {

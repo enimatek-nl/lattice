@@ -289,7 +289,10 @@ func (s *Service) slidingRooms(ctx context.Context, userID string, seen map[stri
 		}
 		switch row.Membership {
 		case matrix.MembershipLeave, matrix.MembershipBan:
-			if !seen[row.RoomID] && !(entry.forced && entry.everJoined) {
+			// Somebody else closed the door: a kick or a ban the user had been in the room
+			// for is the one fact a client cannot guess, so it always counts.
+			closedByAnother := entry.forced && entry.everJoined
+			if !seen[row.RoomID] && !closedByAnother {
 				continue
 			}
 		}
