@@ -828,30 +828,14 @@ func OutboxRetryDelay(tries int) time.Duration {
 // StartFederationOutbox drains the outbox on a timer until the context is cancelled or
 // the returned stop function is called.
 func (s *Service) StartFederationOutbox(ctx context.Context, period time.Duration) func() {
-	if period <= 0 || !s.outboxWanted() {
+	if !s.outboxWanted() {
 		return func() {}
 	}
-	loopCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(period)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				if _, err := s.FlushFederationOutbox(loopCtx); err != nil {
-					log.Printf("federation: flushing the outbox: %v", err)
-				}
-			}
+	return every(ctx, period, func(loopCtx context.Context) {
+		if _, err := s.FlushFederationOutbox(loopCtx); err != nil {
+			log.Printf("federation: flushing the outbox: %v", err)
 		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
+	})
 }
 
 // outboxLock keeps one attempt per destination in flight within this process.

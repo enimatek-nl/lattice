@@ -369,3 +369,37 @@ func (s *Service) MustRoom(ctx context.Context, idOrAlias string) (*persist.Room
 // FormatPos renders a stream position without the token prefix, for pagination
 // tokens of room history.
 func FormatPos(pos uint64) string { return strconv.FormatUint(pos, 10) }
+
+// every runs tick on a ticker until ctx is cancelled or the returned stop function
+// is called. The stop function waits for the pass that is already running, so a
+// process that stops a loop holds no stray goroutine. A non-positive period
+// switches the loop off instead of spinning, which is how an operator turns a
+// background job off without a second setting for it.
+//
+// tick is handed the loop's own context: a pass that should end when the loop is
+// stopped reads it, and a pass that must finish whatever the stop reason passes it
+// up and keeps the caller's context instead.
+func every(ctx context.Context, period time.Duration, tick func(context.Context)) func() {
+	if period <= 0 {
+		return func() {}
+	}
+	loopCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(period)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				tick(loopCtx)
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}

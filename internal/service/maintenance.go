@@ -101,36 +101,21 @@ func (s *Service) RunMaintenance(ctx context.Context) (MaintenanceReport, error)
 // cancelled or the returned stop function is called. The stop function waits
 // for the loop to finish, which keeps the process free of stray goroutines.
 func (s *Service) StartMaintenance(ctx context.Context, period time.Duration) func() {
-	if period <= 0 {
-		// A non-positive interval switches housekeeping off.
-		return func() {}
-	}
-	loopCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(period)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-loopCtx.Done():
-				return
-			case <-ticker.C:
-				report, err := s.RunMaintenance(ctx)
-				if err != nil {
-					log.Printf("maintenance: %v", err)
-					continue
-				}
-				if !report.empty() {
-					log.Printf("maintenance: dropped %d to-device messages, %d transactions, %d typing rows, %d keys, %d device list changes",
-						report.ToDeviceRemoved, report.TxnsRemoved, report.TypingRemoved,
-						report.KeysRemoved, report.DeviceChangesRemoved)
-				}
-			}
+	// A non-positive interval switches housekeeping off.
+	//
+	// The pass runs under the caller's context rather than the loop's: stopping
+	// maintenance waits for the sweep that is running instead of cutting it short
+	// halfway through a deletion, which is what it did before this loop moved here.
+	return every(ctx, period, func(context.Context) {
+		report, err := s.RunMaintenance(ctx)
+		if err != nil {
+			log.Printf("maintenance: %v", err)
+			return
 		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
+		if !report.empty() {
+			log.Printf("maintenance: dropped %d to-device messages, %d transactions, %d typing rows, %d keys, %d device list changes",
+				report.ToDeviceRemoved, report.TxnsRemoved, report.TypingRemoved,
+				report.KeysRemoved, report.DeviceChangesRemoved)
+		}
+	})
 }
