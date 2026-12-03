@@ -20,6 +20,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,12 +219,7 @@ func matchTemplate(template, path string) bool {
 
 // containsMethod reports whether a method is in the list.
 func containsMethod(methods []string, method string) bool {
-	for _, candidate := range methods {
-		if candidate == method {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(methods, method)
 }
 
 // Handler returns the routed handler. CORS is applied by the caller so this

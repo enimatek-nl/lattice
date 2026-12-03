@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/eventcrypto"
@@ -491,12 +492,7 @@ func (s *Service) appendMember(ctx context.Context, roomID, sender, target strin
 
 // versionSupported reports whether the server can create a room version.
 func (s *Service) versionSupported(version string) bool {
-	for _, v := range s.roomVersions {
-		if v == version {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s.roomVersions, version)
 }
 
 // roomName returns the m.room.name of a room, if set.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -65,12 +66,7 @@ func selects(allow, block []string, value string) bool {
 	if len(allow) == 0 {
 		return true
 	}
-	for _, wanted := range allow {
-		if wanted == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allow, value)
 }
 
 // allowedInTimeline reports whether a timeline event passes the filter's timeline section.

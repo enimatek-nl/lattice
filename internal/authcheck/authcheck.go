@@ -27,6 +27,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -579,12 +580,7 @@ func eStateKey(event *Event) string {
 
 // contains reports whether a key is in a selection.
 func contains(keys []Key, key Key) bool {
-	for _, candidate := range keys {
-		if candidate == key {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(keys, key)
 }
 
 // checkMember applies the membership half of rule 4.
@@ -1302,12 +1298,7 @@ func stateKeyIsCreator(g *Graph, event *Event) bool {
 			creator, _ := asObjectOr(create.Content)["creator"].(string)
 			return creator == *event.StateKey
 		}
-		for _, creator := range power.CreatorsOf(asObjectOr(create.Content), create.Sender, g.PrivilegedCreators()) {
-			if creator == *event.StateKey {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(power.CreatorsOf(asObjectOr(create.Content), create.Sender, g.PrivilegedCreators()), *event.StateKey)
 	}
 	return false
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -529,10 +530,5 @@ func (s *Service) JoinedMembers(ctx context.Context, roomID string) (map[string]
 
 // contains says a list names a value.
 func contains(list []string, value string) bool {
-	for _, entry := range list {
-		if entry == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, value)
 }

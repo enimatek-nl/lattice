@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -488,12 +489,7 @@ const deviceListChangeLimit = 500
 
 // containsString reports whether needle is in haystack.
 func containsString(haystack []string, needle string) bool {
-	for _, item := range haystack {
-		if item == needle {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(haystack, needle)
 }
 
 // DropDeviceKeys removes the key material of devices that no longer exist and

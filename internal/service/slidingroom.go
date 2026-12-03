@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -530,12 +531,7 @@ func slidingWasSent(known *persist.SlidingSyncRoom, key string) bool {
 	if known == nil || known.State == "" {
 		return false
 	}
-	for _, entry := range strings.Split(known.State, "\n") {
-		if entry == key {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(known.State, "\n"), key)
 }
 
 // stateRow finds one piece of the room's state in a map keyed by the composite key, and

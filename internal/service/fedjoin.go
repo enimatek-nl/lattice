@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -461,12 +462,7 @@ func (s *Service) buildRemotePDU(draft *EventDraft, version string, originServer
 
 // containsServer reports whether a list of server names already names a server.
 func containsServer(servers []string, server string) bool {
-	for _, name := range servers {
-		if name == server {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(servers, server)
 }
 
 // roomVersionOfError returns the room version a peer named in a refusal, which the
@@ -542,12 +538,7 @@ func (s *Service) joinAllowed(ctx context.Context, roomID, userID string, prevID
 
 // roomVersionIsSupported reports whether a room version is one this server can speak.
 func (s *Service) roomVersionIsSupported(version string) bool {
-	for _, supported := range s.roomVersions {
-		if supported == version {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s.roomVersions, version)
 }
 
 // pduArray reads one or more arrays of PDUs out of a response body.

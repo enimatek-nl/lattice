@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
@@ -679,12 +680,7 @@ func (s *Service) SetPushRuleActions(ctx context.Context, userID, kind, ruleID s
 
 // validKind reports whether kind is one of the five push rule kinds.
 func validKind(kind string) bool {
-	for _, candidate := range PushRuleKinds {
-		if candidate == kind {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(PushRuleKinds, kind)
 }
 
 // unknownPushKind is what a kind outside PushRuleKinds answers: 404 M_NOT_FOUND,

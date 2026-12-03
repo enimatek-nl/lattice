@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,12 +83,7 @@ func (a *authSession) complete(stage string) {
 // done reports whether the session already finished a stage. Callers must hold
 // a.mu.
 func (a *authSession) done(stage string) bool {
-	for _, finished := range a.completed {
-		if finished == stage {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(a.completed, stage)
 }
 
 // snapshot returns the flows and completed stages as copies, which is what goes
@@ -351,12 +347,7 @@ func (s *Service) validRegistrationToken(token string) bool {
 	if token == "" {
 		return false
 	}
-	for _, secret := range s.registrationSecrets {
-		if secret == token {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(s.registrationSecrets, token)
 }
 
 // authorizeRegistration runs the User-Interactive Auth exchange in front of
