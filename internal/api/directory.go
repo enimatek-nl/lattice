@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/auth"
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -301,29 +302,17 @@ func (a *App) handleUserDirectorySearch(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"results": users, "limited": limited})
 }
 
-// splitList splits a comma separated query parameter into trimmed parts.
+// splitList splits a comma separated query parameter into trimmed parts. Empty
+// parts are dropped, so a client that sends `join,,leave` or ends the list with a
+// comma is read as the two memberships it meant. The blank a part may wear is
+// whatever strings.TrimSpace calls blank, because a query parameter arrives from a
+// client that may carry a carriage return as happily as a space.
 func splitList(value string) []string {
 	var parts []string
-	start := 0
-	for i := 0; i <= len(value); i++ {
-		if i == len(value) || value[i] == ',' {
-			part := trimSpace(value[start:i])
-			if part != "" {
-				parts = append(parts, part)
-			}
-			start = i + 1
+	for _, part := range strings.Split(value, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			parts = append(parts, part)
 		}
 	}
 	return parts
-}
-
-// trimSpace trims surrounding spaces, tabs and newlines.
-func trimSpace(value string) string {
-	for len(value) > 0 && (value[0] == ' ' || value[0] == '\t' || value[0] == '\n') {
-		value = value[1:]
-	}
-	for len(value) > 0 && (value[len(value)-1] == ' ' || value[len(value)-1] == '\t' || value[len(value)-1] == '\n') {
-		value = value[:len(value)-1]
-	}
-	return value
 }
