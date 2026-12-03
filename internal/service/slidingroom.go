@@ -1,10 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -570,14 +570,14 @@ func slidingHeroes(stateRows []*persist.RoomState, membership, requester string)
 	if len(candidates) == 0 {
 		return nil
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].members != candidates[j].members {
-			return candidates[i].members < candidates[j].members
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		if a.members != b.members {
+			return cmp.Compare(a.members, b.members)
 		}
-		if candidates[i].position != candidates[j].position {
-			return candidates[i].position > candidates[j].position
+		if a.position != b.position {
+			return cmp.Compare(b.position, a.position)
 		}
-		return candidates[i].userID < candidates[j].userID
+		return strings.Compare(a.userID, b.userID)
 	})
 	if len(candidates) > syncHeroCount {
 		candidates = candidates[:syncHeroCount]

@@ -1,11 +1,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"slices"
-	"sort"
+	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
@@ -705,15 +706,15 @@ func pickHeroes(members []*persist.RoomMembership, requester string, activity ma
 			candidates = append(candidates, member)
 		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		posI, posJ := activity[candidates[i].UserID], activity[candidates[j].UserID]
+	slices.SortStableFunc(candidates, func(a, b *persist.RoomMembership) int {
+		posI, posJ := activity[a.UserID], activity[b.UserID]
 		if posI != posJ {
-			return posI > posJ
+			return cmp.Compare(posJ, posI)
 		}
-		if candidates[i].SentTS != candidates[j].SentTS {
-			return candidates[i].SentTS > candidates[j].SentTS
+		if a.SentTS != b.SentTS {
+			return cmp.Compare(b.SentTS, a.SentTS)
 		}
-		return candidates[i].UserID < candidates[j].UserID
+		return strings.Compare(a.UserID, b.UserID)
 	})
 	if len(candidates) > limit {
 		candidates = candidates[:limit]

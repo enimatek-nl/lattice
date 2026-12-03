@@ -1,8 +1,9 @@
 package service
 
 import (
+	"cmp"
 	"context"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -269,12 +270,12 @@ func (s *Service) searchableRooms(ctx context.Context, userID string, filter Sea
 func sortSearchEvents(events []*persist.Event, order string) {
 	switch order {
 	case SearchOrderAlphabetical:
-		sort.SliceStable(events, func(i, j int) bool {
-			return events[i].EventID < events[j].EventID
+		slices.SortStableFunc(events, func(a, b *persist.Event) int {
+			return strings.Compare(a.EventID, b.EventID)
 		})
 	case SearchOrderCreatedTS, SearchOrderOriginTS:
-		sort.SliceStable(events, func(i, j int) bool {
-			return events[i].OriginServerTS < events[j].OriginServerTS
+		slices.SortStableFunc(events, func(a, b *persist.Event) int {
+			return cmp.Compare(a.OriginServerTS, b.OriginServerTS)
 		})
 	default: // recent: newest first, which is what the repository returns.
 	}

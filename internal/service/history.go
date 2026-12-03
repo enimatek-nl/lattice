@@ -1,10 +1,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log"
-	"sort"
+	"slices"
+	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
@@ -594,9 +596,9 @@ func (s *Service) Threads(ctx context.Context, params ThreadParams) ([]Thread, s
 		})
 	}
 	if dir == "f" {
-		sort.Slice(threads, func(i, j int) bool { return threads[i].LastPos < threads[j].LastPos })
+		slices.SortFunc(threads, func(a, b Thread) int { return cmp.Compare(a.LastPos, b.LastPos) })
 	} else {
-		sort.Slice(threads, func(i, j int) bool { return threads[i].LastPos > threads[j].LastPos })
+		slices.SortFunc(threads, func(a, b Thread) int { return cmp.Compare(b.LastPos, a.LastPos) })
 	}
 	if relationship == "latest" && len(threads) > 1 {
 		// "latest" asks for the single most recently active thread of the window,
@@ -1014,7 +1016,7 @@ func (s *Service) lazyMemberState(roomID string, events []*persist.Event) ([]mat
 		}
 		entries = append(entries, entry{sender: sender, event: member.Matrix()})
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].sender < entries[j].sender })
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.sender, b.sender) })
 	out := make([]matrix.Event, 0, len(entries))
 	for _, item := range entries {
 		out = append(out, item.event)

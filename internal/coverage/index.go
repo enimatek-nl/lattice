@@ -13,7 +13,7 @@ package coverage
 import (
 	"os"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -72,11 +72,11 @@ func ParseSpecRows(text string) []Endpoint {
 // Sort orders endpoints by path, then method, which is the order the report
 // prints them in.
 func Sort(rows []Endpoint) {
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Path == rows[j].Path {
-			return rows[i].Method < rows[j].Method
+	slices.SortFunc(rows, func(a, b Endpoint) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
 		}
-		return rows[i].Path < rows[j].Path
+		return strings.Compare(a.Method, b.Method)
 	})
 }
 

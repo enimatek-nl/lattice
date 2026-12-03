@@ -1,9 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -337,12 +338,12 @@ func sortSearchResults(events []*persist.Event, params SearchSpecParams) {
 	for _, event := range events {
 		scores[event.EventID] = searchScore(event, params.Terms)
 	}
-	sort.SliceStable(events, func(i, j int) bool {
-		left, right := scores[events[i].EventID], scores[events[j].EventID]
+	slices.SortStableFunc(events, func(a, b *persist.Event) int {
+		left, right := scores[a.EventID], scores[b.EventID]
 		if left != right {
-			return left > right
+			return cmp.Compare(right, left)
 		}
-		return events[i].StreamPos > events[j].StreamPos
+		return cmp.Compare(b.StreamPos, a.StreamPos)
 	})
 }
 

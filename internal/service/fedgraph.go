@@ -1,9 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"log"
-	"sort"
+	"slices"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
@@ -284,11 +285,11 @@ func byDepth(events map[string]*persist.Event) []*persist.Event {
 	for _, event := range events {
 		ordered = append(ordered, event)
 	}
-	sort.Slice(ordered, func(i, j int) bool {
-		if ordered[i].Depth != ordered[j].Depth {
-			return ordered[i].Depth < ordered[j].Depth
+	slices.SortFunc(ordered, func(a, b *persist.Event) int {
+		if a.Depth != b.Depth {
+			return cmp.Compare(a.Depth, b.Depth)
 		}
-		return ordered[i].StreamPos < ordered[j].StreamPos
+		return cmp.Compare(a.StreamPos, b.StreamPos)
 	})
 	return ordered
 }

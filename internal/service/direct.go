@@ -1,10 +1,11 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
+	"slices"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 )
@@ -147,8 +148,8 @@ func (s *Service) sortByActivity(rooms []DirectRoom) {
 		}
 		positions[entry.RoomID] = pos
 	}
-	sort.SliceStable(rooms, func(i, j int) bool {
-		return positions[rooms[i].RoomID] > positions[rooms[j].RoomID]
+	slices.SortStableFunc(rooms, func(a, b DirectRoom) int {
+		return cmp.Compare(positions[b.RoomID], positions[a.RoomID])
 	})
 }
 

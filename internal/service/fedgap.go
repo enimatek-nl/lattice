@@ -1,11 +1,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log"
 	"net/url"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/enimatek-nl/lattice/internal/authcheck"
@@ -178,12 +179,12 @@ func (s *Service) walkEventGap(ctx context.Context, pdu matrix.Object, version, 
 		// Oldest first: a parent has to be in the room before the event that cites it, both
 		// because the auth checks read the state an event was built on and because a client
 		// reading the room afterwards should not see the child arrive before its parent.
-		sort.Slice(ordered, func(i, j int) bool {
-			di, dj := numberField(ordered[i], "depth"), numberField(ordered[j], "depth")
+		slices.SortFunc(ordered, func(a, b matrix.Object) int {
+			di, dj := numberField(a, "depth"), numberField(b, "depth")
 			if di != dj {
-				return di < dj
+				return cmp.Compare(di, dj)
 			}
-			return numberField(ordered[i], "origin_server_ts") < numberField(ordered[j], "origin_server_ts")
+			return cmp.Compare(numberField(a, "origin_server_ts"), numberField(b, "origin_server_ts"))
 		})
 		for _, fetched := range ordered {
 			id := federation.EventField(fetched, "event_id")

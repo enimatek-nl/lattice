@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -161,7 +160,7 @@ func (s *Service) storeOneTimeKeys(params KeyUploadParams, keys map[string]matri
 			StoredTS:  nowMS,
 		})
 	}
-	sort.Slice(stored, func(i, j int) bool { return stored[i].KeyID < stored[j].KeyID })
+	slices.SortFunc(stored, func(a, b *persist.OneTimeKey) int { return strings.Compare(a.KeyID, b.KeyID) })
 	if fallback {
 		// MSC3288: a fresh fallback key replaces the one still outstanding.
 		if err := s.db.OneTimeKeyRepo.ReplaceFallback(params.UserID, params.DeviceID, stored); err != nil {

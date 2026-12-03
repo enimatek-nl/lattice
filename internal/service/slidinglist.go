@@ -1,9 +1,9 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -303,11 +303,11 @@ func (s *Service) slidingRooms(ctx context.Context, userID string, seen map[stri
 		}
 		out = append(out, entry)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].activity != out[j].activity {
-			return out[i].activity > out[j].activity
+	slices.SortStableFunc(out, func(a, b slidingRoomEntry) int {
+		if a.activity != b.activity {
+			return cmp.Compare(b.activity, a.activity)
 		}
-		return out[i].roomID < out[j].roomID
+		return strings.Compare(a.roomID, b.roomID)
 	})
 	return out, nil
 }
