@@ -1661,6 +1661,13 @@ func everythingFixture(t *testing.T) (string, *fixtures.KeyRing) {
 		BackupVersions: 3, BackupSessions: 7, BackupDeleted: true,
 		OneTimeKeys: 4, FallbackKeys: 2, FallbackUsed: 1,
 		Pushers: 2, PushRules: 4, Filters: 2, Tokens: 3,
+		// Channels, so that `-verify` has a rooms question with something behind it: a check that
+		// compares two empties proves nothing.
+		Rooms: []fixtures.SynapseRoom{
+			{ID: "!dwelling:matrix.test", Name: "The Rabbit Hole", Encrypted: true,
+				Members: []string{"@beth:other.example"}},
+			{ID: "!meeting:matrix.test", Name: "Tuesday Standing", Membership: "invite"},
+		},
 	}
 	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
 	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95,
@@ -1719,7 +1726,11 @@ func TestImportSynapseVerifyIsTheMigrationSExitCode(t *testing.T) {
 	}
 	// The things that are allowed to differ are said as notes, so that a person can see the
 	// report is not silent about them.
-	for _, want := range []string{"note:", "dehydrated", "superseded"} {
+	// The rooms answer comes in two lines on purpose: "still in them" and "can speak in them" are
+	// different questions, and a single folded line would let a report say rooms match about an
+	// account that cannot send a message.
+	for _, want := range []string{"note:", "dehydrated", "superseded",
+		"the rooms they belong to", "each room's current state"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the report said nothing about %q, which this source has:\n%s", want, out)
 		}
@@ -1815,6 +1826,11 @@ func TestImportSynapseVerifyIsTheMigrationSExitCode(t *testing.T) {
 	if err := db.FilterRepo.Set(filter); err != nil {
 		t.Fatalf("changing a filter: %v", err)
 	}
+	// The channel itself: a room the person is no longer in is the difference they would notice
+	// first, so it has to be in the list a script gates on.
+	if err := db.MembershipRepo.Forget("!dwelling:matrix.test", alice); err != nil {
+		t.Fatalf("taking the person out of their room: %v", err)
+	}
 	// A token this server holds and the source never had is the one extra row that is a
 	// difference: nobody migrated it, so nobody knows what it signs in to.
 	if err := db.SessionRepo.Create(&persist.Session{
@@ -1830,8 +1846,8 @@ func TestImportSynapseVerifyIsTheMigrationSExitCode(t *testing.T) {
 	for _, want := range []string{
 		"device LAPTOP has no key here",
 		"m.direct differs in its bytes",
-		"keys", "account", "backup", "push", "filters", "sessions",
-		"were not migrated",
+		"keys", "account", "backup", "push", "filters", "sessions", "rooms",
+		"!dwelling:matrix.test as join", "were not migrated",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the report did not name %q:\n%s", want, out)
@@ -1842,4 +1858,219 @@ func TestImportSynapseVerifyIsTheMigrationSExitCode(t *testing.T) {
 		!strings.Contains(err.Error(), "Fix the differences") {
 		t.Errorf("the report did not close with what it means: %v\n%s", err, out)
 	}
+}
+
+// roomFixture is an account with channels: one room it talks in, one it has been invited to, one
+// the source lists without any state, and one it left. Those four are the cases the section has to
+// tell apart, and a fixture with only the easy one would test the happy path and nothing else.
+func roomFixture(t *testing.T) string {
+	t.Helper()
+	user := fixtures.SynapseUser{
+		Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""),
+		DisplayName: "Alice Ajoulade", Devices: 1, Tokens: 2,
+		Rooms: []fixtures.SynapseRoom{
+			{ID: "!dwelling:matrix.test", Name: "The Rabbit Hole", Encrypted: true,
+				Members: []string{"@beth:other.example", "@carol:other.example"}},
+			{ID: "!meeting:matrix.test", Name: "Tuesday Standing", Membership: "invite",
+				Members: []string{"@beth:other.example"}},
+			{ID: "!ghost:matrix.test", Name: "A Room With No State", NoState: true},
+			{ID: "!gone:matrix.test", Name: "Old Job", Membership: "leave",
+				Members: []string{"@beth:other.example"}},
+		},
+	}
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95, DeviceListStream: 1211,
+		Accounts: []fixtures.SynapseUser{user}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+	return path
+}
+
+// TestImportSynapseLeavesThePersonInTheirChannels is the acceptance criterion for the whole feature,
+// in the words the operator used: the account moves, Lattice is a drop-in replacement in its most
+// basic form, and the person is still in their channels.
+//
+// A room list is the visible half; the two halves underneath it are the ones that decide whether
+// "still in it" means anything. Without the room's current state this server cannot authorise a new
+// event, so the channel is a name you cannot speak in. Without the *other* members' rows it has
+// nobody to send to, so a message goes nowhere and nobody says so.
+func TestImportSynapseLeavesThePersonInTheirChannels(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source := roomFixture(t)
+	alice := "@alice:" + synapseDomain
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes", "-sessions",
+		"-db", database, "-server-name", synapseDomain)
+	for _, want := range []string{"rooms (4 rooms (2 joined, 1 invited, 1 left)", "state events",
+		"4 other members", "no message history comes with a room",
+		"room(s) the source holds no state for"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+
+	db := openTarget(t, database)
+
+	// The room's state is here, and it is the state of the room: the rules decide what the account
+	// may do, and the peers are what a message has to go to.
+	if content, err := db.StateRepo.Content("!dwelling:matrix.test", "m.room.power_levels", ""); err != nil ||
+		len(content) == 0 {
+		t.Errorf("the imported room has no power levels (err %v): a message sent here cannot be authorised", err)
+	}
+	if content, err := db.StateRepo.Content("!dwelling:matrix.test", "m.room.encryption", ""); err != nil {
+		t.Errorf("the imported room lost its encryption flag (err %v)", err)
+	} else if !strings.Contains(string(content), "m.megolm.v1.aes-sha2") {
+		t.Errorf("the encryption flag reads %s", content)
+	}
+	joined, err := db.MembershipRepo.Members("!dwelling:matrix.test", matrix.MembershipJoin)
+	if err != nil {
+		t.Fatalf("the imported room has no members: %v", err)
+	}
+	if len(joined) != 3 {
+		t.Errorf("the imported room holds %d members, want alice and the two peers: %v", len(joined), joined)
+	}
+	standings := map[string]string{}
+	for _, row := range joined {
+		standings[row.UserID] = row.Membership
+	}
+	if standings[alice] != matrix.MembershipJoin {
+		t.Errorf("alice stands in her own room as %q: %v", standings[alice], standings)
+	}
+	if standings["@beth:other.example"] != matrix.MembershipJoin {
+		t.Errorf("the peer a message has to reach is not a member here: %v", standings)
+	}
+
+	// An imported state event is the source's bytes. An event's id is a hash over its reference
+	// form, so a reader that re-serialised one would have written a different event and named it
+	// with the old id.
+	stored, err := db.EventRepo.Get("$state0000")
+	if err != nil {
+		t.Fatalf("the imported create event is missing: %v", err)
+	}
+	if !strings.Contains(stored.JSON, `"room_version":"10"`) {
+		t.Errorf("the imported event object was rewritten: %s", stored.JSON)
+	}
+	if stored.NotInTimeline {
+		// Correct, and worth pinning in both directions: the state is where our knowledge ends, not
+		// a timeline to show the person.
+		_ = stored
+	} else {
+		t.Error("imported state was put in the timeline, which would show a person events as messages")
+	}
+
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	token := "sYnAPsEtOkEn00"
+
+	// The visible half: a sync on the migrated account answers with the rooms, by name, and the
+	// invite is an invite rather than a room that looks joined. The room ids are read out of a map
+	// rather than a path, because an id contains dots and a path would take them for steps.
+	first := server.MustDo(http.MethodGet, "/_matrix/client/v3/sync?timeout=0", token, nil, http.StatusOK)
+	var synced struct {
+		Rooms struct {
+			Join   map[string]json.RawMessage `json:"join"`
+			Invite map[string]json.RawMessage `json:"invite"`
+		} `json:"rooms"`
+	}
+	if err := json.Unmarshal(first.Raw, &synced); err != nil {
+		t.Fatalf("the sync is not the shape this test reads: %v\n%s", err, first.Raw)
+	}
+	dwelling, there := synced.Rooms.Join["!dwelling:matrix.test"]
+	if !there {
+		t.Errorf("the room the person talks in is not in their sync: %s", first.Raw)
+	}
+	// The name travels as the room's own `m.room.name` state, which is where Lattice has always
+	// looked and where Element reads it: the sync response has no top-level `name` field for any
+	// room, migrated or not, so this is the observable that decides whether the room is recognisable.
+	if name := stateEventContent(dwelling, "m.room.name"); name != "The Rabbit Hole" {
+		t.Errorf("the imported room's name did not come along (got %q): %s", name, dwelling)
+	}
+	if heroes := gjsonString(gjsonBytes(dwelling, "summary"), "m.joined_member_count"); heroes != "3" {
+		t.Errorf("the imported room reports %q members, want the three the state names: %s", heroes, dwelling)
+	}
+	if _, there := synced.Rooms.Join["!ghost:matrix.test"]; !there {
+		t.Errorf("the room the source lists without state disappeared from the sync: %s", first.Raw)
+	}
+	if _, there := synced.Rooms.Invite["!meeting:matrix.test"]; !there {
+		t.Errorf("the pending invite did not come along: %s", first.Raw)
+	}
+	if _, there := synced.Rooms.Join["!gone:matrix.test"]; there {
+		t.Errorf("a room the person left came back as joined: %s", first.Raw)
+	}
+
+	// The half that decides whether they are *in* it: this server can authorise a new event against
+	// the imported state, and the event reaches the sync of the same account.
+	sent := server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/!dwelling:matrix.test/send/m.room.message/txn-after-import", token,
+		map[string]any{"msgtype": "text", "body": "still here"}, http.StatusOK)
+	eventID := sent.String("event_id")
+	if eventID == "" {
+		t.Fatalf("sending into an imported room answered %s", sent.Raw)
+	}
+	next := server.MustDo(http.MethodGet,
+		"/_matrix/client/v3/sync?since="+first.String("next_batch")+"&timeout=0", token, nil, http.StatusOK)
+	if !strings.Contains(string(next.Raw), "still here") {
+		t.Errorf("the message sent into the imported room did not come back on the next sync: %s", next.Raw)
+	}
+
+	// And the graph points somewhere: a message sent afterwards attaches to what this server knows
+	// instead of having no predecessor at all, which is a message no peer would look at.
+	extremities, err := db.EventRepo.ForwardExtremities("!dwelling:matrix.test", 20)
+	if err != nil || len(extremities) == 0 {
+		t.Errorf("the imported room has no forward extremities after a send (err %v): %v", err, extremities)
+	}
+}
+
+// gjsonString reads one field out of a chunk of JSON as text, whether it was written as a string or
+// a number - which is what an assertion about a count and an assertion about a name can share.
+func gjsonString(raw json.RawMessage, field string) string {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return ""
+	}
+	var value string
+	if err := json.Unmarshal(object[field], &value); err == nil {
+		return value
+	}
+	return strings.TrimSpace(string(object[field]))
+}
+
+// stateEventContent reads one string field of one state event out of a synced room, which is how a
+// test asks what a client asks: what does this room say about itself.
+func stateEventContent(room json.RawMessage, eventType string) string {
+	var chunk struct {
+		State struct {
+			Events []struct {
+				Type    string          `json:"type"`
+				Content json.RawMessage `json:"content"`
+			} `json:"events"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(room, &chunk); err != nil {
+		return ""
+	}
+	for _, event := range chunk.State.Events {
+		if event.Type != eventType {
+			continue
+		}
+		var content map[string]string
+		if err := json.Unmarshal(event.Content, &content); err != nil {
+			return ""
+		}
+		for _, key := range []string{"name", "join_rule", "history_visibility"} {
+			if value := content[key]; value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// gjsonBytes digs one object out of a chunk by name, for the fields a path cannot address.
+func gjsonBytes(raw json.RawMessage, field string) json.RawMessage {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil
+	}
+	return object[field]
 }

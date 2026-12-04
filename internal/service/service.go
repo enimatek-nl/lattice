@@ -266,7 +266,13 @@ func (s *Service) Token(pos uint64) string { return auth.StreamPos(pos) }
 func (s *Service) ParseToken(token string) (uint64, error) {
 	pos, err := auth.ParseStreamPos(token)
 	if err != nil {
-		return 0, matrix.ErrInvalidParam("invalid batch token %q", token)
+		// A token this server cannot read is not a mistake in the request. It is a token some
+		// other server issued - and in a migration it is the token every carried client sends,
+		// because the person did not log in again and their app still holds the old position.
+		// The spec's answer for that is M_UNKNOWN_POS, which a client acts on by throwing the
+		// token away and syncing from the start. M_INVALID_PARAM is a hard error it keeps showing,
+		// which turns a working account into one that looks broken.
+		return 0, matrix.ErrUnknownPos("the batch token %q was not issued by this server", token)
 	}
 	return pos, nil
 }

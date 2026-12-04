@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/push"
 	"github.com/enimatek-nl/lattice/internal/service"
@@ -118,6 +119,7 @@ func (t *Target) verifyAccount(row AccountRow) VerifyResult {
 		{"backup", t.verifyBackup},
 		{"push", many(t.verifyPushRules, t.verifyPushers)},
 		{"filters", one(t.verifyFilters)},
+		{"rooms", t.verifyRooms},
 		{"sessions", one(t.verifySessions)},
 	}
 	for _, question := range questions {
@@ -811,4 +813,111 @@ func listDifferences(values []string) []string {
 		return values
 	}
 	return append(values[:show:show], fmt.Sprintf("… and %d more", len(values)-show))
+}
+
+// verifyRooms asks the acceptance question, which is not "did the rows move" but "is the person
+// still in their channels": every room the source counts them in, with the membership the source
+// says, and with the state that makes the room speakable - because a room this server cannot
+// authorise an event for is a name in a list, and a room whose other members are unknown is a room
+// where nothing arrives.
+func (t *Target) verifyRooms(row AccountRow) []VerifyCheck {
+	c := check{section: "rooms", question: "the rooms they belong to, with the membership the source says"}
+	memberships, err := t.Source.Memberships(row.MXID)
+	if err != nil {
+		c.notes = append(c.notes, "the source's rooms could not be read: "+err.Error())
+		return []VerifyCheck{c.done()}
+	}
+	roomIDs := make([]string, 0, len(memberships))
+	wanted := map[string]string{}
+	forgotten := 0
+	for _, source := range memberships {
+		if source.Forgotten {
+			forgotten++
+			continue
+		}
+		switch source.Membership {
+		case matrix.MembershipJoin, matrix.MembershipInvite, matrix.MembershipLeave:
+		default:
+			continue
+		}
+		wanted[source.RoomID] = source.Membership
+		roomIDs = append(roomIDs, source.RoomID)
+	}
+	for roomID, membership := range wanted {
+		c.source++
+		stored, err := t.DB.MembershipRepo.Get(roomID, row.MXID)
+		if err != nil {
+			c.missing = append(c.missing, fmt.Sprintf("%s as %s", roomID, membership))
+			continue
+		}
+		if stored.Membership != membership {
+			c.missing = append(c.missing, fmt.Sprintf("%s: source %s, this server %s",
+				roomID, membership, stored.Membership))
+			continue
+		}
+		c.target++
+	}
+
+	// The state, per room: the same event behind the same state key, byte for byte. A state entry
+	// whose bytes differ is a room whose rules changed in the move, and the rules are what decides
+	// whether the person can speak.
+	state, err := t.Source.RoomState(roomIDs)
+	if err != nil {
+		c.notes = append(c.notes, "the rooms' state could not be read: "+err.Error())
+		return []VerifyCheck{c.done()}
+	}
+	stateCheck := check{section: "rooms", question: "each room's current state, byte for byte"}
+	stateless := 0
+	for _, source := range state {
+		if _, there := wanted[source.RoomID]; !there {
+			continue
+		}
+		if strings.TrimSpace(source.JSON) == "" {
+			stateless++
+			continue
+		}
+		stateCheck.source++
+		stored, err := t.DB.EventRepo.Get(source.EventID)
+		if err != nil {
+			// The room id is not shortened here, wherever else this report keeps a line short: a
+			// room is named by its id, and an operator has to be able to type what they were told.
+			stateCheck.missing = append(stateCheck.missing,
+				fmt.Sprintf("%s %s/%s", source.RoomID, source.Type, stateKeyOrEmpty(source.StateKey)))
+			continue
+		}
+		if stored.JSON != source.JSON {
+			stateCheck.missing = append(stateCheck.missing,
+				fmt.Sprintf("%s %s/%s differs in its bytes",
+					source.RoomID, source.Type, stateKeyOrEmpty(source.StateKey)))
+			continue
+		}
+		entry, err := t.DB.StateRepo.Get(source.RoomID, source.Type, source.StateKey)
+		if err != nil || entry.EventID != source.EventID {
+			stateCheck.missing = append(stateCheck.missing,
+				fmt.Sprintf("%s %s/%s is not the state this server would use",
+					source.RoomID, source.Type, stateKeyOrEmpty(source.StateKey)))
+			continue
+		}
+		stateCheck.target++
+	}
+	if forgotten > 0 {
+		c.notes = append(c.notes, fmt.Sprintf("%d forgotten room(s) stay forgotten by design", forgotten))
+	}
+	if stateless > 0 {
+		c.notes = append(c.notes, fmt.Sprintf(
+			"%d room(s) the source lists with no state: neither server can authorise a message in them", stateless))
+	}
+	// Two answers, because they are two questions. Whether the person is still in the room is one;
+	// whether the room can be spoken in is another, and folding the second into the first would let
+	// a report say "rooms match" about an account that cannot send a message.
+	return []VerifyCheck{c.done(), stateCheck.done()}
+}
+
+// stateKeyOrEmpty names a state key that is the empty string, which most state keys are: the room's
+// own settings hang off no user, and a report that printed "" reads like a bug in the report.
+func stateKeyOrEmpty(key string) string {
+	if key == "" {
+		return "<room>"
+	}
+	return key
 }

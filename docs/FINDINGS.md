@@ -2637,3 +2637,53 @@ live server was wrong until the second of them was fixed.
   after a week if they failed it. They are said as notes, and the note names the reason
   ("consumed by the person's own devices since the import, which is what a pool is for") rather than
   the number alone.
+
+## Findings of 2026-12-04 — "still in their channels" is two serverside facts, and neither one errors
+
+The acceptance criterion for the import arrived in the operator's words: an account moves, Lattice is a
+drop-in replacement in its most basic form, the user does not log in again and **is still in their
+channels**. The first half was built. The second half turned out to be a section that was never in the
+plan (`rooms`), and the walk to it produced four things worth not rediscovering.
+
+- **The client's first request after a takeover was a hard error.** `Service.ParseToken` answered an
+  unreadable `since` with `M_INVALID_PARAM`. Nobody notices in a test suite, because every test's token
+  was issued by the server it posts to. In a migration the token a carried client holds was issued by
+  *another server* — Synapse writes `s1054_110_0_…`, which is not a Lattice stream position — so the
+  first thing a migrated client does is fail. The specification's answer for a `since` the server cannot
+  use is `M_UNKNOWN_POS`, and a client acts on that by dropping the token and syncing from the start:
+  one invisible full sync. A request error is a message it shows and retries. One line, and it is the
+  difference between "no re-login" and an account that looks broken the moment it wakes up.
+- **Membership is not history, and importing it is not a slippery slope.** "No history" is a rule about
+  events nobody needs; `local_current_membership` is the old server's per-(user, room) answer to a
+  question this server has to answer for itself, and a room's *current state* is what a member server is
+  entitled to hold. Synapse has had the first since forever and the second in `current_state_events` +
+  `event_json`: 32 rooms and **243 state events totalling 178 KB** for the six accounts measured, against
+  a 267 MB database. A room list is cheap. Pretending otherwise leaves a person staring at an empty
+  start page while twelve rooms still count them as a member.
+- **A room list is the visible half of three facts, and the other two fail silently.** *Speakable*: this
+  server authorises a new event against its own state, so a membership without `m.room.power_levels` is
+  a channel you can read and cannot type in. *Reachable*: destinations for an outbound event come from
+  the room's members, so writing only the imported user's row produces a server that sends a message to
+  nobody and reports success — which is why the section writes every member the state names (67 rows for
+  one account). *Attachable*: a room with no forward extremity has no `prev_events` for the next event,
+  and an event with no predecessors is one no peer will examine; imported state is stored as outliers,
+  and an outlier is normally not a leaf, so the leaves of what was imported get seeded deliberately.
+- **Room version 11 and 12 store no event id inside the event.** The id is the reference hash, which
+  Synapse has already computed into `current_state_events.event_id`. Reading `event_id` from the parsed
+  JSON works on every fixture written before 2026 and fails on the majority of a real server's rooms —
+  the live source held 18 v12 rooms out of 32. The column is the answer; computing the hash would be
+  correct too and slower.
+- **An imported event is copied, not re-encoded** — same rule as every signature elsewhere in the
+  importer, now with a second reason: the bytes *are* the id.
+- **`forgotten` is not a column any more.** Newer Synapses moved it to `accounts_to_rooms`; the live
+  source has neither. So the importer probes, treats absence as "not forgotten", and a fixture cannot
+  exercise the branch at all — recorded rather than tested around, because inventing a column to make a
+  test pass is how a report starts lying.
+- **Measured end to end** on `matrix.enimatek.nl` into a throwaway database: 50 memberships (28 joins,
+  1 invite, the rest left) and 377 state events across six accounts; `/sync` answers with the rooms,
+  their names as `m.room.name` state, their heroes and member counts, an invite as an invite, and a left
+  room not joined; **a message sent into an imported room was authorised and came back on the next
+  sync**; `-verify` clean at exit 0 on membership and byte-equal state; one deleted membership naming
+  `!CcWjxySPScWJEleZKD:matrix.org as join` at exit 1. What the rehearsal could not show is the thing the
+  runbook now says out loud: scrolling up in a migrated room meets an empty room until this server can
+  ask a peer for a room's past.

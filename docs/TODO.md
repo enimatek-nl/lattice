@@ -74,9 +74,11 @@ surface confirmed above is what an unauthenticated look can show.
 
 ### In flight: branch `import-synapse`, and what a fresh session should do with it
 
-Eight steps of [IMPORT-PLAN.md](IMPORT-PLAN.md) are built there and rehearsed against the operator's
-live Synapse; `main` has none of it, and the live `lattice.cybertim.net` is `v0.2.30` without any
-import code. The branch is `import-synapse`, its work is in `internal/synapseimport/` (read*/write*
+Nine steps of [IMPORT-PLAN.md](IMPORT-PLAN.md) are built there and rehearsed against the operator's
+live Synapse — including `rooms`, the section the acceptance criterion asked for (*no re-login, and
+still in their channels*): memberships, each room's current state as the source's own bytes, and every
+member's row so a message has somewhere to go. `main` has none of it, and the live
+`lattice.cybertim.net` is `v0.2.30` without any import code. The branch is `import-synapse`, its work is in `internal/synapseimport/` (read*/write*
 per section, plus `verify.go`), `internal/cli/import_synapse.go`, and the fixtures in
 `tests/fixtures/synapse.go` and `keys.go`. Three things are open on it, in the order that unblocks a
 cutover:
@@ -91,6 +93,11 @@ cutover:
    fallback keys on the live source — which is honest but is a hole in the storage, not in the import.
 3. **Merging `import-synapse` to `main`**, and deciding what release it goes in. The feature is not
    usable from the published image until then.
+
+Two more things stand between this and the criterion being *observable* rather than probable, both
+open in the queue below: a migrated room opens empty when the person **scrolls up** — reading an event
+by id works, asking a peer for a room's past does not — and the `receipts` section is still reported
+rather than written, so unread badges start flat.
 
 Everything else in the plan that is not checked is stretch (M9) or an exit criterion that needs a
 second pair of hands. The rehearsal procedure is in [MIGRATE.md](MIGRATE.md): a consistent copy with
@@ -1198,8 +1205,16 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       section is opt-in. M8 is `-verify`: twelve questions per account, read from the same predicates
       the writer uses so it cannot call a deliberate omission a hole, exit non-zero on any difference,
       `-json` as one document, with a pool that shrank and rows this server gained said as notes.
-      What is left is M4's announce step and the `uq_otk_user_device_key` migration: reachability and
-      one index, not missing capability.
+      M10 is `rooms`, added by the acceptance criterion: the memberships the source counts, each room's
+      current state copied byte for byte, and every member's row — because a room without power levels
+      cannot be spoken in and a room whose peers are unknown has nobody to send to. Measured on the live
+      source: 50 memberships and 377 state events across six accounts, a message sent into an imported
+      room authorised and back on the next sync, `-verify` clean. Related fix the criterion forced: an
+      unreadable `since` token answers `M_UNKNOWN_POS` now, so a carried client recovers instead of
+      erroring.
+      What is left is M4's announce step, the `uq_otk_user_device_key` migration, and past-events
+      retrieval for scrolling back: reachability, one index, and the history an honest runbook promises
+      not to have.
 - [ ] `import-synapse` announces nothing: the imported keys are stored, and no `m.device_list_update`
       EDU is queued, so peers and the person's other devices hear about them only when one of those
       devices next uploads a key. The run says so out loud. The step needs a small exported hook on

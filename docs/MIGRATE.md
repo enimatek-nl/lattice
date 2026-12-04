@@ -117,7 +117,30 @@ server, and `-sessions` means a client that was already signed in stays signed i
   was signed by a master key that is not here produces no error anywhere, only a client that will
   not unlock.
 
-## 4. Check both sides with `-verify`
+## 4. The rooms, and the first request
+
+The sections so far write the person's own data. Which channels they are in is a section of its own —
+`rooms` — and it is the one that decides whether the move is noticed at all:
+
+* the memberships the source counts: joins, pending invites, and the rooms they left (kept as left, so
+  the window of a room someone departed still reads);
+* each room's **current state**: the create event, join rules, power levels, history visibility, name,
+  encryption flag, and the membership event of every member — as the source's own bytes, because an
+  event's id is a hash over them;
+* and the *other* members' rows, which is what a message has to go to: a server that does not know
+  `@peer:other.example` is in the room has nobody to push to, and a channel where nothing arrives is
+  worse than an empty one.
+
+What does not come is the room's history, and the person will find it by scrolling up: a migrated room
+shows its new messages and stops there. Say it before the cutover (section 9), because that discovery
+is otherwise blamed on the move rather than on the open item it is.
+
+The first request a carried client makes is worth understanding too, because it looks like a failure and
+is not. A client that was never logged out sends the position it synced at on the old server, which this
+server cannot read. The answer is `M_UNKNOWN_POS`, and the client reacts by throwing the token away and
+syncing from the start: one extra full sync, after which the positions are this server's own.
+
+## 5. Check both sides with `-verify`
 
 ```sh
 lattice import-synapse -source /tmp/homeserver-copy.db -db /var/lib/lattice/lattice.db \
@@ -157,7 +180,7 @@ The one direction that is always a difference is a target that has **more** than
 cannot appear from nowhere, and a session token this server holds and the source never had is a
 credential nobody migrated.
 
-## 5. The cutover
+## 6. The cutover
 
 In order:
 
@@ -184,7 +207,7 @@ In order:
    Lattice on another domain querying an imported user and getting the imported keys, and
    cross-signing chains verifying in Element from a fresh device.
 
-## 6. The pepper, and when it can go
+## 7. The pepper, and when it can go
 
 Synapse hashes `NFKC(password)` plus `password_config.pepper` at bcrypt cost 12; Lattice hashes the
 password it is given, at its own cost. So an imported hash is stored with a marker naming the form
@@ -201,7 +224,7 @@ it is in, and this server checks it that way:
 `-password reset:<new>` and `-password lock` exist for the case where you would rather not carry a
 pepper at all, and for accounts you want alive but unauthenticated.
 
-## 7. Rollback
+## 8. Rollback
 
 The source was opened read-only, so there is nothing to undo there. The two things that are outside
 your database are the DNS/`.well-known` answer and the peers' caches:
@@ -218,12 +241,20 @@ your database are the DNS/`.well-known` answer and the peers' caches:
 
 Nothing in the import re-signs anything, so there is no half-written signature to clean up.
 
-## 8. What does not come with the person
+## 9. What does not come with the person
 
 Say these before the migration, not after:
 
-* **Room history.** A homeserver's history is not an attribute of a user. Rooms come back over
-  federation as they are used; old messages do not.
+* **Room history — but not the rooms.** The channels come with the person, and so does talking in
+  them; what is absent is what happened before the move. Scrolling up in a migrated room reaches an
+  empty room until this server can ask a peer for a room's past (queued in [TODO.md](TODO.md)). New
+  messages arrive and go out, because the membership and the state — including the power levels this
+  server authorises against — are here.
+* **The old server's signing key.** The imported state events carry signatures from the key in the
+  Synapse's `signing.key`, which does not travel and should not. Peers that already hold those events —
+  which is every current member's server — know them by id and do not re-verify, so existing rooms
+  carry on. A peer that never saw them will reject them, which is one more reason the old server is
+  stopped rather than deleted, and its `signing.key` kept somewhere findable.
 * **Media.** Images, files and avatars live in the Synapse's `media_store`, and their MXC IDs name
   that server. Re-uploading changes the IDs, which means rewriting events, so the old media stays
   where it is and old messages reference a server that may go away.
@@ -235,7 +266,7 @@ Say these before the migration, not after:
 * **The old server's admin state**: user directory entries, dehydrated-device backups, read receipts
   for rooms this server does not have (`receipts` is a reported section, not a written one).
 
-## 9. When something is surprising
+## 10. When something is surprising
 
 | What you see | What it means |
 |---|---|
@@ -244,6 +275,9 @@ Say these before the migration, not after:
 | `has no users table` | A copy of something else — Lattice's own database answers this way too, on purpose. |
 | a schema version under 61 | Too old for this reader. Upgrade the Synapse, then copy again. |
 | correct password rejected after a takeover | `password_config.pepper` exists and the server is not running with `-synapse-pepper`. |
+| a client errors on its first sync after the switch, then recovers | Expected, once: the position it held came from the old server, this one answers `M_UNKNOWN_POS`, and the client syncs from the start. |
+| a room the person was in is missing from their list | `-verify` names it (`… as join`). A room the source marks forgotten stays forgotten — that was their request. |
+| a room is listed but sending into it fails | Its state did not come: the run reports `room(s) the source holds no state for`. This server cannot authorise an event it has no rules for; the state arrives over federation when the room next talks. |
 | `-verify` says a hash "is still Synapse's" | Not a difference; it is the note that the pepper is still needed for that account. |
 | `-verify` reports fewer one-time keys | A note, not a difference: the pool was consumed. |
 | `-verify` reports more keys than the source | A real difference. Something wrote keys this account never had. |
@@ -251,7 +285,7 @@ Say these before the migration, not after:
 | `-verify and -dry-run ask different questions` | Verifying compares a database that has already been written. Drop one of the flags. |
 | `-sessions` is off and clients must log in again | Expected. Sessions are opt-in precisely because a token is a credential. |
 
-## 10. Finish
+## 11. Finish
 
 * Delete `/tmp/homeserver-copy.db` (and any `-wal`/`-shm` beside it) and the binary you copied into
   the container. The copy held hashes and live tokens.

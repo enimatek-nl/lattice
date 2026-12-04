@@ -607,6 +607,51 @@ while an invented string gets 401.
       matching and exit 0, and with a deleted device key naming itself and exit 1; that is this command
       proving itself, not a second pair of hands.)
 
+### M10. The rooms a person is in (added 2026-12-04 by the acceptance criterion)
+
+The criterion arrived in the operator's words, and it is worth keeping them: *an account can be moved
+from Synapse, and Lattice is a drop-in replacement for Synapse in its most basic form — the user does
+not have to log in again at the switch and is still in their channels.*
+
+That is two requirements, and the second one was not in this plan. M2..M8 move a person's own data.
+Which rooms they belong to is not their data: it is the room's, held as state by every server in the
+room, and the old server kept a copy of that answer per (user, room) in `local_current_membership`. A
+Lattice that does not have it shows an empty room list to somebody the rest of the world still
+believes is in twelve rooms — which is worse than a slow migration, because it looks like the
+migration ate their chats.
+
+- [x] A `rooms` section: the memberships the source counts (`join`, `invite`, and `leave` kept as a
+      room they left, since Lattice answers a departed member's window too), and each room's
+      **current state** — the events themselves, byte for byte, plus the room row with its version.
+      Not its history: those events are stored as outliers (`not_in_timeline`), because they are
+      where this server's knowledge ends rather than a timeline to show somebody.
+- [x] The two invariants under the visible one, both of which fail silently:
+      *speakable* — a room without its `m.room.power_levels` is a name in a list, because this server
+      authorises a new event against its own state; and *reachable* — a room whose **other members**
+      are unknown has nobody to send to, so a message goes nowhere and nothing says so. The section
+      therefore writes the membership rows of every member the state names, not just the imported
+      user's.
+      A third, smaller one: a room with no forward extremity has no `prev_events` for the next event,
+      which is a message no peer will look at — so the leaves of what was imported are seeded.
+- [x] The first request after a takeover answers `M_UNKNOWN_POS`, not `M_INVALID_PARAM`. A person who
+      does not log in again keeps their client, and their client keeps the *old server's* `since`
+      token, which this server cannot read. The specification's answer is `M_UNKNOWN_POS` — a client
+      acts on it by dropping the token and syncing from the start, one invisible full sync — where a
+      request error is a message a client shows and retries. `internal/service/service.go` `ParseToken`,
+      with `/sync` and `/messages` both covered by tests.
+- [x] Exit criteria, measured. On a fixture: `/sync` answers with the rooms and their `m.room.name`,
+      an invite stays an invite, a left room is not joined, a room whose state the source lacks still
+      appears (and is said to be unspeakable), and **a message sent into an imported room is
+      authorised and comes back on the next sync**, with extremities to attach to afterwards. On the
+      live source: 50 memberships and 377 state events across six accounts, `-verify` clean at exit 0
+      for membership and byte-equal state, and one deleted membership naming
+      `!CcWjxySPScWJEleZKD:matrix.org as join` at exit 1.
+- [ ] Still open, said rather than hidden: **scrolling back meets an empty room.** Reading an event by
+      id works; asking a peer for the past of a room does not yet (`docs/TODO.md`), so a migrated room
+      shows its new messages and stops when the person scrolls up. That is the difference between
+      "drop-in replacement in its most basic form" and "the whole server", and the runbook says it in
+      the section an operator reads before the cutover, not after.
+
 ### M9. Stretch: the whole server, twice
 
 - [ ] Batch mode over `-all` with a resumable cursor and a per-account report file — forty accounts is a

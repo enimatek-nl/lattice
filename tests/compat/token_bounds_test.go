@@ -3,6 +3,7 @@ package compat
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -263,4 +264,55 @@ func lastOf(ids []string) string {
 		return "the walk returned nothing at all"
 	}
 	return "the walk ended at " + ids[len(ids)-1]
+}
+
+// TestATokenFromAnotherServerIsAnUnknownPosition is the migration's first request.
+//
+// A person who does not log in again keeps their client, and their client keeps the position it
+// synced at on the old homeserver. Synapse writes that as `s1054_110_0_…`, which has nothing to do
+// with how Lattice numbers its stream - so the very first request after a takeover cannot be
+// honoured.
+//
+// What the server answers decides whether anybody notices. `M_UNKNOWN_POS` is the specification's
+// answer to a `since` it cannot use, and a client acts on it by dropping the token and syncing from
+// the start: one extra full sync, invisible to the person. `M_INVALID_PARAM` is a request error,
+// which a client reports and retries - a migrated account that looks broken the moment it wakes up.
+func TestATokenFromAnotherServerIsAnUnknownPosition(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+
+	// Measured on the Synapse this repository imports from, in shape if not in value.
+	const foreign = "s1054_110_0_15975852751_723_110_0_1"
+	page := server.MustDo(http.MethodGet, "/_matrix/client/v3/sync?since="+foreign, alice.Token, nil,
+		http.StatusBadRequest)
+	if !strings.Contains(string(page.Raw), "M_UNKNOWN_POS") {
+		t.Errorf("a sync token from another server answered %s, want M_UNKNOWN_POS", page.Raw)
+	}
+	if strings.Contains(string(page.Raw), "M_INVALID_PARAM") {
+		t.Errorf("a sync token from another server was called a request error: %s", page.Raw)
+	}
+
+	// The client's recovery is the other half of the promise: the same request without the token it
+	// just discarded works, and hands back a position this server owns.
+	fresh := server.MustSync(alice, "?timeout=0")
+	if fresh.NextBatch == "" || fresh.NextBatch == foreign {
+		t.Errorf("the sync after an unknown position returned %q", fresh.NextBatch)
+	}
+	// And the position it issued is one this server will honour.
+	server.MustSync(alice, "?since="+fresh.NextBatch+"&timeout=0")
+}
+
+// TestAMessagesWindowFromAnotherServersTokenIsAnUnknownPosition asks the same question of `/messages`,
+// where a carried token is equally unreadable and the client's recovery is equally mechanical.
+func TestAMessagesWindowFromAnotherServersTokenIsAnUnknownPosition(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat"})
+
+	page := server.MustDo(http.MethodGet,
+		"/_matrix/client/v3/rooms/"+roomID+"/messages?dir=b&limit=10&from=s22_9_0_2_1", alice.Token, nil,
+		http.StatusBadRequest)
+	if !strings.Contains(string(page.Raw), "M_UNKNOWN_POS") {
+		t.Errorf("a /messages token from another server answered %s, want M_UNKNOWN_POS", page.Raw)
+	}
 }

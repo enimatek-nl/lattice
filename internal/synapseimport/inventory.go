@@ -38,6 +38,12 @@ var Sections = []Section{
 	{Name: "account", Summary: "account data, global and per room, including the SSSS secrets", Ready: true},
 	{Name: "push", Summary: "push rules and the endpoints a gateway is knocked at", Ready: true},
 	{Name: "filters", Summary: "saved /user_filter bodies, under the ids clients hold", Ready: true},
+	// The section that answers "am I still in my channels". It is not history: it is which rooms the
+	// person belongs to and what those rooms are right now, without which a migrated account syncs to
+	// an empty list while the world still believes they are in twelve of them.
+	{Name: "rooms", Summary: "the rooms they belong to, and each room's current state (never its history)",
+		Tables: []string{"local_current_membership", "current_state_events", "event_json", "rooms"},
+		Ready:  true},
 	// OptIn: a session is a credential. The section never runs because it was not excluded; it
 	// runs because somebody typed -sessions.
 	{Name: "sessions", Summary: "access tokens: live sessions, only with -sessions",
@@ -206,6 +212,8 @@ type AccountCounts struct {
 	Pushers              int64 `json:"pushers"`
 	Filters              int64 `json:"filters"`
 	AccessTokens         int64 `json:"access_tokens"`
+	Rooms                int64 `json:"rooms"`
+	RoomStateEvents      int64 `json:"room_state_events"`
 	Receipts             int64 `json:"receipts"`
 }
 
@@ -329,6 +337,22 @@ func (s *Source) counts(account Account) (AccountCounts, error) {
 	// for one spelling reports no filters at all to somebody who has eight.
 	if counts.Filters, err = s.filterCount(account); err != nil {
 		return counts, err
+	}
+	if err := ask("local_current_membership", "user_id = ?", &counts.Rooms); err != nil {
+		return counts, err
+	}
+	// The state count is not a per-user table: it is the current state of the rooms this account is
+	// in, which is what the `rooms` section copies. Asked here, so the report says what the section
+	// will write rather than leaving an operator to read the row count of a whole server.
+	if ok, tableErr := s.TableExists("local_current_membership"); tableErr != nil {
+		return counts, tableErr
+	} else if ok {
+		if err := s.db.QueryRow(`select count(*) from current_state_events c
+			join event_json e on e.event_id = c.event_id
+			where c.room_id in (select room_id from local_current_membership where user_id = ?)`, mxid).
+			Scan(&counts.RoomStateEvents); err != nil {
+			return counts, fmt.Errorf("counting the state of the rooms of %s: %w", mxid, explainOpen(err))
+		}
 	}
 	if err := ask("receipts_linearized", "user_id = ?", &counts.Receipts); err != nil {
 		return counts, err
@@ -562,16 +586,17 @@ func (i *Inventory) WriteText(out io.Writer) {
 	sayText(out, "  (w marks a section this build writes; the rest are reported, not written)\n")
 
 	if len(i.Accounts) > 0 {
-		sayText(out, "\nper account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok\n")
+		sayText(out, "\nper account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok  room state\n")
 		for _, account := range i.Accounts {
 			counts := account.Counts
-			say(out, "  %-16s %s %s %s %s %s %s %s %s %s %s %s %s %s  %s\n",
+			say(out, "  %-16s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s  %s\n",
 				account.Localpart,
 				column(counts.Devices, 4), column(counts.DeviceKeys, 5), column(counts.OneTimeKeys, 4),
 				column(counts.FallbackKeys, 4), column(counts.CrossSigningKeys, 4), column(counts.CrossSigningSignedBy, 5),
 				column(counts.BackupVersions, 4), column(counts.BackupSessions, 6),
 				column(counts.AccountData, 5), column(counts.RoomAccountData, 6),
 				column(counts.Pushers, 4), column(counts.Filters, 4), column(counts.AccessTokens, 4),
+				column(counts.Rooms, 4), column(counts.RoomStateEvents, 5),
 				account.PasswordKind)
 		}
 		for _, account := range i.Accounts {

@@ -183,7 +183,7 @@ func (t *Target) Apply(rows []AccountRow) ([]AccountResult, error) {
 		return nil, errors.New("this server does not serve the source's domain: an import writes accounts under this server's own name, so the takeover has to be decided before anything is written")
 	}
 	if t.Source == nil && (t.writes("keys") || t.writes("devices") || t.writes("account") ||
-		t.writes("backup") || t.writes("push")) {
+		t.writes("backup") || t.writes("push") || t.writes("rooms")) {
 		return nil, errors.New("the devices and keys sections need the source to be handed to the target; refusing to write accounts without their sessions")
 	}
 	if err := t.seedPositions(); err != nil {
@@ -331,6 +331,11 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			return result, err
 		}
 	}
+	if t.writes("rooms") {
+		if err := t.applyRooms(user.ID, &result); err != nil {
+			return result, err
+		}
+	}
 	if t.writes("filters") {
 		if err := t.applyFilters(user.ID, user.Localpart, &result); err != nil {
 			return result, err
@@ -380,6 +385,7 @@ func (t *Target) writes(section string) bool {
 var builtSections = map[string]bool{
 	"identity": true, "password": true, "devices": true, "keys": true,
 	"account": true, "backup": true, "push": true, "filters": true, "sessions": true,
+	"rooms": true,
 }
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the

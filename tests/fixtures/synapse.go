@@ -10,8 +10,10 @@ package fixtures
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -99,6 +101,11 @@ type SynapseUser struct {
 	// the devices section leaves out and a live access token can still be attached to.
 	HiddenDevices int
 	Threepids     []string
+	// Rooms are the channels this account belongs to, with just enough current state for the room
+	// to be recognisable and speakable: create, join rules, power levels, history visibility, and
+	// the membership events of who is in it. No timeline: a Synapse's history is not an attribute of
+	// a user, and an importer that wrote some of it would be inventing what a room shows.
+	Rooms []SynapseRoom
 }
 
 // Build writes the database at path.
@@ -574,6 +581,9 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 			return err
 		}
 	}
+	if err := writeRooms(db, skip, domain, mxid, user); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -669,6 +679,21 @@ var synapseSchema = []statement{
 	{"user_ips", `create table user_ips (user_id text, access_token text, device_id text, ip text,
 		user_agent text, last_seen bigint)`},
 	{"dehydrated_devices", `create table dehydrated_devices (user_id text, device_id text, device_data text)`},
+	// The rooms tables. `local_current_membership` is Synapse's per-(user, room) answer to "are
+	// they in it", including rooms whose state it no longer keeps; `current_state_events` names the
+	// event of each state key and the bytes live in `event_json`, which is why an importer reads a
+	// join and not a table.
+	{"rooms", `create table rooms (room_id text primary key, is_public boolean, has_auth_chain_index boolean,
+		has_event_stream boolean, created_at bigint, room_version text)`},
+	{"current_state_events", `create table current_state_events (room_id text, type text, state_key text,
+		event_id text, membership text)`},
+	{"event_json", `create table event_json (event_id text primary key, room_id text, internalized boolean,
+		type text, json text)`},
+	{"local_current_membership", `create table local_current_membership (user_id text, room_id text,
+		membership text, event_id text)`},
+	{"room_memberships", `create table room_memberships (event_id text primary key, user_id text,
+		sender text, room_id text, membership text, local_membership text, stream_id bigint,
+		sent_ts bigint)`},
 }
 
 // deviceID names a fixture device the way the counts do: DEV00, DEV01, ...
@@ -798,4 +823,226 @@ func pushRuleFixture(index int) PushRuleFixture {
 			Conditions: fmt.Sprintf(`[{"kind":"event_match","key":"room_id","pattern":%q}]`, room),
 		}
 	}
+}
+
+// SynapseRoom is a channel one account belongs to. A fixture room carries the state that makes a
+// room a room to a client and to this server: who made it, who may join, who may speak, what the
+// history rule is, and who is in it. Deliberately absent: a timeline. A Synapse's message history
+// is not an attribute of a user, and the import plan says so; a fixture that invented some would
+// test the importer against a shape no source has.
+type SynapseRoom struct {
+	ID      string
+	Version string // default "10", so event ids are the readable kind
+	Name    string
+	// Members are the *other* users in the room, joined. A room with nobody else in it cannot show
+	// the thing that matters: that a server which does not know the peers has nobody to send to.
+	Members []string
+	// Membership is how this account stands: join (the default), invite, or leave.
+	Membership string
+	// Encrypted adds m.room.encryption, the flag a client reads before it will send a plain event.
+	Encrypted bool
+	// NoState leaves the room with a membership row and no state at all - the room a source lists
+	// but cannot speak for, which the section has to report rather than silently skip.
+	NoState bool
+	// Forgotten is the person having asked the old server to forget the room, which a migration
+	// should honour rather than undo.
+	Forgotten bool
+}
+
+// writeRooms writes one account's rooms: the room row, the current state as both an event and a
+// state entry, and the memberships. The event ids come out of the fixture rather than out of a
+// signature, which is honest for a fixture and enough for an importer: the ids it reads are the
+// ones the source's own column names, because a room version 11 or 12 carries no id inside the
+// object at all.
+func writeRooms(db *sql.DB, skip map[string]bool, domain, mxid string, user SynapseRoomOwner) error {
+	rooms := user.rooms()
+	if len(rooms) == 0 || skip["local_current_membership"] {
+		return nil
+	}
+	ownMembership := func(room SynapseRoom) string {
+		if room.Membership == "" {
+			return "join"
+		}
+		return room.Membership
+	}
+	for index, room := range rooms {
+		roomID := room.ID
+		if roomID == "" {
+			roomID = fmt.Sprintf("!fixture%02d%s:%s", index, mxid[1:4], domain)
+		}
+		version := room.Version
+		if version == "" {
+			version = "10"
+		}
+		members := append([]string{mxid}, room.Members...)
+		if err := execIf(db, skip, "rooms", `insert into rooms (room_id, is_public, has_auth_chain_index,
+			has_event_stream, created_at, room_version) values (?, ?, 1, 1, ?, ?)`,
+			roomID, ownMembership(room) == "join", int64(1600000000000)+int64(index), version); err != nil {
+			return err
+		}
+		if room.NoState {
+			// The room the source lists and cannot describe: membership only.
+			if err := writeMembershipRows(db, skip, roomID, mxid, ownMembership(room),
+				fmt.Sprintf("$mem%02dnone", index), int64(1700000100000)+int64(index)); err != nil {
+				return err
+			}
+			if room.Forgotten {
+				// Newer Synapses keep "forgotten" elsewhere; the importer probes, and this fixture
+				// says it through the same absence the real table would.
+				continue
+			}
+			continue
+		}
+		creator := mxid
+		if len(room.Members) > 0 {
+			creator = room.Members[0] // somebody else made the room; this account is a guest in it
+		}
+		state := []struct {
+			typ      string
+			key      string
+			content  map[string]any
+			sender   string
+			memberOf string
+		}{
+			{"m.room.create", "", map[string]any{"creator": creator, "room_version": version}, creator, ""},
+			{"m.room.join_rules", "", map[string]any{"join_rule": "public"}, creator, ""},
+			{"m.room.power_levels", "", map[string]any{
+				"users": powerMap(members, creator), "users_default": 0, "events_default": 0,
+				"state_default": 50, "ban": 50, "kick": 50, "redact": 50, "invite": 0}, creator, ""},
+			{"m.room.history_visibility", "", map[string]any{"history_visibility": "shared"}, creator, ""},
+		}
+		if room.Name != "" {
+			state = append(state, struct {
+				typ      string
+				key      string
+				content  map[string]any
+				sender   string
+				memberOf string
+			}{"m.room.name", "", map[string]any{"name": room.Name}, creator, ""})
+		}
+		if room.Encrypted {
+			state = append(state, struct {
+				typ      string
+				key      string
+				content  map[string]any
+				sender   string
+				memberOf string
+			}{"m.room.encryption", "", map[string]any{
+				"algorithm": "m.megolm.v1.aes-sha2", "rotation_period_ms": 604800000, "rotation_msgs_before_abort": 100},
+				creator, ""})
+		}
+		createID := fmt.Sprintf("$create%02d", index)
+		depth := int64(1)
+		for position, entry := range state {
+			eventID := fmt.Sprintf("$state%02d%02d", index, position)
+			ts := int64(1700000200000) + int64(position)
+			if err := writeStateEvent(db, skip, roomID, version, eventID, entry.typ, entry.key,
+				entry.sender, entry.content, ts, depth, createID, position == 0); err != nil {
+				return err
+			}
+			depth++
+		}
+		for memberIndex, member := range members {
+			membership := "join"
+			if member == mxid {
+				membership = ownMembership(room)
+			}
+			eventID := fmt.Sprintf("$member%02d%02d", index, memberIndex)
+			ts := int64(1700000300000) + int64(memberIndex)
+			if err := writeStateEvent(db, skip, roomID, version, eventID, "m.room.member", member,
+				member, map[string]any{"membership": membership}, ts, depth, createID, false); err != nil {
+				return err
+			}
+			depth++
+			if member == mxid {
+				if err := writeMembershipRows(db, skip, roomID, mxid, membership, eventID, ts); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// SynapseRoomOwner is the part of a fixture account the room writer needs, so the writer does not
+// have to know how the rest of an account is shaped.
+type SynapseRoomOwner interface{ rooms() []SynapseRoom }
+
+func (u SynapseUser) rooms() []SynapseRoom { return u.Rooms }
+
+// powerMap gives the room's creator the level that lets them run it and everybody else the default,
+// which is what a room's power levels look like when nobody has touched them.
+func powerMap(members []string, creator string) map[string]any {
+	users := map[string]any{}
+	for _, member := range members {
+		if member == creator {
+			users[member] = 100
+			continue
+		}
+		users[member] = 0
+	}
+	return users
+}
+
+// execIf runs an insert when the fixture kept the table.
+func execIf(db *sql.DB, skip map[string]bool, table, query string, args ...any) error {
+	if skip[table] {
+		return nil
+	}
+	if _, err := db.Exec(query, args...); err != nil {
+		return fmt.Errorf("inserting into %s: %w", table, err)
+	}
+	return nil
+}
+
+// writeStateEvent writes one current-state event: the bytes in event_json, the pointer in
+// current_state_events. A room version 10 and below carries its own id inside the object; 11 and up
+// do not, and the fixture reproduces that because an importer that assumed the field would work on
+// this fixture and fail on a real room.
+func writeStateEvent(db *sql.DB, skip map[string]bool, roomID, version, eventID, typ, stateKey,
+	sender string, content map[string]any, ts, depth int64, createID string, isCreate bool) error {
+	object := map[string]any{
+		"type": typ, "state_key": stateKey, "sender": sender, "room_id": roomID,
+		"content": content, "origin_server_ts": ts, "depth": depth,
+		"prev_events": []string{}, "auth_events": []string{},
+		"signatures": map[string]any{}, "hashes": map[string]any{"sha256": "AAAA"},
+		"unsigned": map[string]any{"age_ts": ts},
+	}
+	if !isCreate {
+		object["prev_events"] = []string{createID}
+		object["auth_events"] = []string{createID}
+	}
+	if number, err := strconv.Atoi(version); err == nil && number <= 10 {
+		object["event_id"] = eventID
+	}
+	encoded, err := json.Marshal(object)
+	if err != nil {
+		return fmt.Errorf("encoding the fixture event %s: %w", eventID, err)
+	}
+	if err := execIf(db, skip, "event_json",
+		`insert into event_json (event_id, room_id, internalized, type, json) values (?, ?, 0, ?, ?)`,
+		eventID, roomID, typ, string(encoded)); err != nil {
+		return err
+	}
+	membership := ""
+	if typ == "m.room.member" {
+		membership, _ = content["membership"].(string)
+	}
+	return execIf(db, skip, "current_state_events",
+		`insert into current_state_events (room_id, type, state_key, event_id, membership) values (?, ?, ?, ?, ?)`,
+		roomID, typ, stateKey, eventID, membership)
+}
+
+// writeMembershipRows writes the two rows that say this account is in this room: the source's own
+// current answer, and the membership event that got them there.
+func writeMembershipRows(db *sql.DB, skip map[string]bool, roomID, mxid, membership, eventID string, ts int64) error {
+	if err := execIf(db, skip, "local_current_membership",
+		`insert into local_current_membership (user_id, room_id, membership, event_id) values (?, ?, ?, ?)`,
+		mxid, roomID, membership, eventID); err != nil {
+		return err
+	}
+	return execIf(db, skip, "room_memberships",
+		`insert into room_memberships (event_id, user_id, sender, room_id, membership, local_membership,
+			stream_id, sent_ts) values (?, ?, ?, ?, ?, ?, ?, ?)`,
+		eventID, mxid, mxid, roomID, membership, membership, ts, ts)
 }
