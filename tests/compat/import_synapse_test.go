@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/enimatek-nl/lattice/internal/api"
 	"github.com/enimatek-nl/lattice/internal/cli"
+	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/service"
 	"github.com/enimatek-nl/lattice/tests/fixtures"
@@ -606,6 +608,331 @@ func TestImportSynapseSaysWhatItDidNotDo(t *testing.T) {
 	for _, want := range []string{"not written by this build yet", "keys", "backup"} {
 		if !strings.Contains(written, want) {
 			t.Errorf("the write run should name the sections it cannot write yet (%q):\n%s", want, written)
+		}
+	}
+}
+
+// M4: the devices, the keys, and the trust that hangs off them.
+//
+// The claim these tests exist for is that a person's devices look the same on the new server:
+// the same sessions, the same key material, and still marked as belonging to them. The last
+// part is the one that fails quietly, because the signature that says "this device is mine"
+// does not live inside the device key object - it lives in a table of its own.
+
+// keyFixture builds a source with real key material: two visible devices, one dehydrated, a
+// rotation of the cross-signing chain behind it, a pool of one-time keys and a used fallback.
+func keyFixture(t *testing.T, mutate func(*fixtures.SynapseUser)) (string, *fixtures.KeyRing) {
+	t.Helper()
+	ring := fixtures.NewKeyRing("@alice:" + synapseDomain)
+	ring.AddDevice("LAPTOP", "Alice's laptop").AddDevice("PHONE", "Alice's phone")
+	ring.HideDevice("dehydrated-1")
+	ring.Rotate()
+	user := fixtures.SynapseUser{
+		Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""),
+		DisplayName: "Alice Ajoulade", Keys: ring,
+		OneTimeKeys: 5, FallbackKeys: 2, FallbackUsed: 1,
+	}
+	if mutate != nil {
+		mutate(&user)
+	}
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95, DeviceListStream: 1211,
+		Accounts: []fixtures.SynapseUser{user}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+	return path, ring
+}
+
+func openTarget(t *testing.T, database string) *persist.Database {
+	t.Helper()
+	db, err := persist.NewDatabase(database)
+	if err != nil {
+		t.Fatalf("opening the target: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// storedKeyVerifies is what a client does with an imported device: check the object's own
+// signature against its own key, over the bytes this server now holds. A key that got here
+// through a re-encoding or a truncation fails here and works nowhere.
+func storedKeyVerifies(t *testing.T, raw string) matrix.Object {
+	t.Helper()
+	reader := strings.NewReader(raw)
+	decoder := json.NewDecoder(reader)
+	decoder.UseNumber()
+	var object matrix.Object
+	if err := decoder.Decode(&object); err != nil {
+		t.Fatalf("the stored key object is not JSON: %v", err)
+	}
+	keys, _ := object["keys"].(map[string]any)
+	keyID := ""
+	for id := range keys {
+		if strings.HasPrefix(id, "ed25519:") {
+			keyID = id
+		}
+	}
+	if keyID == "" {
+		t.Fatalf("the stored key object names no ed25519 key: %s", raw)
+	}
+	encoded, _ := keys[keyID].(string)
+	publicKey, err := matrix.DecodeEd25519Key(encoded)
+	if err != nil {
+		t.Fatalf("the stored key object holds a key this server cannot read: %v", err)
+	}
+	userID, _ := object["user_id"].(string)
+	if err := matrix.VerifyEd25519Signature(object, userID, keyID, publicKey); err != nil {
+		t.Fatalf("the stored key does not verify against itself: %v", err)
+	}
+	return object
+}
+
+func TestImportSynapseCarriesTheKeysAndTheTrustWithThem(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source, ring := keyFixture(t, nil)
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,keys", "-db", database, "-server-name", synapseDomain)
+	for _, want := range []string{"2 devices", "2 device keys", "3 cross-signing keys",
+		"one-time keys", "fallback keys", "signatures merged in"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+	// What stayed behind, said in the same breath as what came along.
+	for _, want := range []string{"hidden device(s) not imported", "superseded cross-signing row(s)",
+		"used fallback key(s)", "signature(s) dropped"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+	// The number peers have already seen under this domain, and the sentence about it.
+	for _, want := range []string{"1211", "files a lower number as stale"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not say what it did about the source's device-list position (%q):\n%s", want, out)
+		}
+	}
+
+	db := openTarget(t, database)
+	alice := "@alice:" + synapseDomain
+
+	// The device key object: the same bytes for everything a signature covers, plus the
+	// signature that lived in another table.
+	stored, err := db.DeviceKeyRepo.Get(alice, "LAPTOP")
+	if err != nil {
+		t.Fatalf("the imported device key is missing: %v", err)
+	}
+	object := storedKeyVerifies(t, stored.KeyJSON)
+	fromSource := storedKeyVerifies(t, ring.DeviceKeyJSON("LAPTOP"))
+	for _, field := range []string{"user_id", "device_id"} {
+		if object[field] != fromSource[field] {
+			t.Errorf("the stored key names %v as %s, the source's says %v", object[field], field, fromSource[field])
+		}
+	}
+	if fmt.Sprint(object["keys"]) != fmt.Sprint(fromSource["keys"]) {
+		t.Error("the stored key object holds different keys than the source's object")
+	}
+	if fmt.Sprint(object["algorithms"]) != fmt.Sprint(fromSource["algorithms"]) {
+		t.Error("the stored key object holds different algorithms than the source's object")
+	}
+	signatures, _ := object["signatures"].(map[string]any)
+	bySigner, _ := signatures[alice].(map[string]any)
+	if len(bySigner) != 2 {
+		t.Fatalf("the stored object carries %d signatures by its own user, want the self-signature and the one from the self-signing key: %v", len(bySigner), bySigner)
+	}
+	if _, ok := bySigner["ed25519:LAPTOP"]; !ok {
+		t.Error("the device's own signature is gone from the stored object")
+	}
+	if _, ok := bySigner[ring.SelfSigningKeyID()]; !ok {
+		t.Error("the self-signing key's signature over the device was not merged in, so every client will show this device as unverified")
+	}
+
+	// The object nobody had to touch comes back as the same bytes. This is the assertion that
+	// keeps "we copy key material" honest: an import that re-encoded every object would still
+	// produce something that verifies, and something a client may still refuse.
+	master, masterID, superseded := ring.CurrentKey("master")
+	if superseded == 0 {
+		t.Fatal("the fixture stopped keeping rotation history, so the test proves nothing")
+	}
+	if _, _, signing := ring.CurrentKey("user_signing"); signing == 0 {
+		t.Fatal("the fixture has no user-signing key")
+	}
+	storedUserSigning, err := db.CrossSigningRepo.ByUsage(alice, "user_signing")
+	if err != nil {
+		t.Fatalf("the user-signing key is missing: %v", err)
+	}
+	want := ring.CurrentKeyJSON("user_signing")
+	if storedUserSigning.Data != want {
+		t.Errorf("the user-signing key did not come back byte for byte:\n stored %s\n source %s", storedUserSigning.Data, want)
+	}
+	storedKeyVerifies(t, storedUserSigning.Data)
+
+	// The keys the account has, not the keys the account had.
+	keys, err := db.CrossSigningRepo.List(alice)
+	if err != nil {
+		t.Fatalf("reading the cross-signing keys: %v", err)
+	}
+	if len(keys) != 3 {
+		t.Errorf("the target holds %d cross-signing keys, want 3 (the source also holds %d superseded rows)", len(keys), superseded)
+	}
+	storedMaster, err := db.CrossSigningRepo.Get(alice, masterID)
+	if err != nil {
+		t.Fatalf("the current master key is not among what was imported: %v (the keys are %v)", err, importedKeyIDs(keys))
+	}
+	storedKeyVerifies(t, storedMaster.Data)
+	if !strings.Contains(storedMaster.Data, "ed25519:LAPTOP") {
+		t.Error("the device's signature over the master key was not merged in, so the master key has no device vouching for it")
+	}
+	if master == "" {
+		t.Error("the fixture lost its master key")
+	}
+
+	// The dehydrated device is not a session, and its key is not a device to trust.
+	devices, err := db.DeviceRepo.List(alice)
+	if err != nil {
+		t.Fatalf("reading the imported devices: %v", err)
+	}
+	if len(devices) != 2 {
+		t.Errorf("the target holds %d devices, want the 2 that are real sessions", len(devices))
+	}
+	if _, err := db.DeviceKeyRepo.Get(alice, "dehydrated-1"); err == nil {
+		t.Error("a hidden device's key was imported, publishing a device the person never had")
+	}
+
+	// The pool a peer claims from, and the fallback that was already spent.
+	counts, err := db.OneTimeKeyRepo.Counts(alice, "LAPTOP")
+	if err != nil {
+		t.Fatalf("counting the imported one-time keys: %v", err)
+	}
+	if counts["signed_curve25519"] == 0 {
+		t.Error("no one-time keys were imported, so a peer's first message after the move has to wait for the device to reconnect")
+	}
+
+	// A source counts its pool and its fallback keys in two sequences that both start at the
+	// beginning, so the same id turns up twice. Lattice stores both kinds under one (device, id)
+	// index, so one of them would overwrite the other: the pool keeps the id, and the run has to
+	// say that out loud rather than arrive with one key fewer.
+	collision := fixtures.OlmKeyID(1)
+	available, err := db.OneTimeKeyRepo.Available(alice, "PHONE", "signed_curve25519", false, 50)
+	if err != nil {
+		t.Fatalf("reading the imported pool of PHONE: %v", err)
+	}
+	kept := false
+	for _, key := range available {
+		if key.KeyID == collision {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Errorf("the pool key under the id %s is not available as a one-time key; a fallback row took its place", collision)
+	}
+	if !strings.Contains(out, "fallback key(s) not imported") {
+		t.Errorf("the run should say which fallback keys it could not place:\n%s", out)
+	}
+
+	// And the API serves it: /keys/query is what a client, or another homeserver, asks.
+	// A second account to ask the question with: /keys/query needs a caller, and the imported
+	// account's password is not part of this run's sections.
+	if out := operator(t, cli.AddUser, "witness", "-password", takenOverPassword, "-db", database,
+		"-server-name", synapseDomain); !strings.Contains(out, "created") {
+		t.Fatalf("creating the witness account said %q", out)
+	}
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	witness := server.Login("witness", takenOverPassword)
+	queried := server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/query", witness.Token, map[string]any{
+		"device_keys": map[string][]string{alice: {}},
+	}, http.StatusOK)
+	var answer struct {
+		DeviceKeys map[string]map[string]map[string]any `json:"device_keys"`
+	}
+	if err := json.Unmarshal(queried.Raw, &answer); err != nil {
+		t.Fatalf("decoding the key query: %v (%s)", err, queried.Raw)
+	}
+	if len(answer.DeviceKeys[alice]) != 2 {
+		t.Errorf("/keys/query answers %d devices for the imported account, want 2", len(answer.DeviceKeys[alice]))
+	}
+	if served, ok := answer.DeviceKeys[alice]["LAPTOP"]; !ok {
+		t.Error("/keys/query does not serve the imported device")
+	} else if served["device_id"] != "LAPTOP" {
+		t.Errorf("/keys/query serves device_id %v", served["device_id"])
+	}
+}
+
+// importedKeyIDs names a set of keys for a failure message.
+func importedKeyIDs(keys []*persist.CrossSigningKey) []string {
+	var ids []string
+	for _, key := range keys {
+		ids = append(ids, key.Usage+"/"+key.KeyID)
+	}
+	return ids
+}
+
+func TestImportSynapseRefusesAKeyItCannotVouchFor(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source, _ := keyFixture(t, func(user *fixtures.SynapseUser) { user.TamperDeviceKey = true })
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,keys", "-db", database, "-server-name", synapseDomain)
+	if !strings.Contains(out, "key(s) refused") {
+		t.Errorf("a key object whose signature does not match its key should be refused by name:\n%s", out)
+	}
+	db := openTarget(t, database)
+	alice := "@alice:" + synapseDomain
+	if _, err := db.DeviceKeyRepo.Get(alice, "LAPTOP"); err == nil {
+		t.Error("the tampered key was imported anyway")
+	}
+	// The rest of the account still arrives: one broken object is a sentence about that object,
+	// not a reason to leave the person without their phone.
+	if _, err := db.DeviceKeyRepo.Get(alice, "PHONE"); err != nil {
+		t.Errorf("the untampered device key did not arrive: %v", err)
+	}
+	if keys, err := db.CrossSigningRepo.List(alice); err != nil || len(keys) != 3 {
+		t.Errorf("the cross-signing keys arrived as %v (err %v), want the 3 of them", importedKeyIDs(keys), err)
+	}
+}
+
+func TestImportSynapseLeavesOtherServersAccountsAndKeys(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	local := fixtures.SynapseUser{Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""), DisplayName: "Alice Ajoulade"}
+	// One Synapse, two domains: the shape a deployment that swallowed another server leaves
+	// behind, and the one an importer must not silently merge into the domain it is serving.
+	foreign := fixtures.SynapseUser{Localpart: "carol", DomainOverride: "elsewhere.example", PasswordHash: synapseHash(t, takenOverPassword, "")}
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95, DeviceListStream: 1211,
+		// And the cross-signing keys this source cached of users it does not serve.
+		ForeignKeySigners: []string{"@someone:matrix.org", "@other:cluephone.org"},
+		Accounts:          []fixtures.SynapseUser{local, foreign}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+
+	out := operator(t, cli.ImportSynapse, "-source", path, "-all", "-yes",
+		"-only", "identity,keys", "-db", database, "-server-name", synapseDomain)
+	if !strings.Contains(out, "accounts of "+synapseDomain+" are taken over") {
+		t.Errorf("a source with more than one domain should say which accounts this run writes:\n%s", out)
+	}
+	if !strings.Contains(out, "would rename it") {
+		t.Errorf("the account of the other domain should be skipped with the reason:\n%s", out)
+	}
+
+	db := openTarget(t, database)
+	count, err := db.UserRepo.Count()
+	if err != nil {
+		t.Fatalf("counting accounts: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("the target holds %d accounts, want the 1 whose domain this server serves", count)
+	}
+	// A cached key of another homeserver's user is not this server's to serve: a client that
+	// trusts it would be trusting a claim this server is not in a position to make.
+	for _, foreignUser := range []string{"@someone:matrix.org", "@other:cluephone.org"} {
+		keys, err := db.CrossSigningRepo.List(foreignUser)
+		if err != nil {
+			t.Fatalf("reading the cross-signing keys of %s: %v", foreignUser, err)
+		}
+		if len(keys) != 0 {
+			t.Errorf("%d cross-signing key(s) of %s were written, which would make this server answer for keys it cannot vouch for", len(keys), foreignUser)
 		}
 	}
 }

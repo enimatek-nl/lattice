@@ -32,6 +32,10 @@ type Synapse struct {
 	// publishes; the importer has to start above them.
 	DeviceListStream  int64
 	AccountDataStream int64
+	// ForeignKeySigners are user ids of *other* homeservers that appear in the cross-signing
+	// table. A source keeps those: it needed them to verify a signature, and what it cached is
+	// not its own to hand to anybody. The importer has to leave them where they are.
+	ForeignKeySigners []string
 	// StreamPositionColumn is the name the source gives the position value in
 	// stream_positions. Synapse has used stream_id and id; the fixture can say either, so
 	// the importer is tested against both spellings rather than against the one that is in
@@ -41,15 +45,29 @@ type Synapse struct {
 
 // SynapseUser is one account, described by the rows around it.
 type SynapseUser struct {
-	Localpart      string
-	PasswordHash   string
-	Admin          bool
-	Deactivated    bool
-	Guest          bool
-	CreatedMS      int64
-	UserType       string
-	DisplayName    string
-	AvatarURL      string
+	Localpart    string
+	PasswordHash string
+	Admin        bool
+	Deactivated  bool
+	Guest        bool
+	CreatedMS    int64
+	UserType     string
+	DisplayName  string
+	AvatarURL    string
+	// Keys, when set, is the account's devices and key material: real ed25519 objects that
+	// verify, the history a source keeps around a rotation, and the signatures it stores in
+	// their own table. Devices and DeviceKeys are then read from the ring; the one-time and
+	// fallback counts still say how many rows to write and land on the ring's devices.
+	Keys *KeyRing
+	// DomainOverride puts this account on another domain than the fixture's, which is what a
+	// Synapse serving more than one looks like from the inside. An account of a domain this
+	// server does not serve cannot be imported at all.
+	DomainOverride string
+	// TamperDeviceKey changes one byte of a device key object without touching the signature
+	// over it, which is how a mangled import looks: an object that parses, and that no client
+	// will accept.
+	TamperDeviceKey bool
+
 	Devices        int
 	DeviceKeys     int
 	OneTimeKeys    int
@@ -122,18 +140,48 @@ func (s Synapse) Build(path string) error {
 			}
 		}
 	}
+	// Cross-signing positions climb across the whole database, the way one generator feeds
+	// them: an account added later has the higher number, and that is what makes "the row with
+	// the highest position" a meaningful question.
+	position := int64(1)
+	for _, user := range s.Accounts {
+		if user.Keys != nil {
+			user.Keys.AssignStreams(position)
+			position += int64(len(user.Keys.CrossSigningKeys()))
+		}
+	}
 	for _, user := range s.Accounts {
 		if err := buildUser(db, skip, domain, user); err != nil {
 			return err
 		}
 		if s.DeviceListStream > 0 && !skip["device_lists_stream"] {
 			if _, err := db.Exec(`insert into device_lists_stream (stream_id, user_id, device_id) values (?, ?, ?)`,
-				s.DeviceListStream, fmt.Sprintf("@%s:%s", user.Localpart, domain), "DEV00"); err != nil {
+				s.DeviceListStream, userMXID(domain, user), "DEV00"); err != nil {
 				return err
 			}
 		}
 	}
+	// What the source cached about other servers' users: rows of the same shape, with ids that
+	// are not this server's to serve.
+	if !skip["e2e_cross_signing_keys"] {
+		for _, foreign := range s.ForeignKeySigners {
+			if _, err := db.Exec(`insert into e2e_cross_signing_keys (user_id, keytype, keydata, stream_id)
+				values (?, 'master', ?, ?)`, foreign,
+				fmt.Sprintf(`{"user_id":%q,"usage":["master"],"keys":{},"signatures":{}}`, foreign), position); err != nil {
+				return err
+			}
+			position++
+		}
+	}
 	return nil
+}
+
+// userMXID is the account's id, on the fixture's domain unless the test put it somewhere else.
+func userMXID(domain string, user SynapseUser) string {
+	if user.DomainOverride != "" {
+		return fmt.Sprintf("@%s:%s", user.Localpart, user.DomainOverride)
+	}
+	return fmt.Sprintf("@%s:%s", user.Localpart, domain)
 }
 
 // EmptySQLite writes a database that is a database and nothing more, for the tests that
@@ -166,7 +214,7 @@ func skipUsers(s Synapse) bool {
 // table existing, because a fixture that omits room_account_data has to stay buildable -
 // that is how the probe gets tested rather than assumed.
 func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser) error {
-	mxid := fmt.Sprintf("@%s:%s", user.Localpart, domain)
+	mxid := userMXID(domain, user)
 	insert := func(table, query string, args ...any) error {
 		if skip[table] {
 			return nil
@@ -200,46 +248,119 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 		return err
 	}
 
-	device := func(index int) string { return fmt.Sprintf("DEV%02d", index) }
-	for index := 0; index < user.Devices; index++ {
-		if err := insert("devices", `insert into devices (user_id, device_id, display_name, last_seen, ip, user_agent)
-			values (?, ?, ?, ?, ?, ?)`, mxid, device(index), fmt.Sprintf("device %d", index),
-			int64(1700000000000)+int64(index), "203.0.113.7", "FixtureClient/1.0"); err != nil {
+	// The account's devices, from the key ring when the test gave it real key material and from
+	// the plain counts otherwise. Both end up as the same rows, so what is written does not
+	// depend on which kind of fixture asked for it.
+	identities := []DeviceRow{}
+	if user.Keys != nil {
+		identities = user.Keys.Devices()
+	} else {
+		for index := 0; index < user.Devices; index++ {
+			identities = append(identities, DeviceRow{
+				DeviceID: deviceID(index), DisplayName: fmt.Sprintf("device %d", index),
+				LastSeenMS: int64(1700000000000) + int64(index),
+			})
+		}
+	}
+	for _, row := range identities {
+		hidden := 0
+		if row.Hidden {
+			hidden = 1
+		}
+		if err := insert("devices", `insert into devices (user_id, device_id, display_name, last_seen, ip, user_agent, hidden)
+			values (?, ?, ?, ?, ?, ?, ?)`, mxid, row.DeviceID, row.DisplayName, row.LastSeenMS,
+			"203.0.113.7", "FixtureClient/1.0", hidden); err != nil {
 			return err
 		}
 	}
-	for index := 0; index < user.DeviceKeys; index++ {
-		id := device(index)
-		key := fmt.Sprintf(`{"user_id":%q,"device_id":%q,`+
-			`"keys":{"curve25519:%s":"AwXhGPI+8sj1Xb9n8Jz1oTbF5Ux3lPzUv0aQe0c9Y1k","ed25519:%s":"nJ4eN+2cE1lPz0lU1lP0kQ3lPz0lU1lP0kQ3lP0"},`+
-			`"signatures":{}}`, mxid, id, id, id)
+
+	objects := []DeviceKeyRow{}
+	if user.Keys != nil {
+		objects = user.Keys.DeviceKeys()
+	} else {
+		for index := 0; index < user.DeviceKeys; index++ {
+			id := deviceID(index)
+			objects = append(objects, DeviceKeyRow{DeviceID: id, AddedMS: int64(1700000001000) + int64(index),
+				JSON: fmt.Sprintf(`{"user_id":%q,"device_id":%q,`+
+					`"keys":{"curve25519:%s":"AwXhGPI+8sj1Xb9n8Jz1oTbF5Ux3lPzUv0aQe0c9Y1k","ed25519:%s":"nJ4eN+2cE1lPz0lU1lP0kQ3lPz0lU1lP0kQ3lP0"},`+
+					`"signatures":{}}`, mxid, id, id, id)})
+		}
+	}
+	if user.TamperDeviceKey && len(objects) > 0 {
+		// One byte of the key material changed after the signature was made over it. The
+		// object still parses, which is what makes this worth a fixture: the failure a client
+		// hits is not a parse error, it is a key nobody can vouch for.
+		objects[0].JSON = tamper(objects[0].JSON)
+	}
+	for _, key := range objects {
 		if err := insert("e2e_device_keys_json",
 			`insert into e2e_device_keys_json (user_id, device_id, ts_added_ms, key_json) values (?, ?, ?, ?)`,
-			mxid, id, int64(1700000001000)+int64(index), key); err != nil {
+			mxid, key.DeviceID, key.AddedMS, key.JSON); err != nil {
 			return err
 		}
 	}
-	for index := 0; index < user.OneTimeKeys; index++ {
-		id := device(index % maxInt(user.Devices, 1))
-		keyID := fmt.Sprintf("signed_curve25519:AAAAAg%02d", index)
+
+	// The one-time pool and the fallback keys. With a key ring these are objects the device
+	// actually signed, because that is what the real table holds and what a client can verify.
+	oneTime, fallbacks := []placeholderKey{}, []placeholderKey{}
+	if user.Keys != nil {
+		for _, row := range user.Keys.OneTimeRows(user.OneTimeKeys) {
+			oneTime = append(oneTime, placeholderKey{device: row.DeviceID, keyID: row.KeyID,
+				algorithm: row.Algorithm, json: row.JSON, ts: row.StoredMS})
+		}
+		for _, row := range user.Keys.FallbackRows(user.FallbackKeys, user.FallbackUsed) {
+			fallbacks = append(fallbacks, placeholderKey{device: row.DeviceID, keyID: row.KeyID,
+				algorithm: row.Algorithm, json: row.JSON, ts: row.StoredMS, used: row.Used})
+		}
+	} else {
+		for index := 0; index < user.OneTimeKeys; index++ {
+			oneTime = append(oneTime, placeholderKey{device: onDevice(user, index), keyID: fmt.Sprintf("signed_curve25519:AAAAAg%02d", index),
+				algorithm: "signed_curve25519", json: `{"key":"+XT8lPz0lU1lP0kQ3lP0kQ3lPz0lU1lP0kQ3lP0","signatures":{}}`,
+				ts: int64(1700000002000) + int64(index)})
+		}
+		for index := 0; index < user.FallbackKeys; index++ {
+			fallbacks = append(fallbacks, placeholderKey{device: onDevice(user, index), keyID: fmt.Sprintf("AAAAAA%02d", index),
+				algorithm: "signed_curve25519", json: `{"key":"fallback","signatures":{}}`,
+				ts: int64(1700000002000) + int64(index), used: index < user.FallbackUsed})
+		}
+	}
+	for _, row := range oneTime {
 		if err := insert("e2e_one_time_keys_json",
 			`insert into e2e_one_time_keys_json (user_id, device_id, key_id, algorithm, key_json, uploaded_ts)
-			 values (?, ?, ?, ?, ?, ?)`, mxid, id, keyID, "signed_curve25519",
-			`{"key":"+XT8lPz0lU1lP0kQ3lP0kQ3lPz0lU1lP0kQ3lP0","signatures":{}}`, int64(1700000002000)+int64(index)); err != nil {
+			 values (?, ?, ?, ?, ?, ?)`, mxid, row.device, row.keyID, row.algorithm, row.json, row.ts); err != nil {
 			return err
 		}
 	}
-	for index := 0; index < user.FallbackKeys; index++ {
+	for _, row := range fallbacks {
 		used := 0
-		if index < user.FallbackUsed {
+		if row.used {
 			used = 1
 		}
 		if err := insert("e2e_fallback_keys_json",
 			`insert into e2e_fallback_keys_json (user_id, device_id, algorithm, key_id, key_json, used)
-			 values (?, ?, ?, ?, ?, ?)`, mxid, device(index), "signed_curve25519",
-			fmt.Sprintf("AAAAAA%02d", index), `{"key":"fallback","signatures":{}}`, used); err != nil {
+			 values (?, ?, ?, ?, ?, ?)`, mxid, row.device, row.algorithm, row.keyID, row.json, used); err != nil {
 			return err
 		}
+	}
+	if user.Keys != nil {
+		// Every rotation as its own row, and the signatures in their own table: the two shapes
+		// an importer has to read correctly, and cannot unless the fixture holds them.
+		for _, row := range user.Keys.CrossSigningKeys() {
+			if err := insert("e2e_cross_signing_keys",
+				`insert into e2e_cross_signing_keys (user_id, keytype, keydata, stream_id) values (?, ?, ?, ?)`,
+				mxid, row.Usage, row.JSON, row.Stream); err != nil {
+				return err
+			}
+		}
+		for _, row := range user.Keys.Signatures() {
+			if err := insert("e2e_cross_signing_signatures",
+				`insert into e2e_cross_signing_signatures (user_id, key_id, target_user_id, target_device_id, signature)
+				 values (?, ?, ?, ?, ?)`, row.SignerUserID, row.SignerKeyID, row.TargetUserID,
+				row.TargetDeviceID, row.Signature); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	keytypes := []string{"master", "self_signing", "user_signing"}
 	for index := 0; index < user.CrossSigning; index++ {
@@ -254,7 +375,7 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 	for index := 0; index < user.SignaturesIn; index++ {
 		if err := insert("e2e_cross_signing_signatures",
 			`insert into e2e_cross_signing_signatures (user_id, key_id, target_user_id, target_device_id, signature)
-			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("ed25519:%s", device(index)), mxid, "",
+			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("ed25519:%s", deviceID(index)), mxid, "",
 			"aSignature"+fmt.Sprint(index)); err != nil {
 			return err
 		}
@@ -303,7 +424,7 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 			 values (?, ?, ?, '', 'http', 'im.vector.app.android', 'Element', 'phone', ?, ?, 'en', ?, ?)`,
 			int64(100+index), mxid, int64(1+index), fmt.Sprintf("pushkey%02d", index),
 			int64(1700000004000)+int64(index), `{"url":"https://push.example/_matrix/push/v1/notify"}`,
-			device(index)); err != nil {
+			deviceID(index)); err != nil {
 			return err
 		}
 	}
@@ -336,7 +457,7 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 	for index := 0; index < user.Tokens; index++ {
 		if err := insert("access_tokens",
 			`insert into access_tokens (id, user_id, device_id, token, valid_until_ms, used)
-			 values (?, ?, ?, ?, ?, 1)`, int64(300+index), mxid, device(index),
+			 values (?, ?, ?, ?, ?, 1)`, int64(300+index), mxid, deviceID(index),
 			fmt.Sprintf("sYnAPsEtOkEn%02d", index), int64(0)); err != nil {
 			return err
 		}
@@ -349,14 +470,6 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 		}
 	}
 	return nil
-}
-
-// maxInt keeps a fixture honest when a count references another count that was left unset.
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 // statement is one CREATE TABLE with the name it creates, so the fixture can skip tables
@@ -389,8 +502,12 @@ var synapseSchema = []statement{
 	{"e2e_fallback_keys_json", `create table e2e_fallback_keys_json (
 		user_id text, device_id text, algorithm text, key_id text, key_json text, used boolean default false,
 		primary key (user_id, device_id, algorithm, key_id))`},
+	// The position belongs in the key, because a source keeps every rotation as its own row:
+	// measured on a real Synapse, 100 rows for 23 users and 48 of them superseded. A fixture
+	// keyed on (user_id, keytype) could not hold that, and the importer's "which of these is
+	// the key the account has?" would go untested.
 	{"e2e_cross_signing_keys", `create table e2e_cross_signing_keys (
-		user_id text, keytype text, keydata text, stream_id bigint, primary key (user_id, keytype))`},
+		user_id text, keytype text, keydata text, stream_id bigint, primary key (user_id, keytype, stream_id))`},
 	{"e2e_cross_signing_signatures", `create table e2e_cross_signing_signatures (
 		user_id text, key_id text, target_user_id text, target_device_id text, signature text,
 		primary key (user_id, key_id, target_user_id, target_device_id))`},
@@ -439,4 +556,46 @@ var synapseSchema = []statement{
 	{"user_ips", `create table user_ips (user_id text, access_token text, device_id text, ip text,
 		user_agent text, last_seen bigint)`},
 	{"dehydrated_devices", `create table dehydrated_devices (user_id text, device_id text, device_data text)`},
+}
+
+// deviceID names a fixture device the way the counts do: DEV00, DEV01, ...
+func deviceID(index int) string { return fmt.Sprintf("DEV%02d", index) }
+
+// tamper changes the curve25519 half of a device key object, leaving the signature over it
+// alone.
+func tamper(object string) string {
+	decoded := mustDecode(object)
+	keys, _ := decoded["keys"].(map[string]any)
+	for id, value := range keys {
+		if !strings.HasPrefix(id, "curve25519:") {
+			continue
+		}
+		if encoded, ok := value.(string); ok && len(encoded) > 4 {
+			keys[id] = "AA" + encoded[2:]
+		}
+		break
+	}
+	changed, err := marshalUnescaped(decoded)
+	if err != nil {
+		panic(fmt.Sprintf("fixtures: re-encoding a tampered key object: %v", err))
+	}
+	return changed
+}
+
+// placeholderKey is one row of a source's one-time or fallback key table.
+type placeholderKey struct {
+	device    string
+	keyID     string
+	algorithm string
+	json      string
+	ts        int64
+	used      bool
+}
+
+// onDevice spreads the plain fixture's key rows over the account's devices.
+func onDevice(user SynapseUser, index int) string {
+	if user.Devices > 0 {
+		return deviceID(index % user.Devices)
+	}
+	return deviceID(0)
 }

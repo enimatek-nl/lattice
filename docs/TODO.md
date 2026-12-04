@@ -138,23 +138,40 @@ the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto 
 identity there (signed material cannot cross, and the feature is password + profile + push + filters +
 unsigned account data).
 
-**The import plan is three steps in, on branch `import-synapse`: M1 (the report), M2 (the account and
-its profile) and M3 (the password).** `lattice import-synapse -source <copy> -user|-all [-dry-run]
+**The import plan is four steps in, on branch `import-synapse`: M1 (the report), M2 (the account
+and its profile), M3 (the password), M4 (devices and key material).**
+`lattice import-synapse -source <copy> -user|-all [-dry-run] [-only <sections>]
 [-password verbatim|reset:<pw>|lock] [-force] [-yes]` reports a Synapse's accounts and then, in a
-takeover, writes the ready sections: identity flags, creation timestamp, display name and avatar, and
-the password hash marked as a Synapse hash so the login path checks it in the form Synapse made it
-(`NFKC(password) + pepper`, rewritten on first sign-in at the *source's* bcrypt cost). Two markers on
-`persist.User.PasswordScheme` do the work — `synapse` while a pepper is needed, `nfkc` afterwards so a
-migrated password does not become spelling-sensitive — and a test pins that the NFKC rule does not
-widen what authenticates an account Lattice created itself. Writes need a takeover
-(`-server-name` = the source's domain); an existing account is skipped unless `-force`; an account in
-`erased_users` is skipped before anything else about it; a fresh `-db` path is created, which is the
-setup path. Rehearsed against the real Synapse into a **throwaway** database (production untouched,
-copy and throwaway deleted afterwards): `@tokbot:matrix.enimatek.nl created: identity, password
-(verbatim as bcrypt cost 12, rewritten on first sign-in)`. Next is M4: devices, device keys,
-cross-signing keys with their signatures merged into the key JSON, and the stream positions —
-including making this server's outbound device-list position start above the **1211** that source
-published, which is the failure mode where the import is locally complete and invisible to peers.
+takeover, writes the ready sections. Identity: flags, creation timestamp, display name, avatar.
+Password: the hash carried over and marked, so the login path checks it in the form Synapse made it
+(`NFKC(password) + pepper`, rewritten on first sign-in at the *source's* bcrypt cost); the markers on
+`persist.User.PasswordScheme` are `synapse` while a pepper is needed and `nfkc` afterwards, so a
+migrated password does not become spelling-sensitive, and a test pins that the NFKC rule does not
+widen what authenticates an account Lattice created itself. Keys: devices, device keys, the three
+current cross-signing keys, the one-time pool and fallbacks — with the signatures the source kept in
+their own table merged into the key objects (that is what keeps devices marked as trusted), every
+stored object verified against its own self-signature, superseded rotations and hidden dehydrated
+devices left behind, and a run whose positions start above the **1211** the source published under
+this same domain. Writes need a takeover (`-server-name` is one of the source's domains); an account
+of another domain, an existing account without `-force`, and an account in `erased_users` are each
+skipped with the reason; a fresh `-db` path is created, which is the setup path.
+
+Rehearsed against the real Synapse into a **throwaway** database each time (production untouched;
+copy, throwaway and binary deleted afterwards): `@tokbot:matrix.enimatek.nl created: identity, keys
+(3 devices, 1 device keys, 3 cross-signing keys, 49 one-time keys, 1 fallback keys, 1 signatures
+merged in)`, with the stored device key differing from the source's bytes only in its `signatures`
+block, the merged signature equal to the source's row, and positions starting at 1212.
+
+**Two things M4 owed and did not do.** (1) *Announcing*: the keys are stored, no `m.device_list_update`
+EDU is queued, and the run says so — it needs a small exported hook on `*Service` because the importer
+is a CLI over a `persist.Database`. (2) *The federation and Element exit criteria* (a second Lattice
+re-querying the imported keys; the chain verifying in Element) wait on that or on a live peer.
+**One Lattice bug surfaced on the way, still open:** a device's one-time pool and its fallback keys
+come from two olm counters that both start at zero, so the same key id appears twice, while
+`one_time_keys` keeps both kinds under `uq_otk_user_device_key (user_id, device_id, key_id)` — the
+second write silently converts an available key into a fallback one. The importer gives the id to the
+pool and reports the fallback it left; the durable fix is a unique key that includes `fallback`, which
+is a migration, not an import detail.
 
 
 **How to work here** (unchanged, and `docs/FINDINGS.md` has the long version): one commit per coherent
@@ -1126,8 +1143,24 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 - [ ] `lattice import-synapse`: move an account off Synapse instead of asking its owner to start over —
       the password they already type, the device ids and key material they already have, the secrets and
       backup and push configuration already stored. Planned in full in [IMPORT-PLAN.md](IMPORT-PLAN.md)
-      (mapping, safety rules, M1..M8, what it deliberately does not do); starts at M1, a command that reads
-      a Synapse database and writes nothing.
+      (mapping, safety rules, M1..M8, what it deliberately does not do). **M1-M4 are built** on branch
+      `import-synapse`: the report, the account and profile, the password, the devices and keys.
+- [ ] `import-synapse` announces nothing: the imported keys are stored, and no `m.device_list_update`
+      EDU is queued, so peers and the person's other devices hear about them only when one of those
+      devices next uploads a key. The run says so out loud. The step needs a small exported hook on
+      `*Service` (the importer is a CLI over a `persist.Database`, and `queueDeviceListForDestinations`
+      is unexported) plus `-no-notify`, and then the two exit criteria that wait on it: a second Lattice
+      in a test federation re-querying the imported keys, and the master → self-signing → device chain
+      verifying in Element.
+- [ ] A one-time key and a fallback key of one device can share an id, and Lattice cannot hold both.
+      A device's pool and its fallback keys come from two olm accounts, each counting from zero, so a
+      source carries `AAAAAAAAAAw` twice; `one_time_keys` keeps both kinds under
+      `uq_otk_user_device_key (user_id, device_id, key_id)`, so the second write silently converts an
+      available key into a fallback one — and a claimed fallback row could be brought back to life,
+      which is the part that matters for security rather than for tidiness. `import-synapse` works
+      around it (the pool keeps the id, the fallback is reported). The fix is a unique key that
+      includes `fallback`, which needs dropping the old index in a migration, and a test that uploads
+      a pool key and a fallback key under the same id and expects both to be readable.
 
 - [ ] MSC4508 remembers scope, Lattice does not. A room that (re-)enters a list's range owes the client its **current**
       typing state, and a room that drops out owes nothing further - which needs the connection to remember what it has

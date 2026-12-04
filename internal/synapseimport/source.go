@@ -42,11 +42,15 @@ type Source struct {
 	// a Synapse database at all.
 	schemaVersion  int
 	schemaUpgraded bool
-	// domain is the Matrix domain the local accounts of the source carry, taken from
-	// the user ids themselves. Synapse keeps server_name in homeserver.yaml rather than
-	// in its database, so the user id is the only place it appears - and where accounts
-	// of several domains appear, the source is not a single-server database and the
-	// empty string is the honest answer.
+	// domains are the Matrix domains the source's own accounts carry, taken from the user
+	// ids themselves: Synapse keeps server_name in homeserver.yaml rather than in its
+	// database, so a user id is the only place it appears. A Synapse can serve more than one
+	// domain - a federation of homeservers under one deployment does, and so does a server
+	// that swallowed another one - and then the honest answer is not "no domain" but "these,
+	// and one of them is the one this run is about".
+	domains []string
+	// domain is the single domain, empty when the source has more than one: the answer for
+	// callers that only know how to talk about one server.
 	domain string
 }
 
@@ -110,6 +114,11 @@ func (s *Source) SchemaVersion() (version int, upgraded bool) {
 // agree on one.
 func (s *Source) Domain() string { return s.domain }
 
+// Domains lists every domain the source's accounts are on, the busiest first. An operator
+// taking one of them over is doing something legitimate - the other domains stay on the
+// Synapse that also serves them - so the importer needs the list, not just the single answer.
+func (s *Source) Domains() []string { return append([]string(nil), s.domains...) }
+
 // probe asks the source what it is. The errors it returns name what an operator can do
 // about, which for the common cases means naming the file they meant instead.
 func (s *Source) probe() error {
@@ -139,18 +148,15 @@ func (s *Source) probe() error {
 	_ = s.db.QueryRow(`select version, upgraded from schema_version order by version desc limit 1`).
 		Scan(&s.schemaVersion, &s.schemaUpgraded) // absent or unreadable is version 0, reported not fatal
 
-	// The domain, from the user ids. A Synapse holds only its own accounts in users, so
-	// one domain is the normal answer.
+	// The domains, from the user ids. There is normally one; there is sometimes more, and
+	// then every one of them is still this server's own.
 	domains, err := s.columnValues(`select substr(name, instr(name, ':') + 1) as domain, count(*) as n
 	                                      from users where substr(name, 1, 1) = '@'
-	                                     group by domain order by n desc limit 2`)
+	                                     group by domain order by n desc, domain`)
 	if err == nil {
+		s.domains = domains
 		if len(domains) == 1 {
 			s.domain = domains[0]
-		} else if len(domains) == 0 {
-			s.domain = ""
-		} else {
-			s.domain = "" // more than one local domain is not one server's database
 		}
 	}
 	return nil
@@ -337,10 +343,11 @@ func (s *Source) LocalAccounts() ([]Account, error) {
 			return nil, err
 		}
 		_, after, found := strings.Cut(id, ":")
-		if !found || after != s.domain {
-			// A remote user id in users is not this server's account. Synapse does not do
-			// it, but a database restored over another one can, and importing one would
-			// create an account this server cannot be authoritative for.
+		if !found || !hasString(s.domains, after) {
+			// A user id whose domain the source's own accounts do not share is not this
+			// server's account. Synapse does not put them in users, but a database restored
+			// over another one can, and importing one would create an account this server
+			// cannot be authoritative for.
 			continue
 		}
 		localpart := strings.TrimPrefix(id, "@")

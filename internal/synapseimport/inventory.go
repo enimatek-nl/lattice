@@ -104,6 +104,10 @@ type Inventory struct {
 		// takeover check is compared against, and it is the answer to "which Synapse is
 		// this" when a directory of dump files is on the table.
 		Domain string `json:"domain"`
+		// Domains lists every domain the source's accounts are on, busiest first. A Synapse
+		// that serves more than one is not a mistake, and an operator moving one domain at a
+		// time needs the report to say so instead of leaving the field empty.
+		Domains []string `json:"domains,omitempty"`
 	} `json:"source"`
 
 	// Target is the homeserver this report was run against - the one the accounts would
@@ -192,6 +196,7 @@ func (s *Source) Inventory(accounts []Account) (*Inventory, error) {
 	inventory.Source.Path = s.path
 	inventory.Source.SchemaVersion, inventory.Source.SchemaUpgraded = s.SchemaVersion()
 	inventory.Source.Domain = s.domain
+	inventory.Source.Domains = s.Domains()
 
 	for _, expected := range expectedTables {
 		state := TableState{Name: expected.Name, Role: expected.Role}
@@ -515,7 +520,9 @@ func (i *Inventory) WriteText(out io.Writer) {
 	} else {
 		sayText(out, "         no schema_version table, so the Synapse version is unknown\n")
 	}
-	if i.Source.Domain != "" {
+	if len(i.Source.Domains) > 1 {
+		say(out, "         accounts of %s\n", strings.Join(i.Source.Domains, ", "))
+	} else if i.Source.Domain != "" {
 		say(out, "         accounts of %s\n", i.Source.Domain)
 	} else {
 		sayText(out, "         accounts of more than one domain, or none\n")

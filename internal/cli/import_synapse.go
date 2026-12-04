@@ -124,7 +124,7 @@ func runImportSynapse(inv Invocation) error {
 		inventory.WriteText(inv.out)
 		// The domain verdict is the first thing an operator needs from a report and the last
 		// thing they will think to ask, so it is said out loud rather than left to the plan.
-		sayTakeover(inv, s.serverName, inventory.Source.Domain)
+		sayTakeover(inv, s.serverName, inventory.Source.Domains)
 		saySections(inv, sections, *dryRun)
 		if *dryRun {
 			sayExisting(inv, inventory)
@@ -138,20 +138,23 @@ func runImportSynapse(inv Invocation) error {
 	// Synapse's accounts under a different server name would produce accounts that look like
 	// the source's and cannot be the source's - the signed material would name identities the
 	// clients no longer hold. The explanation is above; the refusal is here.
-	takeover := inventory.Source.Domain != "" && inventory.Source.Domain == s.serverName
+	// One of the source's domains is enough: a Synapse can serve several, and taking one of
+	// them over is the normal case. The accounts of the domains this run is not about are
+	// skipped one by one, and said, rather than being written under a name that is not theirs.
+	takeover := hasString(source.Domains(), s.serverName)
 	if !takeover {
 		return fmt.Errorf("refusing to write: this server serves %s and the source serves %s. "+
-			"Take the domain over by running this server with -server-name %s (and stopping the Synapse that serves it)",
-			s.serverName, inventory.Source.Domain, inventory.Source.Domain)
+			"Take one of those domains over by running this server with -server-name <that domain> (and stopping the Synapse that serves it)",
+			s.serverName, describeDomains(source.Domains()))
 	}
 	if !*yes && isTerminal(inv.stdin) {
 		say(inv.out, "\nThis writes into %s and makes this server the homeserver of %s.\nType the domain to confirm: ",
-			s.dbPath, inventory.Source.Domain)
+			s.dbPath, s.serverName)
 		typed, err := readLine(inv)
 		if err != nil {
 			return err
 		}
-		if typed != inventory.Source.Domain {
+		if typed != s.serverName {
 			return errors.New("that is not the domain, so nothing was written")
 		}
 	}
@@ -166,6 +169,7 @@ func runImportSynapse(inv Invocation) error {
 	}
 	target := &synapseimport.Target{
 		DB:                      db,
+		Source:                  source,
 		ServerName:              s.serverName,
 		Sections:                sections,
 		Password:                mode,
@@ -178,6 +182,21 @@ func runImportSynapse(inv Invocation) error {
 		return err
 	}
 	sayResults(inv, results)
+	// The number an import had to start above is the one thing about a takeover that a peer
+	// notices and an operator cannot see, so it is said while it still means something.
+	if note := target.PositionNote(); note != "" {
+		sayLine(inv.out, "")
+		sayLine(inv.out, "note: "+note)
+	}
+	if anyKeys(results) {
+		// What this build does not do, said by the run that did the rest: keys that are stored
+		// are not yet announced, and an operator who expects peers to notice on their own will
+		// watch them send encrypted messages to nothing.
+		sayLine(inv.out, "")
+		sayLine(inv.out, "note: this build stores the keys but does not send the m.device_list_update EDUs, so peers")
+		sayLine(inv.out, "      and other devices learn of them when one of these devices next uploads a key.")
+		sayLine(inv.out, "      docs/IMPORT-PLAN.md numbers that step.")
+	}
 	if mode == synapseimport.PasswordVerbatim && strings.TrimSpace(*pepper) == "" && anyVerbatimHash(results) {
 		sayLine(inv.out, "note: the imported password hashes are checked in Synapse's form. If that Synapse configured a")
 		sayLine(inv.out, "      password_config.pepper, start this server with -synapse-pepper (or LATTICE_SYNAPSE_PEPPER)")
@@ -377,22 +396,37 @@ func markExisting(db *persist.Database, inventory *synapseimport.Inventory) {
 // sayTakeover states what the source's domain means for this server's name. It is the one
 // decision an operator cannot recover from by rerunning a command: a takeover carries the
 // signed material, a new identity cannot.
-func sayTakeover(inv Invocation, serverName, sourceDomain string) {
+func sayTakeover(inv Invocation, serverName string, sourceDomains []string) {
+	serves := describeDomains(sourceDomains)
 	switch {
-	case sourceDomain == "":
-		sayLine(inv.out, "\ndomain   the source's accounts do not share one domain, so no account can be")
-		sayLine(inv.out, "         taken over by this server. Check the copy: it may hold more than one")
-		sayLine(inv.out, "         homeserver's database.")
-	case sourceDomain == serverName:
+	case len(sourceDomains) == 0:
+		sayLine(inv.out, "\ndomain   no account was found in the source, so there is nothing to take over.")
+		sayLine(inv.out, "         Check the copy: it may not be the database you meant.")
+	case hasString(sourceDomains, serverName) && len(sourceDomains) > 1:
+		// The case a single-domain answer would have called unimportable: one Synapse, several
+		// domains, and an operator moving them one at a time. The domains left behind are not a
+		// loss - they keep their homeserver - but saying so is what stops the run looking like
+		// it forgot accounts.
+		sayLine(inv.out, "\ndomain   the source serves "+serves+". This server serves "+serverName+", so")
+		sayLine(inv.out, "         the accounts of "+serverName+" are taken over and the accounts of the others")
+		sayLine(inv.out, "         stay with the homeserver that serves them: an account's identity is its")
+		sayLine(inv.out, "         user id, and writing one under another domain would rename it.")
+	case sourceDomains[0] == serverName:
 		sayLine(inv.out, "\ndomain   this server is "+serverName+", the source's own domain: a takeover, so the")
 		sayLine(inv.out, "         accounts keep their MXIDs and the signed material - device keys,")
 		sayLine(inv.out, "         cross-signing keys, key backup - can come along.")
 	default:
-		sayLine(inv.out, "\ndomain   the source serves "+sourceDomain+", this server serves "+serverName+".")
+		sayLine(inv.out, "\ndomain   the source serves "+serves+", this server serves "+serverName+".")
 		sayLine(inv.out, "         Under a different name the signed material cannot be carried: device")
 		sayLine(inv.out, "         keys and cross-signing keys sign the user id, and a key backup's")
 		sayLine(inv.out, "         signatures were made by the old account's master key. To take the")
-		sayLine(inv.out, "         domain over, run this server with -server-name "+sourceDomain+" (and stop")
+		// Naming the domain to type is the useful half of this sentence, so it is named when
+		// there is only one thing it could be.
+		suggested := "one of those"
+		if len(sourceDomains) == 1 {
+			suggested = sourceDomains[0]
+		}
+		sayLine(inv.out, "         domain over, run this server with -server-name "+suggested+" (and stop")
 		sayLine(inv.out, "         the Synapse that serves it, because one domain is one homeserver).")
 	}
 }
@@ -421,6 +455,39 @@ func containsString(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {
 			return true
+		}
+	}
+	return false
+}
+
+// describeDomains names the domains a source serves, for the sentence that refuses to write
+// without one of them.
+func describeDomains(domains []string) string {
+	if len(domains) == 0 {
+		return "no domain of its own (no accounts to be found)"
+	}
+	return strings.Join(domains, ", ")
+}
+
+// hasString is the ordinary membership test, spelled out because the standard library's
+// slices.Contains would import another package for one line.
+func hasString(values []string, wanted string) bool {
+	for _, value := range values {
+		if value == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+// anyKeys reports whether a run wrote key material, which is when the sentence about peers
+// belongs on the screen.
+func anyKeys(results []synapseimport.AccountResult) bool {
+	for _, result := range results {
+		for _, written := range result.Written {
+			if strings.HasPrefix(written, "keys (") {
+				return true
+			}
 		}
 	}
 	return false

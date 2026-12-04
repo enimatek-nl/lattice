@@ -2402,3 +2402,46 @@ The pepper is a **migration setting, not a deployment one**: each imported accou
 hash on its first successful sign-in, so once no account carries the `synapse` scheme,
 `-synapse-pepper` / `LATTICE_SYNAPSE_PEPPER` can be removed. `-verify` is planned to report how many
 are left.
+
+## Findings of 2026-12-04 — keys move by themselves; trust does not
+
+Measured on a real Synapse 1.165 (the source `import-synapse` is being written against), then
+reproduced in the fixture suite. Each of these is a way an import can finish green and leave the
+person worse off than before.
+
+- **The signature that says "this device is mine" is not in the device key object.** The object in
+  `e2e_device_keys_json` carries only the device's own signature. The signature made by the user's
+  self-signing key sits in `e2e_cross_signing_signatures` as `(user_id, key_id, target_user_id,
+  target_device_id, signature)`, where `user_id`/`key_id` is the **signer** and the `target_*`
+  columns the **signed object** — a device when `target_device_id` is a device id, a cross-signing
+  key when it is a bare base64 key. Copying objects without that table produces devices every
+  client shows as unverified, and nothing in a diff shows it.
+- **`e2e_cross_signing_keys` keeps every rotation**, as its own row with its own key id: 100 rows
+  for 23 users, 48 of them superseded, unique on `(user_id, keytype, stream_id)`. "The key the
+  account has" is the row with the highest position. Lattice stores cross-signing keys keyed by
+  id, so an import of the whole table serves a client several master keys per user — the revoked
+  ones included — which is worse than importing none.
+- **The same table caches other homeservers' users**: 67 of those 100 rows were matrix.org,
+  cluephone.org and four more domains. Writing them into `persist.CrossSigningKey` would make
+  this server answer, from local storage, for keys its own users merely had to verify.
+- **`devices.hidden` is a dehydrated session, not a device** (MSC2697/MSC3202): 33 of 60 rows on
+  the real source. For a bot, the hidden rows' `device_id` values *are* its cross-signing key ids,
+  so an importer that treats `devices` as "the sessions" would present a user's master key as a
+  session to trust.
+- **Two olm counters, one unique index.** A device's one-time pool and its fallback keys come from
+  separate olm accounts, each counting from the start, so the same key id appears in both source
+  tables (`AAAAAAAAAAw`, `AAAAAAAAAAA`). Lattice keeps both kinds in `one_time_keys` under
+  `uq_otk_user_device_key (user_id, device_id, key_id)`, so the second write overwrites the first
+  and silently converts an available key into a fallback one, or the reverse. `import-synapse`
+  gives the id to the pool (that is what peers claim from) and reports the fallback it left. The
+  durable fix is a key that includes `fallback`, which is a migration rather than an import
+  detail, and is recorded as such.
+- **Device-list positions are the one stream id that travels between servers.** A peer keeps the
+  highest position it saw per user under a domain (`device_lists_remote_extremeties`), so a
+  takeover that keeps the domain and starts its own positions at 1 does not look new to those
+  peers — it looks older, and they never ask again. Hence: start above the source's
+  `device_lists_stream` position (1211 measured) and let the server start after the import, since
+  a running server's counter lives in memory.
+- **A Synapse can serve several domains**, and `users` then holds several. Reading that as "not a
+  single-server database" and reporting no accounts was the wrong answer: the honest one is "these
+  domains, and this run writes the accounts of the one this server serves".

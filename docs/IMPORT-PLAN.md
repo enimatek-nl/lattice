@@ -376,29 +376,55 @@ The only step that touches the login path, so it is deliberately alone.
       succeeds after the pepper flag is removed — proving the rewrite happened — and `-verify` reports the
       count of still-un-migrated hashes.
 
-### M4. Devices, keys, and the network finding out
+### M4. Devices, keys, and the network finding out — storage built 2026-12-04, announcing is not
 
-- [ ] `devices` → `persist.Device`, `e2e_device_keys_json` → `persist.DeviceKey`, one-time keys and
-      fallback keys → `persist.OneTimeKey` (skipping claimed and used rows), all keyed by the same device
-      ids. Key JSON copied verbatim; nothing here is re-signed, because the private halves never left the
-      client.
-- [ ] Cross-signing: `e2e_cross_signing_keys` → `persist.CrossSigningKey`, then merge
-      `e2e_cross_signing_signatures` into the key objects as `signatures.<signer>.<key_id>`. A signature
-      whose target is not in the import is reported and dropped. Assert afterwards that every imported key
-      object verifies against its own self-signature where it carries one — a cheap check that catches a
-      mangling of the JSON encoding, which is the way this silently breaks.
-- [ ] Stream positions from Lattice's counter (`db.LatestStreamPos()` plus an increment per row), never
-      from the source. For the same-domain case: read the source's `device_lists_stream` maximum and make
-      sure this server's outbound device-list position for that user starts above it, so peers that cached
-      the Synapse positions do not file the update as stale.
-- [ ] Notify: queue the `m.device_list_update` EDUs through the existing path (`DeviceStreamRepo`,
-      `queueEDUForDestinations`, `internal/service/fedsend.go:517`) unless `-no-notify`. Report
-      destinations queued, not destinations reached — today's log on this very server shows a peer
-      answering `M_UNKNOWN: Error handing EDU of type m.device_list_update`.
-- [ ] Exit criteria: `/keys/query` on the imported user answers the exact key JSON of the source (byte
-      compare in a test), a second Lattice in a test federation re-queries and holds the imported keys,
-      and the cross-signing chain master→self-signing→device still verifies client-side (Element, manual,
-      documented with a screenshot in the runbook).
+- [x] `devices` → `persist.Device`, `e2e_device_keys_json` → `persist.DeviceKey`, one-time keys and
+      fallback keys → `persist.OneTimeKey`, all keyed by the same device ids. Key JSON copied
+      verbatim; nothing here is re-signed, because the private halves never left the client.
+      An object is re-encoded only when a signature has to be added to it, and that is said.
+- [x] Cross-signing: `e2e_cross_signing_keys` → `persist.CrossSigningKey`, then merge
+      `e2e_cross_signing_signatures` into the key objects as `signatures.<signer>.<key_id>`. A
+      signature whose target is not in the import is reported and dropped. Every object written
+      is checked against its own self-signature (`matrix.VerifyEd25519Signature`), and one that
+      does not match is refused with the reason next to the object it is about.
+- [x] Stream positions from Lattice's counter, never from the source — and the run **starts above
+      the position the source published under the same domain** (1211 on the source this was
+      written against, so the first imported row is 1212). The command prints the sentence about
+      it, including "let this server start after the import", because a running server keeps its
+      counter in memory.
+- [x] Local-only: the cross-signing table of a Synapse also caches other homeservers' users
+      (67 of 100 rows on the real source, over six domains), and those stay where they are. The
+      same guard covers a source whose *accounts* span several domains: an account of a domain
+      this server does not serve is skipped with the reason, because writing it would rename it.
+- [ ] **Announce**: queue the `m.device_list_update` EDUs through the existing path
+      (`queueEDUForDestinations`, `internal/service/fedsend.go:517`) — `-no-notify` to skip. The
+      run says plainly that it stores without announcing, so nobody waits for peers to notice.
+      Needs a small exported hook on `*Service`: the importer is a CLI over a `persist.Database`.
+- [x] Exit criteria met locally, in tests: `/keys/query` answers the imported devices, key objects
+      come back byte-identical apart from the signatures that were merged in, merged signatures
+      equal the source's rows byte for byte, only the current cross-signing key per usage is
+      served, hidden (dehydrated) devices and their keys stay out, and every stored object
+      verifies against itself.
+- [ ] **Still owed**: a second Lattice in a test federation re-querying and holding the imported
+      keys, and the cross-signing chain verifying client-side in Element (screenshot in the
+      runbook). Both need the announce step or a live peer.
+
+Four things a real source taught this step, measured 2026-12-04 on Synapse 1.165 (all of them in
+`docs/FINDINGS.md`; each is a way an import goes wrong quietly):
+
+- **The signatures that make a device trusted are not in the device key object.** The object
+  carries its self-signature; the signature from the user's own self-signing key lives in
+  `e2e_cross_signing_signatures`. Copying objects alone moves the keys and leaves the trust.
+- **Rotated cross-signing keys stay in the table** — 100 rows for 23 users, 48 superseded, each
+  with its own key id. Lattice stores keys by id, so importing the history would serve a client
+  several master keys per user with no way to tell which is current.
+- **`devices.hidden` is how Synapse stores a dehydrated session** — 33 of 60 devices on the real
+  source, and for a bot the hidden ids *are* its cross-signing key ids. They are not sessions and
+  must not arrive as devices to trust.
+- **A device's pool and its fallback keys can share a key id** (two olm counters, both starting at
+  zero: `AAAAAAAAAAw` and `AAAAAAAAAAA`), while Lattice keeps both kinds under one
+  `(user, device, key_id)` index. The pool keeps the id and the fallback is reported; the index is
+  the deeper fix and is recorded in `docs/TODO.md`.
 
 ### M5. Account data, secrets, and the key backup
 

@@ -134,7 +134,10 @@ func (s *Source) AccountRow(mxid string) (AccountRow, error) {
 
 // Target is the homeserver an import writes to, and the choices the operator made about it.
 type Target struct {
-	DB         *persist.Database
+	DB *persist.Database
+	// Source is read again for the sections whose rows are wider than one account: the key
+	// material travels as objects and signatures that only the source can join up.
+	Source     *Source
 	ServerName string
 	// Sections are the sections this run writes. A section the operator asked for that this
 	// build cannot write is reported, not ignored: a run that quietly skipped the key
@@ -151,6 +154,14 @@ type Target struct {
 	// the identity of an account is its MXID and a takeover is the only case where the
 	// source's rows are the same identity as this server's.
 	ServerNameMatchesSource bool
+
+	// streamPos is where this run's positions start and then climb from. Positions are
+	// allocated here rather than through a running service because an import writes to a
+	// database that is not being served - and because the start has to be chosen once, above
+	// anything the source published under this same domain. See seedPositions.
+	streamPos  int64
+	raisedFrom int64
+	raisedTo   int64
 }
 
 // AccountResult is what happened to one account.
@@ -170,6 +181,12 @@ type AccountResult struct {
 func (t *Target) Apply(rows []AccountRow) ([]AccountResult, error) {
 	if !t.ServerNameMatchesSource {
 		return nil, errors.New("this server does not serve the source's domain: an import writes accounts under this server's own name, so the takeover has to be decided before anything is written")
+	}
+	if t.writes("keys") && t.Source == nil {
+		return nil, errors.New("the keys section needs the source to be handed to the target; refusing to write accounts without their key material")
+	}
+	if err := t.seedPositions(); err != nil {
+		return nil, err
 	}
 	var results []AccountResult
 	for _, row := range rows {
@@ -195,6 +212,16 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 	if !matrix.ValidLocalpart(localpart) {
 		result.Skipped = append(result.Skipped,
 			"everything: the name is not one this server can hold (lower case letters, numbers, dot, dash, underscore, equals, slash)")
+		return result, nil
+	}
+	// A Synapse can serve several domains, and the tables around an account hold rows for
+	// users of other servers too - measured on a real source: cross-signing keys of six
+	// domains, only one of them its own. An account of a domain this server does not serve
+	// cannot be imported at all: writing it would mint a second identity that borrows a
+	// localpart, whose signed material was made for somebody else's user id.
+	if domain := matrix.DomainOf(row.MXID); domain != "" && domain != t.ServerName {
+		result.Skipped = append(result.Skipped, fmt.Sprintf(
+			"everything: %s belongs to %s and this server serves %s, so importing it would rename it", row.MXID, domain, t.ServerName))
 		return result, nil
 	}
 	if !t.writes("identity") && !t.writes("password") {
@@ -279,6 +306,11 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			result.Written = append(result.Written, "profile ("+profile+")")
 		}
 	}
+	if t.writes("keys") {
+		if err := t.applyKeys(user.ID, &result); err != nil {
+			return result, err
+		}
+	}
 	for _, section := range t.unbuiltSections() {
 		result.Skipped = append(result.Skipped, section+": this build has not written that section yet (docs/IMPORT-PLAN.md numbers them)")
 	}
@@ -315,7 +347,7 @@ func (t *Target) writes(section string) bool {
 }
 
 // builtSections are the ones this build can write; the plan numbers the rest.
-var builtSections = map[string]bool{"identity": true, "password": true}
+var builtSections = map[string]bool{"identity": true, "password": true, "keys": true}
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the
 // operator asked for them. It is exported because the command says it to the operator after
@@ -333,3 +365,54 @@ func PendingSections(selected []string) []string {
 
 // unbuiltSections is the target's own view of the same list.
 func (t *Target) unbuiltSections() []string { return PendingSections(t.Sections) }
+
+// seedPositions decides where this run's stream positions start.
+//
+// The number is the one the whole of M4 is arranged around. A device-list position is not
+// private to a homeserver: peers have seen this domain publish positions, and they keep the
+// highest one they saw per user (a Synapse holds them in device_lists_remote_extremeties).
+// A takeover keeps the domain, so an import that starts at 1 does not look like a fresh
+// server to those peers - it looks like an update older than the one they already have, and
+// they file it and never ask again. The imported keys are then perfectly stored and invisible.
+//
+// So the run starts above both: whatever this database already holds, and whatever the source
+// published as its device-list position. Measured on the source this feature was written
+// against, that number was 1211.
+func (t *Target) seedPositions() error {
+	latest, err := t.DB.LatestStreamPos()
+	if err != nil && !errors.Is(err, persist.ErrNoStreamPos) {
+		return fmt.Errorf("asking this server for its highest stream position: %w", err)
+	}
+	t.streamPos = int64(latest)
+	if t.Source == nil {
+		return nil
+	}
+	position, found, err := t.Source.deviceListPosition()
+	if err != nil {
+		return err
+	}
+	if found && position > t.streamPos {
+		t.raisedFrom, t.raisedTo = int64(latest), position
+		t.streamPos = position
+	}
+	return nil
+}
+
+// nextPos hands out the next position. Nothing in an import shares the counter with a running
+// server, because there is no running server: see PositionNote.
+func (t *Target) nextPos() int64 {
+	t.streamPos++
+	return t.streamPos
+}
+
+// PositionNote is the sentence an operator needs when the import had to start above where this
+// server was. A server that is already running keeps its counter in memory, so an import under
+// its feet would leave it handing out positions from before the imported ones - and its own
+// clients would then treat the imported changes as something they had already seen.
+func (t *Target) PositionNote() string {
+	if t.raisedTo == 0 {
+		return ""
+	}
+	return fmt.Sprintf("stream positions for the imported rows start at %d, above the %d this database had: the source published device-list positions up to %d under this same domain, and a peer that cached one of those files a lower number as stale and never asks again. Let this server start after the import, so its own counter begins above them.",
+		t.raisedTo+1, t.raisedFrom, t.raisedTo)
+}
