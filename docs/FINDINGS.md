@@ -2036,3 +2036,40 @@ the name from the bytes (`eventcrypto.EventID`) rather than reading it, and `wit
 `pdu["event_id"] == asked` and failed on a correct answer, which is the kind of failure worth
 keeping in a commit message: it is the test learning the shape from the server instead of from
 the wish.
+
+## Findings of 2026-12-04 — a device key that was not one, and the difference between "nobody" and "nobody here"
+
+`/keys/upload` stored any object it was given. Two consequences, only one of which a suite
+reported:
+
+- **A Required field a client can leave out is a field the server has to refuse.** A
+  `device_keys` with no `algorithms`, `keys` or `signatures` came back out of `/keys/query` as a
+  document strict readers reject — and they reject it *per user*, so one half-written device took
+  the answer for that person's other devices with it. Same class as `device_display_name` twelve
+  days earlier: the fix is not a default value, it is refusing to store the thing at all.
+- **An identity a client asserts is not a fact the server stores.** A key naming another account
+  was published under that account. The check is cheap (`user_id` and `device_id` against the
+  access token) and belongs to the token, not to the shape, which is why it is `M_INVALID_PARAM`
+  and the missing fields are `M_BAD_JSON`.
+
+**What was *not* done, and is now a queue line:** the signature is still not verified. Checking
+the shape and the identity is not checking the bytes the key covers, and a `M_BAD_JSON` about a
+missing `signatures` field must not read as though this server validated a signature. The
+compatibility helper in `tests/compat/keys_test.go` says it is a placeholder in its own comment
+for that reason.
+
+**`device_keys` in a query answer carries three states and they must not collapse.** v1.19: "If
+the homeserver could be reached, but the user or device was unknown, no failure is recorded.
+Instead, the corresponding user or device is missing from the `device_keys` result." That is
+about *unknown*, not about *deviceless*, so: a local account with keys → an object of devices; a
+local account with none → an empty object; a name this server cannot answer for → absent, or a
+`failures` line. Synapse answers that way and the suite's "query for user with no keys returns
+empty key dict" case assumes it. A client deciding whether it can encrypt to a room needs "this
+member has never opened an encrypted room" to be a different answer from "I could not ask", and
+collapsing the two is the kind of bug nobody can see from the wire.
+
+**Three tests in this repository were uploading keys of the old accepted shape.** Two spelled the
+signing key `signing.ed25519:<device_id>` — a name no client sends and no peer looks for — and one
+sent `"signatures": {}`. A test fixture that is accepted only because the server checks nothing
+will keep passing after the check lands, so the fixtures have to be corrected in the same commit;
+`gofmt` cannot tell you which of your own tests were lying.

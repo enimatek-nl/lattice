@@ -31,7 +31,7 @@ because it said nothing these steps do not.
 | Measure | Now |
 |---|---|
 | `make build vet` | clean, `make lint` **0 issues** (2026-11-28, golangci-lint 2.x — the seven quickfix-style findings of the 2026-11-20 note were closed since). For a session started from a service unit: `golangci-lint` lives in `~/go/bin`, which is not on that PATH, so `export PATH=$PATH:$HOME/go/bin` before `make lint` or it fails its own preflight |
-| this repository's own tests | **402** counted here — 225 client-API compatibility, 95 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 115 s, federation 55 s, unit 0.4 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names that no tally recorded, and this step added the seventh — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
+| this repository's own tests | **404** counted here — 227 client-API compatibility, 95 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 116 s, federation 54 s, unit 0.3 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the three steps since then added nine more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
 | Complement `tests/csapi` | **84 green of 106**, 2 skipped, in 345 s on v0.2.18 (2026-11-25; 338 s on v0.2.17, 340 s on v0.2.16). Two names less red than the 2026-11-20 tally: `TestPushSync` passes since the push rule set travels as `m.push_rules` account data, and `TestSearch` passes since `/search` speaks the specification's body and answer. The other 20 names are the same list, so the red list is stable rather than lucky. It could not be run to completion before 2026-11-18, see [COMPLEMENT.md](COMPLEMENT.md) |
 | Complement server-server (`tests`, not `tests/federation`) | **78 green of 91**, 13 red — re-measured 2026-11-20 for the first time since 2026-11-04, and the 13 are name for name the names recorded then, so the number was stale but honest. 338 s of own time; run beside the client-API suite it costs nothing extra, see `make complement-both` |
 | the author of smaltino's core lab tests | **72 of 89** on v0.2.27 (measured 2026-11-27 in that lab: own build of the tag, fresh database. One of the 17 that fail is a verification test that fails only inside the full round and passes 3 of 3 on its own — seen three rounds running, on v0.2.25, v0.2.26 and v0.2.27, and counted by its author as load rather than as a bug, which makes **73 of 89** the honest number. The run before it: 61 of 82 on v0.2.18, 62 on v0.2.19, 52 on v0.2.20 — the release that made a rule set readable and every notification silent, 64 on v0.2.21, 70 of 88 on v0.2.22 after three CarPlay read-aloud tests were added, 70 on v0.2.23, 71 on v0.2.24 for `kind: null` deleting, 72 of 89 on v0.2.25 for the sync loop, where the lab added an idle control of its own: a minute after a restart must be quiet, and it was three times out of three against 2.845 room-list requests on v0.2.23, and the browser page after a reload was quiet against 4.383 — with the extension connection making two requests, the floor a 30 s timeout sets; 71 on v0.2.26 for the invite knock, which is that 72 minus `pausing_in_the_middle_of_syncing_loses_nothing`, and 72 of 89 — 73 counting that flake — on v0.2.27 for the delivery fix, where the pause test passed three times on one database, each round in 22 s, and the idle control stayed green, so the sleep held). It is a client suite for web, Android and iOS written against a homeserver contract, so a feature counts only when an app can use it — which is how a pusher that was stored and never contacted hid from every measure above. Nothing in this repository produces this number, and its 17 failures name other subjects (room settings, spaces, threads, upgrades, devices, verification) — the four of this week are closed: delivery to a gateway, the invite knock, the sync loop that never slept, and delivery after a cancelled long poll |
@@ -70,7 +70,7 @@ were labelled "not triaged" were each run **alone** and read on 2026-11-20 (the 
 | `TestLeftRoomFixture` | **one check away** — the `/messages` chunk of a departed `joined`-visibility room (step 24) |
 | `TestMessagesOverFederation` | **backfill for a late joiner**: the walk now finishes and the early history is simply not on the server — the queue's "gap filling both ways" line, one floor down |
 | `TestUrlPreview` | `GET /_matrix/media/v1/preview_url` (and the report endpoint the roundtrip test also wants) |
-| `TestUploadKey` | three corners, measured on a live server 2026-11-20: `/keys/upload` answers **200** to a `device_keys` object without the required `algorithms`/`keys`/`signatures` (want 400 `M_BAD_JSON`) and **200** to one whose `user_id` names a different user (want 400); and `/keys/query` answers `{"device_keys":{}}` where the case wants the queried user present as an empty object — on that sub-case the sytest-era expectation is stricter than v1.19, which says an unknown user is "missing from the `device_keys` result", so it is a choice to match it, not a protocol gap |
+| `TestUploadKey` | three corners, measured on a live server 2026-11-20: `/keys/upload` answers **200** to a `device_keys` object without the required `algorithms`/`keys`/`signatures` (want 400 `M_BAD_JSON`) and **200** to one whose `user_id` names a different user (want 400); and `/keys/query` answers `{"device_keys":{}}` where the case wants the queried user present as an empty object. **All three are answered since 2026-12-04** — see the two queue entries — but the name stays in `deploy/complement/blocked-csapi.txt` because no Complement run has confirmed it: podman cannot make a namespace in this jail. Drop the name on the first run that goes green. The two refusal cases are blacklisted on Synapse and Dendrite, so it is Lattice's own conformance rather than a shared behaviour |
 | `TestSync`, `TestMembersLocal`, `TestPresenceSyncDifferentRooms` | `TestPresence`'s decision seen from `/sync`: `presence.events` is empty or absent, so a checker that waits to watch someone come online never fires. All three fail **alone** (2026-11-20), which retires the 2026-11-04 note that `TestSync` passes on its own |
 | `TestRoomSummary` | no `summary` on a joined room in `/sync` — the case reads `m.joined_member_count` / `m.invited_member_count` and gets an empty object (triaged 2026-11-20) |
 | `TestPushRuleRoomUpgrade` | no global `account_data` section in `/sync` either, so the case never gets past reading the rules before the upgrade — the carry-over it is about is unexercised (triaged 2026-11-20) |
@@ -272,7 +272,44 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 - [ ] As-of state reads cost one lookup per key; the complete answer is resolution over the event's ancestry, or per-event snapshots (step 26).
 - [x] `TestSync`'s "times out inside a full parallel run while passing on its own" — run alone on 2026-11-20 it fails in 22 s on `presence.events is empty`, and the full package run the same day fails it too. Nothing to do with the long-poll wake-up: it is the presence decision, and it is shared with `TestMembersLocal` and `TestPresenceSyncDifferentRooms`.
 - [x] An unknown push rule **kind** answered `400 M_INVALID_PARAM` where an unknown rule answers `404 M_NOT_FOUND` (closed the same day it was measured, 2026-11-20). A kind is a namespace: asking for a rule in a namespace this server does not have is the same question as asking for a rule that is absent, and a client probing "does this rule exist?" can only tolerate the second answer. Reading it also exposed two neighbours: the three mutations of a rule (`DELETE`, `…/enabled`, `…/actions`) answered **`200 {}` for a rule that is not there at all** — a gorm update matching no row reports nothing — and creating a rule *inside* an unknown kind is a bad request rather than a missing resource, so that one keeps `400`. `tests/compat/push_test.go: TestPushRuleNotFoundSaysSo`.
-- [ ] `/keys/upload` validates nothing about the device key object: a `device_keys` without `algorithms`/`keys`/`signatures`, and one whose `user_id` names another user, are both stored with 200 (measured 2026-11-20). Two checks, and an unverifiable key document stops reaching the peers that query it.
+- [x] **`/keys/upload` validated nothing about the device key object.** Closed 2026-12-04. A
+      `device_keys` with no `algorithms`, no `keys` and no `signatures`, and one whose `user_id`
+      names another account, were both stored with 200 (measured 2026-11-20). Two things were
+      wrong with that, and only the first is the one the suite reported: a document missing the
+      Required fields is not a device key, and the strict readers of `/keys/query` — ruma above
+      all, which is the reader this server has been taught by twice now — refuse the answer they
+      find it in, so one half-written device costs the client every other device of that person.
+      The second is quieter and worse: an object naming somebody else's account was published
+      under that account, so any device could hand out a device of a person who never uploaded
+      it. `checkDeviceKey` (`internal/service/keys.go`) now asks the object for the five Required
+      fields, for `ed25519:<device_id>` among its `keys` and for a signature under the account's
+      own name made by that same key id — "The JSON object must include the public part of the
+      device's Ed25519 key, and must be signed by that key" — and refuses a `user_id` or
+      `device_id` that names something other than the access token's, with `M_INVALID_PARAM`
+      because the token decides that and not the shape. A refused upload stores nothing, costs
+      the device nothing, and an upload carrying only one-time keys — the top-up a client repeats
+      on every sync — is untouched, because `device_keys` "may be absent". Tests:
+      `TestADeviceKeyUploadIsRefusedWithoutWhatTheSpecificationRequires`, eight refusals each
+      naming one field, plus the still-working conforming upload after them. Three existing
+      compatibility tests were uploading objects of the old, accepted shape (`signing.ed25519:…`
+      and an empty `signatures`) and now sign properly; the placeholder helper in
+      `tests/compat/keys_test.go` says in its own comment that the server does not check the
+      bytes.
+
+      **What this deliberately does not claim:** the signature is still not *verified*. The shape
+      and the identity are checked; whether those bytes are what that key signed is not, and a
+      key that fails that check would be served to peers today exactly as it was yesterday.
+      Verifying it means refusing on upload and re-checking what is already stored, and that
+      belongs with `/keys/claim` and the cross-signing checks rather than smuggled in under this
+      fix. It is the next line in queue A.
+- [ ] `/keys/upload` checks the shape of a device key now, and still not its **signature**. The
+      bytes the Ed25519 key covers are what makes that document belong to the device that
+      published it, and a key whose signature does not verify is served to peers and to every
+      device that queries it — as it has been since the first release. Building it means
+      refusing on upload, re-checking the rows already stored (or naming what a repair would
+      do to them), and reading the same rule in `/keys/signatures/upload`, which verifies
+      cross-signing signatures today. Do it with `TestADeviceKeyUploadIsRefusedWithoutWhatTheSpecificationRequires`
+      beside it, whose helper says in plain words that the signatures it sends are placeholders.
 - [ ] `/threads` carries no MSC3856 bundle: the roots come back in the right order without `unsigned."m.relations"."m.thread".latest_event` (and so without the per-thread `count` that comes with it).
 - [ ] A read receipt is stored per (user, event), so a threaded `m.read` **replaces** the unthreaded
       one instead of joining it: `/sync` then reports one where the spec keeps both (MSC2456 receipts
@@ -387,7 +424,22 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 ### D. Client surface a user feels
 
 - [ ] `/sync` response shape: a `summary` on joined rooms (`m.joined_member_count`, `m.invited_member_count`, `m.heroes`). The global `account_data` section is answered and now carries the rule set as `m.push_rules` (2026-11-24); what is left of the case it hid is the upgrade transfer in queue F.
-- [ ] Decide the `/keys/query` answer for a user with no devices: the suite wants the user present as an empty object, v1.19's wording ("the corresponding user or device is missing from the `device_keys` result") reads as a defence of omitting them. Match the suite or record the refusal (measured 2026-11-20).
+- [x] **The `/keys/query` answer for a user with no devices: decided — present, as an empty
+      object.** Closed 2026-12-04. The suite wants the user present as an empty object; v1.19's
+      wording ("the corresponding user or device is missing from the `device_keys` result") reads
+      as a defence of omitting them, and the two are not in fact in conflict: that sentence is
+      about a user or device that is **unknown** — *"If the homeserver could be reached, but the
+      user or device was unknown, no failure is recorded"*. A person holding an account here is
+      not unknown to us; they are deviceless, which is a different fact and gets a different
+      answer. `localKeyQuery` now answers a local account that exists with `"@user:here": {}`
+      and keeps an account that does not exist absent, so the three states a client can meet stay
+      distinguishable: an object with devices, an empty object (nobody has published a key), and
+      no entry at all or a `failures` line (this server cannot answer for that name). The client
+      deciding whether it can write to a room needs exactly that difference — an empty object is
+      "this member has never opened an encrypted room", a missing entry is "I could not ask".
+      Synapse answers the empty-object way, which the suite's own case assumes. Test:
+      `TestKeyQueryAnswersAPersonWithNoDevices`, which asks about a user with a device, a user
+      without one, and a name that is no account, in one query.
 - [ ] `state_after` on `/sync`; the top-level `presence` and `org.matrix.msc3814.e2ee` sections filled or removed.
 - [ ] `DELETE` on account data (MSC3391), `m.fully_marked` where it is still missing, `/relations` recursion.
 - [ ] A real search index (full text) instead of substring matching: stemming („kilns” for „kiln”) and a rank that is not a word count. The words of a term are already AND-ed, `Complement/TestSearch` is green, and paging, context and field keys work.

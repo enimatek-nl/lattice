@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -19,6 +20,11 @@ const (
 	KeyAlgorithmCurve25519         = "curve25519"
 	KeyAlgorithmSignedCurve25519   = "signed_curve25519"
 	KeyAlgorithmFallbackCurve25519 = "fallback_curve25519"
+	// KeyAlgorithmEd25519 is the algorithm half of a device's signing key id:
+	// a device names its Ed25519 key `ed25519:<device_id>` in `keys` and signs
+	// under that same id. It is not one of the `m.olm…`/`m.megolm…` names a
+	// device lists in `algorithms`.
+	KeyAlgorithmEd25519 = "ed25519"
 )
 
 // KeyUploadParams captures the fields of POST /keys/upload.
@@ -60,6 +66,9 @@ func (s *Service) UploadKeys(ctx context.Context, params KeyUploadParams) (*KeyU
 	}
 
 	if len(params.DeviceKey) > 0 {
+		if err := checkDeviceKey(params.DeviceKey, params.UserID, params.DeviceID); err != nil {
+			return nil, err
+		}
 		if err := s.storeDeviceKey(ctx, params); err != nil {
 			return nil, err
 		}
@@ -75,6 +84,69 @@ func (s *Service) UploadKeys(ctx context.Context, params KeyUploadParams) (*KeyU
 		return nil, matrix.ErrInternal(err)
 	}
 	return &KeyUploadResult{OneTimeKeyCounts: counts}, nil
+}
+
+// checkDeviceKey judges an uploaded identity key against the object the specification
+// describes. `/keys/upload` used to store whatever object arrived, which let two things into
+// the store that nobody downstream can use:
+//
+//   - a part of a key. `algorithms`, `keys` and `signatures` are Required, and a document
+//     without them is not a device key: the strict readers of `/keys/query` reject it, and
+//     they reject the answer for *every* device of that user — one half-written device costs
+//     a whole person, which is the same failure `/keys/pushers` caused on 2026-11-24. What a
+//     sender meant to publish is not "my keys" but "keys nobody can read".
+//   - an object naming somebody else. It was stored under the account it named, so a device
+//     could claim to be another person's device and have this server hand it out as one.
+//
+// The specification is concrete about the object: five fields Required, and "The JSON object
+// must include the public part of the device's Ed25519 key, and must be signed by that key"
+// (v1.11, Uploading keys). So the Ed25519 key of *this* device has to be named in `keys` and
+// the signature of the account has to be made by that same key id: that is what a querying
+// peer looks for when it decides whose device it is reading.
+//
+// What is checked is the shape and the identity. Whether the signature *verifies* is another
+// question, and this function does not answer it: the key is served to peers either way, as
+// it has been all along. That gap is named in docs/TODO.md rather than hidden in a name.
+func checkDeviceKey(key matrix.Object, userID, deviceID string) error {
+	// A value that names another account is not a wrong shape, so it is not M_BAD_JSON: it is
+	// a parameter this request is not allowed to carry, which is what the access token decides.
+	if claimed, _ := key["user_id"].(string); claimed != userID {
+		return matrix.ErrInvalidParam("the device_keys in this request name %q, which is not the account of the access token", claimed)
+	}
+	if claimed, _ := key["device_id"].(string); claimed != deviceID {
+		return matrix.ErrInvalidParam("the device_keys in this request name device %q, which is not the device of the access token", claimed)
+	}
+	algorithms, ok := key["algorithms"].([]any)
+	if !ok || len(algorithms) == 0 {
+		return matrix.ErrBadJSON(fmt.Errorf("device_keys.%s is Required and must name at least one algorithm", "algorithms"))
+	}
+	for _, entry := range algorithms {
+		if _, isString := entry.(string); !isString {
+			return matrix.ErrBadJSON(fmt.Errorf("device_keys.%s must be a list of algorithm names", "algorithms"))
+		}
+	}
+	keys, ok := asObject(key["keys"])
+	if !ok || len(keys) == 0 {
+		return matrix.ErrBadJSON(fmt.Errorf("device_keys.%s is Required and must name at least one key", "keys"))
+	}
+	// Keys are named by algorithm and device: `ed25519:<device_id>`, not `ed25519`. A device
+	// that names its Ed25519 key any other way has signed something a peer cannot find.
+	signingKeyID := KeyAlgorithmEd25519 + ":" + deviceID
+	if _, ok := keys[signingKeyID]; !ok {
+		return matrix.ErrBadJSON(fmt.Errorf("device_keys.keys is missing %q, the public part of the key the object is signed with", signingKeyID))
+	}
+	signatures, ok := asObject(key["signatures"])
+	if !ok || len(signatures) == 0 {
+		return matrix.ErrBadJSON(fmt.Errorf("device_keys.%s is Required: the object must be signed by that Ed25519 key", "signatures"))
+	}
+	byKey, ok := asObject(signatures[userID])
+	if !ok || len(byKey) == 0 {
+		return matrix.ErrBadJSON(fmt.Errorf("device_keys.signatures carries no signature by %q, the account the key belongs to", userID))
+	}
+	if _, ok := byKey[signingKeyID]; !ok {
+		return matrix.ErrBadJSON(fmt.Errorf("device_keys.signatures is not signed by %q, the device's own Ed25519 key", signingKeyID))
+	}
+	return nil
 }
 
 // storeDeviceKey keeps the identity key and tells the world about it, which is
@@ -263,6 +335,22 @@ func (s *Service) localKeyQuery(ctx context.Context, requester string, wanted ma
 			result.DeviceKeys[key.UserID] = map[string]matrix.Object{}
 		}
 		result.DeviceKeys[key.UserID][key.DeviceID] = object
+	}
+
+	// A user of this server is answered for even when they have no devices at all: an empty
+	// object is the answer "nobody has published a key for this person", which a client has
+	// to be able to tell apart from "nobody was able to tell me anything". Leaving them out
+	// entirely is what the specification describes for a user or device that is *unknown*
+	// ("the corresponding user or device is missing from the `device_keys` result"), and a
+	// person holding an account here is not unknown to us — they are only deviceless. An
+	// account that does not exist stays missing, so the two answers keep meaning different
+	// things, and the client that is about to encrypt learns whether the room has one member
+	// it cannot write to or a member who has simply never opened an encrypted room.
+	for _, userID := range userIDs {
+		if result.DeviceKeys[userID] != nil || !s.UserExists(ctx, userID) {
+			continue
+		}
+		result.DeviceKeys[userID] = map[string]matrix.Object{}
 	}
 
 	// The cross-signing keys go into the maps the specification names for them.

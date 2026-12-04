@@ -77,6 +77,23 @@ func newKeyPair(t *testing.T) keyPair {
 	return keyPair{public: public, private: private, id: matrix.Ed25519KeyID(public)}
 }
 
+// selfSignDeviceKey puts the signature a device makes over its own identity key into the
+// object, which is what the specification asks `/keys/upload` to receive: "The JSON object
+// must include the public part of the device's Ed25519 key, and must be signed by that key".
+// A test that uploaded an unsigned object would be sending a document no client produces, and
+// it would be testing the absence of a check rather than the check.
+func selfSignDeviceKey(t *testing.T, key matrix.Object, userID, deviceID string, signing keyPair) matrix.Object {
+	t.Helper()
+	signature, err := matrix.SignEd25519(signing.private, key)
+	if err != nil {
+		t.Fatalf("signing the device key: %v", err)
+	}
+	key["signatures"] = matrix.Object{
+		userID: matrix.Object{"ed25519:" + deviceID: base64.RawStdEncoding.EncodeToString(signature)},
+	}
+	return key
+}
+
 // passwordAuth is the User-Interactive Auth dict a client sends for a stage that
 // proves it controls the account. The session id is optional: a client may start
 // a fresh exchange instead of continuing one.
@@ -254,6 +271,7 @@ func TestCrossSigning(t *testing.T) {
 			"ed25519:" + alice.DeviceID:    base64.RawStdEncoding.EncodeToString(device.public),
 		},
 	}
+	selfSignDeviceKey(t, deviceKey, alice.UserID, alice.DeviceID, device)
 	server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token,
 		matrix.Object{"device_id": alice.DeviceID, "device_key": deviceKey}, http.StatusOK)
 	signedDevice := matrix.Object{
@@ -500,11 +518,11 @@ func TestKeySignatures(t *testing.T) {
 		"device_id":  alice.DeviceID,
 		"algorithms": []string{"m.olm.v1.curve25519-aes-sha2", "m.megolm.v1.aes-sha2"},
 		"keys": matrix.Object{
-			"curve25519:" + alice.DeviceID:      base64.RawStdEncoding.EncodeToString(deviceSigning.public),
-			"signing.ed25519:" + alice.DeviceID: base64.RawStdEncoding.EncodeToString(deviceSigning.public),
+			"curve25519:" + alice.DeviceID: base64.RawStdEncoding.EncodeToString(deviceSigning.public),
+			"ed25519:" + alice.DeviceID:    base64.RawStdEncoding.EncodeToString(deviceSigning.public),
 		},
-		"signatures": matrix.Object{},
 	}
+	selfSignDeviceKey(t, deviceKey, alice.UserID, alice.DeviceID, deviceSigning)
 	server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token,
 		matrix.Object{"device_id": alice.DeviceID, "device_key": deviceKey}, http.StatusOK)
 
@@ -675,6 +693,7 @@ func TestKeySignaturesRequestShapes(t *testing.T) {
 					"ed25519:" + session.DeviceID:    base64.RawStdEncoding.EncodeToString(signing.public),
 				},
 			}
+			selfSignDeviceKey(t, deviceKey, alice.UserID, session.DeviceID, signing)
 			server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", session.Token,
 				matrix.Object{"device_id": session.DeviceID, "device_keys": deviceKey}, http.StatusOK)
 
@@ -771,16 +790,21 @@ func TestCrossSigningAuthShapes(t *testing.T) {
 	// The Rust crypto also signs the master key with the device that uploaded it,
 	// so a real request carries two signatures on that one object. Both have to
 	// survive: dropping the device signature would lose the link between the
-	// identity and the device that published it.
+	// identity and the device that published it. The second signature below is made
+	// with the master key rather than the device's, because what this case weighs is
+	// the shape of the request and the stages around it; whether a signature over a
+	// cross-signing key is checked against the key that claims it is TestKeySignatures.
+	device := newKeyPair(t)
 	deviceKey := matrix.Object{
 		"user_id":    alice.UserID,
 		"device_id":  alice.DeviceID,
 		"algorithms": []string{"m.olm.v1.curve25519-aes-sha2", "m.megolm.v1.aes-sha2"},
 		"keys": matrix.Object{
-			"curve25519:" + alice.DeviceID: base64.RawStdEncoding.EncodeToString(master.public),
-			"ed25519:" + alice.DeviceID:    base64.RawStdEncoding.EncodeToString(master.public),
+			"curve25519:" + alice.DeviceID: base64.RawStdEncoding.EncodeToString(device.public),
+			"ed25519:" + alice.DeviceID:    base64.RawStdEncoding.EncodeToString(device.public),
 		},
 	}
+	selfSignDeviceKey(t, deviceKey, alice.UserID, alice.DeviceID, device)
 	server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token,
 		matrix.Object{"device_id": alice.DeviceID, "device_key": deviceKey}, http.StatusOK)
 	unsigned := matrix.Object{

@@ -10,19 +10,41 @@ import (
 	"github.com/enimatek-nl/lattice/internal/persist"
 )
 
-// fakeDeviceKey builds a device_key object shaped like a real one. The server
-// never interprets it: it stores the JSON and hands the same JSON back.
+// fakeDeviceKey builds a device key object in the shape the specification gives one: keys
+// named by algorithm *and* device (`curve25519:<device_id>`, `ed25519:<device_id>`), and a
+// signature under the account's own name made by that Ed25519 key.
+//
+// The signature is a placeholder rather than a real one, and that is the honest shape of
+// these tests: `/keys/upload` judges the object's shape and its identity, and does not check
+// the bytes the key covers — a gap docs/TODO.md names rather than one this helper papers
+// over. Everything else the server still never interprets: it stores the JSON and hands the
+// same JSON back.
 func fakeDeviceKey(userID, deviceID, curve string) map[string]any {
 	return map[string]any{
 		"user_id":    userID,
 		"device_id":  deviceID,
 		"algorithms": []string{"m.olm.v1.curve25519-aes-sha2", "m.megolm.v1.aes-sha2"},
 		"keys": map[string]string{
-			"curve25519":                  curve,
-			"signing.ed25519:" + deviceID: "sign-" + curve,
+			"curve25519:" + deviceID: curve,
+			"ed25519:" + deviceID:    "sign-" + curve,
 		},
-		"signatures": map[string]any{},
+		"signatures": map[string]any{
+			userID: map[string]string{"ed25519:" + deviceID: "sig-" + curve},
+		},
 	}
+}
+
+// publishedKey reads what `/keys/query` says one device of one user published, and says
+// whether the answer holds that device at all.
+func publishedKey(t *testing.T, query Response, userID, deviceID string) (map[string]any, bool) {
+	t.Helper()
+	devices, _ := query.Body["device_keys"].(map[string]any)
+	mine, ok := devices[userID].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	published, ok := mine[deviceID].(map[string]any)
+	return published, ok
 }
 
 // oneTimeKeys builds a batch of one-time keys with the given prefix.
@@ -138,8 +160,8 @@ func TestKeyUploadQueryClaim(t *testing.T) {
 		t.Fatalf("alice's device %s published no keys: %s", alice.DeviceID, query.Raw)
 	}
 	keys, _ := published["keys"].(map[string]any)
-	if keys["curve25519"] != "curve-alice" {
-		t.Errorf("published curve25519 = %v, want curve-alice", keys["curve25519"])
+	if keys["curve25519:"+alice.DeviceID] != "curve-alice" {
+		t.Errorf("published curve25519 = %v, want curve-alice", keys["curve25519:"+alice.DeviceID])
 	}
 	if _, ok := query.Body["failures"]; !ok {
 		t.Errorf("a key query response must carry failures: %s", query.Raw)
@@ -243,10 +265,185 @@ func TestKeyUploadIdentityFieldNames(t *testing.T) {
 					alice.DeviceID, tc.name, query.Raw)
 			}
 			keys, _ := published["keys"].(map[string]any)
-			if keys["curve25519"] != tc.curve {
-				t.Errorf("the published curve25519 key is %v, want %s (%s)", keys["curve25519"], tc.curve, query.Raw)
+			if keys["curve25519:"+alice.DeviceID] != tc.curve {
+				t.Errorf("the published curve25519 key is %v, want %s (%s)",
+					keys["curve25519:"+alice.DeviceID], tc.curve, query.Raw)
 			}
 		})
+	}
+}
+
+// TestADeviceKeyUploadIsRefusedWithoutWhatTheSpecificationRequires covers the two objects
+// `/keys/upload` used to take without a word: part of a device key — no `algorithms`, no
+// `keys`, no `signatures`, which is exactly what Complement's upload suite sends — and an
+// object naming somebody else's account or device. Both were answered 200 and stored, and
+// both come back out of `/keys/query`: the first as a document a strict reader of the answer
+// refuses, which costs the reader the other devices of that user as well; the second as a
+// device of a person who never published it.
+func TestADeviceKeyUploadIsRefusedWithoutWhatTheSpecificationRequires(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "wonderland")
+
+	// Each case differs from the conforming object in the one thing its name says, so a
+	// failure names a field rather than a whole object.
+	conforming := fakeDeviceKey(alice.UserID, alice.DeviceID, "curve-good")
+	without := func(key map[string]any, field string) map[string]any {
+		out := map[string]any{}
+		for name, value := range key {
+			if name != field {
+				out[name] = value
+			}
+		}
+		return out
+	}
+	with := func(key map[string]any, field string, value any) map[string]any {
+		out := without(key, field)
+		out[field] = value
+		return out
+	}
+
+	for _, tc := range []struct {
+		name    string
+		key     map[string]any
+		errCode string
+	}{
+		{
+			name:    "the two names and nothing else",
+			key:     map[string]any{"user_id": alice.UserID, "device_id": alice.DeviceID},
+			errCode: "M_BAD_JSON",
+		},
+		{
+			name:    "no algorithms",
+			key:     without(conforming, "algorithms"),
+			errCode: "M_BAD_JSON",
+		},
+		{
+			name:    "no keys",
+			key:     without(conforming, "keys"),
+			errCode: "M_BAD_JSON",
+		},
+		{
+			// The specification asks for the public part of the key the object is signed with,
+			// under the name that says so: `ed25519:<device_id>`.
+			name:    "keys without the Ed25519 key of this device",
+			key:     with(conforming, "keys", map[string]string{"curve25519:" + alice.DeviceID: "curve-only"}),
+			errCode: "M_BAD_JSON",
+		},
+		{
+			name:    "signatures present but empty",
+			key:     with(conforming, "signatures", map[string]any{}),
+			errCode: "M_BAD_JSON",
+		},
+		{
+			name: "signed under another account's name",
+			key: with(conforming, "signatures", map[string]any{
+				bob.UserID: map[string]string{"ed25519:" + alice.DeviceID: "sig"},
+			}),
+			errCode: "M_BAD_JSON",
+		},
+		{
+			// A value naming another account is not a wrong shape, so it is not M_BAD_JSON
+			// either: it is a parameter this request is not allowed to carry, which is what the
+			// access token decides.
+			name:    "the account of another user",
+			key:     with(conforming, "user_id", bob.UserID),
+			errCode: "M_INVALID_PARAM",
+		},
+		{
+			name:    "the id of another device",
+			key:     with(conforming, "device_id", "SOMEMACHINE"),
+			errCode: "M_INVALID_PARAM",
+		},
+	} {
+		resp := server.Do(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token,
+			map[string]any{"device_id": alice.DeviceID, "device_keys": tc.key})
+		if resp.Status != http.StatusBadRequest {
+			t.Errorf("%s was accepted with %d, want 400: %s", tc.name, resp.Status, resp.Raw)
+			continue
+		}
+		if code := resp.String("errcode"); code != tc.errCode {
+			t.Errorf("%s was refused with %s, want %s: %s", tc.name, code, tc.errCode, resp.Raw)
+		}
+	}
+
+	// A refused upload published nothing, and the refusal did not cost the device its next
+	// attempt: what was wrong was the object, not the session.
+	query := server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/query", alice.Token, map[string]any{
+		"device_keys": map[string]any{alice.UserID: []string{}},
+	}, http.StatusOK)
+	if published, ok := publishedKey(t, query, alice.UserID, alice.DeviceID); ok {
+		t.Errorf("a refused device key was published anyway: %v", published)
+	}
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token, map[string]any{
+		"device_id":   alice.DeviceID,
+		"device_keys": conforming,
+	}, http.StatusOK)
+	query = server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/query", alice.Token, map[string]any{
+		"device_keys": map[string]any{alice.UserID: []string{}},
+	}, http.StatusOK)
+	published, ok := publishedKey(t, query, alice.UserID, alice.DeviceID)
+	if !ok {
+		t.Fatalf("a conforming device key was not published after the refusals: %s", query.Raw)
+	}
+	keys, _ := published["keys"].(map[string]any)
+	if keys["ed25519:"+alice.DeviceID] != "sign-curve-good" {
+		t.Errorf("the published signing key is %v, want the one uploaded (%s)", keys["ed25519:"+alice.DeviceID], query.Raw)
+	}
+
+	// And an upload with no identity key in it at all — the prekey top-up a client repeats on
+	// every sync — stays a plain 200: `device_keys` "may be absent if no new identity keys
+	// are required". Refusing that would stop encryption working on every server.
+	topUp := server.Do(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token,
+		map[string]any{"device_id": alice.DeviceID, "one_time_keys": oneTimeKeys("TOPUP", 2)})
+	if topUp.Status != http.StatusOK {
+		t.Errorf("an upload of one-time keys only is answered %d, want 200: %s", topUp.Status, topUp.Raw)
+	}
+	if counts := keyCounts(t, topUp); counts["signed_curve25519"] != 2 {
+		t.Errorf("the top-up reports %v, want two signed_curve25519 keys", counts)
+	}
+}
+
+// TestKeyQueryAnswersAPersonWithNoDevices settles what `/keys/query` says about a user this
+// server holds who has never published a key. The answer is the user present as an empty
+// object: "none, as of now". Leaving them out entirely is what the specification describes
+// for a user or device that is *unknown* ("the corresponding user or device is missing from
+// the `device_keys` result"), and a person holding an account here is not unknown to us —
+// they are only deviceless. A client deciding whether it can write to a room needs the two
+// answers to mean different things.
+func TestKeyQueryAnswersAPersonWithNoDevices(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "wonderland")
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token, map[string]any{
+		"device_keys": fakeDeviceKey(alice.UserID, alice.DeviceID, "curve-alice"),
+	}, http.StatusOK)
+
+	// An account that does not exist, asked in the same breath as one that does.
+	ghost := "@nobody:test.server"
+	answer := server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/query", alice.Token, map[string]any{
+		"device_keys": map[string]any{
+			alice.UserID: []string{},
+			bob.UserID:   []string{},
+			ghost:        []string{},
+		},
+	}, http.StatusOK)
+	devices, ok := answer.Body["device_keys"].(map[string]any)
+	if !ok {
+		t.Fatalf("the answer carries no device_keys: %s", answer.Raw)
+	}
+	if _, ok := publishedKey(t, answer, alice.UserID, alice.DeviceID); !ok {
+		t.Errorf("%s published a device key and the answer does not show it: %s", alice.UserID, answer.Raw)
+	}
+	deviceless, ok := devices[bob.UserID].(map[string]any)
+	if !ok {
+		t.Errorf("%s is missing from device_keys, which is the answer for a user that is unknown; "+
+			"a user of this server with no devices is answered as an empty object: %s", bob.UserID, answer.Raw)
+	} else if len(deviceless) != 0 {
+		t.Errorf("%s has never published a key and the answer lists %d devices: %s", bob.UserID, len(deviceless), answer.Raw)
+	}
+	if _, present := devices[ghost]; present {
+		t.Errorf("%s is not an account on this server and still appears in device_keys: %s", ghost, answer.Raw)
 	}
 }
 
