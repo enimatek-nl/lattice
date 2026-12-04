@@ -2344,3 +2344,31 @@ sent by ignored users", and a digest that counts them reports a conversation lon
 allowed to find. The expectations for all of this live in `tests/compat/ignored_reads_test.go`, skipped
 with the reason and the inventory above it, so the work is a `t.Skip` away from being a failing test
 rather than a discussion.
+
+## Findings of 2026-12-04 — how a release reaches the running server, written down because it cost two attempts
+
+The host that serves `lattice.cybertim.net` is reachable from this jail over ssh as `enimatek@vaulteq.com`,
+and podman works *there* — the broken engine is this jail's, not the machine's. Two things cost a step
+each:
+
+- **`ssh` refuses its own system config here**: `Bad owner or permissions on
+  /etc/ssh/ssh_config.d/20-systemd-ssh-proxy.conf`, which aborts before the connection is even tried. `-F
+  /dev/null` ignores system config and the key works; the file's ownership is a host fix, not this
+  repository's business.
+- **`lattice.service` is a quadlet unit, so `podman restart lattice` and `systemctl --user restart
+  lattice.service` are not the same act.** The unit's `Image=` is `ghcr.io/enimatek-nl/lattice:latest`, and
+  neither `systemctl restart` nor `podman restart` pulls. Deploying is therefore two steps: `podman pull`
+  the tag (`:latest` and the pinned `0.2.30`, so the rollback image stays on the host), then restart the
+  unit. The old image id is recorded in `docs/TODO.md` for exactly that reason.
+
+What the deployment looked like when it was right: the unit active with `NRestarts=0`, `server_version`
+answering `Lattice/0.2.30` through Caddy, `/_matrix/federation/v1/version` agreeing, and the image's
+`org.opencontainers.image.revision` label naming the commit the tag points at — the last of those is the
+one that distinguishes "deployed" from "the image that happened to be cached".
+
+A related dead end, closed rather than queued: `GET /_matrix/client/v1/login` answers 404 on this server
+and that is **correct**. The Client-Server API versions endpoints individually, not the API as a whole —
+`/login` is specified under `v3`, and only the endpoints the spec puts under `v1` (media, `/rooms/{id}/summary`,
+`/rooms/{id}/threads`, the registration-token validity check, admin) belong there, which is how `routes.go`
+registers them. Synapse's willingness to answer both is its own tolerance, not a requirement, so there is
+no aliasing work to do.
