@@ -608,9 +608,20 @@ func TestImportSynapseSaysWhatItDidNotDo(t *testing.T) {
 	if strings.Contains(written, "a dry run writes nothing") {
 		t.Errorf("a run that wrote must not say it wrote nothing:\n%s", written)
 	}
-	for _, want := range []string{"not written by this build yet", "keys", "backup"} {
-		if !strings.Contains(written, want) {
-			t.Errorf("the write run should name the sections it cannot write yet (%q):\n%s", want, written)
+	// Amended on 2026-12-04, when the last data section was built. This test used to name "keys"
+	// and "backup" as the pending ones; today a default run asks for nothing this build cannot
+	// write - the sections it leaves out are not part of its promise, and one of them (access
+	// tokens) is left out on purpose. Naming a pending section is what makes it a gap worth a
+	// sentence, so that is what is asserted now.
+	if strings.Contains(written, "not written by this build yet") {
+		t.Errorf("a default run should not apologise for sections it never claimed:\n%s", written)
+	}
+	named := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,receipts", "-db", filepath.Join(t.TempDir(), "other.db"),
+		"-server-name", synapseDomain)
+	for _, want := range []string{"not written by this build yet", "receipts"} {
+		if !strings.Contains(named, want) {
+			t.Errorf("naming a section this build cannot write should say so (%q):\n%s", want, named)
 		}
 	}
 }
@@ -1438,4 +1449,193 @@ func hasJSONList(raw string) bool {
 		return false
 	}
 	return len(entries) > 0
+}
+
+// M7: the filters a client saved, and the sessions a person is signed in with.
+//
+// A filter's id is part of the filter: a client stores the id and sends it on every /sync, so
+// renumbering is losing. A token is a credential: importing one puts a key that already works on
+// this server in whoever holds the string, which is the feature (an Element that has to log in
+// again is a migration that failed quietly) and the reason the section is off unless it is asked
+// for. Both halves of that are tested here - the ids that come back, and the fact that a default
+// run never made a key live.
+
+func sessionFixture(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95, DeviceListStream: 1211,
+		Accounts: []fixtures.SynapseUser{{
+			Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""),
+			DisplayName: "Alice Ajoulade", Devices: 3, Filters: 4, Tokens: 5, HiddenDevices: 1,
+		}}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+	return path
+}
+
+func TestImportSynapseCarriesTheSavedFilters(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source := sessionFixture(t)
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,password,filters", "-db", database, "-server-name", synapseDomain)
+	for _, want := range []string{"filters (4 saved, their own ids)", "client that stored filter 2"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+
+	db := openTarget(t, database)
+	alice := "@alice:" + synapseDomain
+	// Synapse counts filters from zero, and a client that was handed "0" asks for "0".
+	for _, id := range []string{"0", "1", "2", "3"} {
+		stored, err := db.FilterRepo.Get(alice, id)
+		if err != nil {
+			t.Errorf("filter %s did not arrive: %v", id, err)
+			continue
+		}
+		if !strings.Contains(stored.Body, `"limit":5`) {
+			t.Errorf("filter %s holds %s", id, stored.Body)
+		}
+	}
+
+	// The endpoint the client uses, and the id it gets when it saves a new one: never one a client
+	// already holds, which is what the imported ids would otherwise collide with.
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	session := server.Login("alice", takenOverPassword)
+	known := server.MustDo(http.MethodGet, "/_matrix/client/v3/user/"+alice+"/filter/0",
+		session.Token, nil, http.StatusOK)
+	if !strings.Contains(string(known.Raw), `"limit":5`) {
+		t.Errorf("/filter/0 answers %s", known.Raw)
+	}
+	issued := server.MustDo(http.MethodPost, "/_matrix/client/v3/user/"+alice+"/filter",
+		session.Token, matrix.Object{"room": matrix.Object{"timeline": matrix.Object{"limit": 20}}},
+		http.StatusOK)
+	if issued.String("filter_id") == "" {
+		t.Fatalf("saving a filter returned no id: %s", issued.Raw)
+	}
+	fresh := issued.String("filter_id")
+	for _, taken := range []string{"0", "1", "2", "3"} {
+		if fresh == taken {
+			t.Errorf("the server issued filter id %q, which a migrated client already holds: the new "+
+				"filter would replace the person's saved one", fresh)
+		}
+	}
+}
+
+func TestImportSynapseSessionsAreOnlyWhatYouAskFor(t *testing.T) {
+	source := sessionFixture(t)
+	quiet := filepath.Join(t.TempDir(), "no-tokens.db")
+
+	// The security property of the section, stated as the smallest thing that shows it: a run that
+	// did not name -sessions writes no credentials, whatever else it copied.
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-db", quiet, "-server-name", synapseDomain)
+	if strings.Contains(out, "live tokens") {
+		t.Errorf("a default run imported sessions it was not asked for:\n%s", out)
+	}
+	db := openTarget(t, quiet)
+	alice := "@alice:" + synapseDomain
+	if held, err := db.SessionRepo.ListByUser(alice); err != nil || len(held) != 0 {
+		t.Errorf("a default run left %d access tokens live on this server (err %v)", len(held), err)
+	}
+	// Filters are part of an ordinary run: they are data, not a key.
+	if _, err := db.FilterRepo.Get(alice, "0"); err != nil {
+		t.Errorf("a default run should carry the saved filters: %v", err)
+	}
+
+	// -sessions *adds* the tokens to the usual set instead of becoming the whole of it: an operator
+	// who types it on a full run expects a migrated account with its keys, not an account that is
+	// nothing but tokens.
+	loud := filepath.Join(t.TempDir(), "with-tokens.db")
+	operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes", "-sessions",
+		"-db", loud, "-server-name", synapseDomain)
+	withTokens := openTarget(t, loud)
+	held, err := withTokens.SessionRepo.ListByUser(alice)
+	if err != nil || len(held) == 0 {
+		t.Errorf("-sessions wrote no sessions (err %v)", err)
+	}
+	if _, err := withTokens.FilterRepo.Get(alice, "0"); err != nil {
+		t.Errorf("-sessions stopped carrying the rest of the account: %v", err)
+	}
+}
+
+func TestImportSynapseCarriesTheSessionsAndTheyWork(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source := sessionFixture(t)
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,password,devices,sessions", "-sessions",
+		"-db", database, "-server-name", synapseDomain)
+	for _, want := range []string{"warning: -sessions is on",
+		"sessions (3 live tokens, 1 with a refresh token)",
+		"their source expiry has passed",
+		"they act as another user",
+		"2 device row(s) created because a session belongs to them",
+		"kept hidden as a dehydrated device",
+		"ACCESS TOKEN(S) NOW WORK ON THIS SERVER"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+
+	db := openTarget(t, database)
+	alice := "@alice:" + synapseDomain
+	held, err := db.SessionRepo.ListByUser(alice)
+	if err != nil {
+		t.Fatalf("reading the imported sessions: %v", err)
+	}
+	if len(held) != 3 {
+		t.Fatalf("%d sessions imported, want 3 (the expired and the puppeted row stay behind)", len(held))
+	}
+	byDevice := map[string]persist.Session{}
+	for _, session := range held {
+		byDevice[session.DeviceID] = *session
+	}
+	// The refresh token's own limits decide: the source let the access token live for ten years and
+	// the session for one hour, and the hour is the limit the person set.
+	deep, there := byDevice["NEWDIV9"]
+	if !there {
+		t.Fatalf("the session with the refresh token is missing: %v", held)
+	}
+	if deep.RefreshToken == "" {
+		t.Errorf("the refresh token did not come along")
+	}
+	if left := time.Until(time.UnixMilli(deep.ValidUntilTS)); left < 50*time.Minute || left > time.Hour {
+		t.Errorf("the session expires in %s; the refresh token's own expiry is the one to honour", left)
+	}
+	// A token that never expires in the source reads as never expiring here too.
+	if plain := byDevice["DEV00"]; plain.ValidUntilTS != 0 {
+		t.Errorf("a source token with no expiry arrived with one: %d", plain.ValidUntilTS)
+	}
+
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+
+	// The exit criterion, in one line of HTTP: the client that was signed in at the old server is
+	// signed in here, with the token it already had.
+	who := server.MustDo(http.MethodGet, "/_matrix/client/v3/account/whoami", "sYnAPsEtOkEn00", nil,
+		http.StatusOK)
+	if who.String("user_id") != alice || who.String("device_id") != "DEV00" {
+		t.Errorf("whoami with an imported token answers %s", who.Raw)
+	}
+	synced := server.MustDo(http.MethodGet, "/_matrix/client/v3/sync", "sYnAPsEtOkEn00", nil, http.StatusOK)
+	if synced.String("next_batch") == "" {
+		t.Errorf("an imported session cannot sync: %s", synced.Raw)
+	}
+
+	// Revocation is a row being deleted, not a signature being honoured: nothing about the string
+	// keeps it alive after /logout.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/logout", "sYnAPsEtOkEn00", nil, http.StatusOK)
+	if status := server.Do(http.MethodGet, "/_matrix/client/v3/account/whoami", "sYnAPsEtOkEn00", nil).Status; status != http.StatusUnauthorized {
+		t.Errorf("a logged-out imported token still answers with %d", status)
+	}
+	// And a string that is not a session this server holds is refused the way it always was.
+	if status := server.Do(http.MethodGet, "/_matrix/client/v3/account/whoami", "sYnAPsEtOkEn99", nil).Status; status != http.StatusUnauthorized {
+		t.Errorf("an unknown token got %d, want 401", status)
+	}
+	// The token the source said was expired was never imported, so it works nowhere.
+	if status := server.Do(http.MethodGet, "/_matrix/client/v3/account/whoami", "sYnAPsEtOkEn01", nil).Status; status != http.StatusUnauthorized {
+		t.Errorf("the source's expired token was imported (it answers %d)", status)
+	}
 }

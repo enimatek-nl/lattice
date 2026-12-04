@@ -530,17 +530,50 @@ Two smaller things the section settled on the way:
   one. The push tables were also read off the source rather than remembered: the account column is
   `user_name`, and `pushers` has `enabled`, not `deleted`.
 
-### M7. Sessions, if the operator asks
+### M7. Filters, and the sessions a person is signed in with — done
 
-- [ ] `-sessions`: `access_tokens` + `refresh_tokens` → `persist.Session`, with `NextBatchToken` taken
-      from the target's current position, `ValidUntilTS` carried over where the source had one, and
-      `SoftLogout` false.
-- [ ] Say what it means in the report and in the docs: every token imported is a session that works
-      immediately on this server for whoever holds it. Default off, and a warning printed when the flag is
-      used with `-all`.
-- [ ] Exit criteria: an old client (Element on a desktop with the session still in it) talks to Lattice
-      without asking to log in, `/versions` and `/sync` work, and *revoking* on the new server
-      (`/logout`, `remove-user`) does what it says.
+- [x] `user_filters` → `persist.Filter`, **under the ids the source issued** (`"0"` included, since
+      Synapse counts from zero), read under whichever column the source keys by, and only when the
+      body is JSON. A client stores the *id* and sends it on every `/sync`, so renumbering a filter is
+      losing it, not tidying it.
+- [x] `access_tokens` (+ `refresh_tokens`) → `persist.Session`, behind **`-sessions`**, which is a
+    section no default run takes: a token is a credential, so it joins a run because somebody named
+    it. The run says what it made possible.
+- [x] `deleted_pushers`-style tombstones and the source's own dead rows are left behind: a token whose
+      expiry has passed, and a token that *puppets* another user (`access_tokens.puppets_user_id`) —
+      the latter is a permission an administrator granted on the old server, not a session a person
+      holds, and importing it would import the permission.
+- [x] Exit criteria met, in tests and live: an imported token answers `/account/whoami` and `/sync`,
+      `/logout` revokes it, an unknown string is still 401, the source's expired token works nowhere,
+      a default run leaves zero live tokens, and `-sessions` *adds* to the usual set instead of
+      becoming the whole of it.
+
+The auth change is the one to read twice. Lattice access tokens are JWTs signed with the server
+secret; an imported token is an opaque 43-character string (`syt_…`) that no secret here can sign.
+`Store.Authenticate` therefore treats **the session row as the authority**: a string that does not
+parse is looked up, and a row that holds it is a session — identity read from the row, expiry honoured,
+deleting the row revoking it. Nothing in the string keeps a session alive. This is exactly the
+credential model Synapse and Element already use, and a client cannot be handed a new token: the
+session it already stored is the reason to migrate.
+
+Measured on the source, and checked after the import: 27 tokens over 6 accounts, 11 of them
+`@enimatek`'s, **none with an expiry** (so all import as never-expiring, the same reading Lattice
+uses for 0); every token's device present; `refresh_tokens` empty, so the refresh path is exercised
+by the fixture (a source access token good for ten years beside a refresh session good for one hour
+expires in **one hour** — the hard limit is the one a person set on purpose). Filters: 4 rows for
+`@enimatek`, ids 0–3, bodies stored as **blobs**, `user_id` holding the *localpart* and
+`full_user_id` the MXID; all four bodies byte-identical after the import.
+
+One counter needed fixing, and it is the kind that only bites after a migration: `NextFilterID` read
+`max(id) + 1` over row ids, while the number clients hold is the `filter_id` column. A migrated
+account arriving with ids 0–3 would have had the next visitor handed `1` — replacing a person's saved
+filter with somebody else's. The counter is now bounded by the ids in use, which is the set that
+actually must not repeat.
+
+The live check, run against a throwaway database built from the real source and then deleted: a
+token the person's client received from Synapse (`syt_ZW5p…`, 43 characters) answers
+`{"device_id":"DMLUGAXTSQ","user_id":"@enimatek:matrix.enimatek.nl"}` on `/account/whoami` and syncs,
+while an invented string gets 401.
 
 ### M8. `-verify`, the runbook, and the honest limits
 

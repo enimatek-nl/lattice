@@ -138,10 +138,12 @@ the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto 
 identity there (signed material cannot cross, and the feature is password + profile + push + filters +
 unsigned account data).
 
-**The import plan is six steps in, on branch `import-synapse`: M1 (the report), M2 (the account
+**The import plan is seven steps in, on branch `import-synapse`: M1 (the report), M2 (the account
 and its profile), M3 (the password), M4 (devices and key material), M5 (account data, the SSSS
-secrets, and the key backup), M6 (push: the rules, and the endpoints they knock at).**
-`lattice import-synapse -source <copy> -user|-all [-dry-run] [-only <sections>]
+secrets, and the key backup), M6 (push: the rules and the endpoints), M7 (saved filters, and the
+access tokens that keep a person signed in). Every data section the plan promised is now written;
+what is left is reach (M4's announce step) and honesty tooling (M8).**
+`lattice import-synapse -source <copy> -user|-all [-dry-run] [-only <sections>] [-sessions]
 [-password verbatim|reset:<pw>|lock] [-force] [-yes]` reports a Synapse's accounts and then, in a
 takeover, writes the ready sections. Identity: flags, creation timestamp, display name, avatar.
 Password: the hash carried over and marked, so the login path checks it in the form Synapse made it
@@ -169,7 +171,9 @@ identical in room id, session id, index and ciphertext — with the `auth_data` 
 M4 imported, so the client will accept it. M6: 11 room mutes in the source's own order and both
 pushers with their gateway URLs, laid over this server's 20 default rules — with the two source rows
 that hold `actions='[]'` read as saying nothing, because the first rehearsal had copied them and
-silenced `.m.rule.message` while reporting success. The consistent copy for such a rehearsal is made with
+silenced `.m.rule.message` while reporting success. M7 ran the whole command end to end and then
+started a server on the result: a token the person's client received from Synapse (`syt_ZW5p…`)
+answers `/account/whoami` with their MXID and device id, syncs, and is refused after `/logout`. The consistent copy for such a rehearsal is made with
 Python's `sqlite3.Connection.backup` over a `mode=ro` connection inside the container; `cp`ing a live
 WAL database is not a snapshot.
 
@@ -1159,9 +1163,12 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       client's own data (account data with its SSSS secrets, and the server-side key backup with the
       signature check that tells a usable one from a pile of ciphertext) and push (the rules with the
       switch that lives in a table of its own, and the endpoints — tested by watching a message reach
-      the gateway URL the app registered with the old server). What is left is M7 (saved filters, and
-      `-sessions`) and M8 (`-verify` plus the `docs/MIGRATE.md` runbook) — polish and reachability
-      rather than capability.
+      the gateway URL the app registered with the old server) and the last two sections: saved
+      filters under the ids clients hold, and `-sessions`, which carries the source's access tokens so
+      an open client stays signed in — a session row is the authority for a token this server did not
+      sign, `/logout` still kills it, and no default run writes a credential because the section is
+      opt-in. What is left is M8 (`-verify` plus the `docs/MIGRATE.md` runbook) and M4's announce
+      step: reachability and honesty tooling, not missing capability.
 - [ ] `import-synapse` announces nothing: the imported keys are stored, and no `m.device_list_update`
       EDU is queued, so peers and the person's other devices hear about them only when one of those
       devices next uploads a key. The run says so out loud. The step needs a small exported hook on

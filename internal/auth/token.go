@@ -107,6 +107,22 @@ func (t *TokenService) Parse(token string) (*Claims, error) {
 // TTL returns the configured access token lifetime.
 func (t *TokenService) TTL() time.Duration { return t.ttl }
 
+// ClaimsForSession builds the claims of a session this server did not sign.
+//
+// An account migrated with `lattice import-synapse -sessions` arrives with the access tokens its
+// clients already hold, and a client cannot be handed a new one - the stored session is the whole
+// reason to migrate. Such a token is the same kind of credential a Synapse issues: an unguessable
+// string whose row is its life. The row therefore says who the caller is, and nothing in the
+// string does; see [Store.Authenticate].
+func (t *TokenService) ClaimsForSession(userID, deviceID string, admin bool) *Claims {
+	return &Claims{
+		RegisteredClaims: jwt.RegisteredClaims{Subject: userID},
+		DeviceID:         deviceID,
+		Localpart:        matrix.LocalpartOf(userID),
+		Admin:            admin,
+	}
+}
+
 // randomToken returns a random identifier used as the JWT ID claim, which
 // keeps two sessions of the same device apart.
 func randomToken() string {

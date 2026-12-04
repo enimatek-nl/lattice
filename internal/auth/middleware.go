@@ -70,10 +70,11 @@ func (s *Store) Authenticate(r *http.Request) (*Claims, *persist.Session, error)
 	if token == "" {
 		return nil, nil, matrix.ErrMissingToken()
 	}
-	claims, err := s.tokens.Parse(token)
-	if err != nil {
-		return nil, nil, matrix.ErrUnknownToken(false)
-	}
+	// The session row is the authority: a token that does not parse is still refused below, and a
+	// token that parses but names a session this server does not hold is refused too. Parsing first
+	// keeps the common path - a token this server signed - a signature check rather than a lookup
+	// of a string somebody could walk into.
+	claims, parseErr := s.tokens.Parse(token)
 	session, err := s.db.SessionRepo.GetByToken(token)
 	if err != nil {
 		if persist.IsNotFound(err) {
@@ -81,7 +82,7 @@ func (s *Store) Authenticate(r *http.Request) (*Claims, *persist.Session, error)
 		}
 		return nil, nil, matrix.ErrInternal(err)
 	}
-	if session.UserID != claims.Subject {
+	if parseErr == nil && session.UserID != claims.Subject {
 		return nil, nil, matrix.ErrUnknownToken(false)
 	}
 	if session.ValidUntilTS > 0 && session.ValidUntilTS < nowMS() {
@@ -99,6 +100,15 @@ func (s *Store) Authenticate(r *http.Request) (*Claims, *persist.Session, error)
 	}
 	if user.Locked || user.Suspended {
 		return nil, nil, matrix.ErrForbidden("this account is suspended")
+	}
+	if parseErr != nil {
+		// A token this server did not sign, held by a session it does hold: an account migrated
+		// with `lattice import-synapse -sessions`. It is the same kind of credential a Synapse
+		// hands out - an unguessable string whose row is its life - and the person's client cannot
+		// be given a new one, because a session it has already stored is the whole point. The row
+		// says who it belongs to, so the identity is read from here rather than from the token,
+		// and deleting the row revokes it: no signature keeps it alive.
+		claims = s.tokens.ClaimsForSession(session.UserID, session.DeviceID, user.Admin)
 	}
 	return claims, session, nil
 }

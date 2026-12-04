@@ -22,6 +22,10 @@ type Section struct {
 	// build does is that same lie in the other direction: it makes an operator believe a
 	// section arrived that they will discover, weeks later, was never written.
 	Ready bool
+	// OptIn marks a section that stays out of a run unless it is named. One section needs it:
+	// importing access tokens makes credentials this server honours, so it cannot be something a
+	// default run does on the way past.
+	OptIn bool
 }
 
 // Sections lists the parts of an account, in the order an operator reads them.
@@ -33,8 +37,11 @@ var Sections = []Section{
 	{Name: "backup", Summary: "server-side key backup versions and their stored sessions", Ready: true},
 	{Name: "account", Summary: "account data, global and per room, including the SSSS secrets", Ready: true},
 	{Name: "push", Summary: "push rules and the endpoints a gateway is knocked at", Ready: true},
-	{Name: "filters", Summary: "saved /user_filter bodies"},
-	{Name: "sessions", Summary: "access tokens, off unless asked for"},
+	{Name: "filters", Summary: "saved /user_filter bodies, under the ids clients hold", Ready: true},
+	// OptIn: a session is a credential. The section never runs because it was not excluded; it
+	// runs because somebody typed -sessions.
+	{Name: "sessions", Summary: "access tokens: live sessions, only with -sessions",
+		Ready: true, OptIn: true},
 	{Name: "receipts", Summary: "read markers and receipts, for rooms this server has"},
 }
 
@@ -43,6 +50,18 @@ func SectionNames() []string {
 	names := make([]string, 0, len(Sections))
 	for _, section := range Sections {
 		names = append(names, section.Name)
+	}
+	return names
+}
+
+// DefaultSectionNames lists the sections a run takes when nobody named any: every ready one, and
+// not the opt-in ones. Naming a section with -only or -sessions overrides this.
+func DefaultSectionNames() []string {
+	var names []string
+	for _, section := range Sections {
+		if section.Ready && !section.OptIn {
+			names = append(names, section.Name)
+		}
 	}
 	return names
 }

@@ -331,6 +331,16 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			return result, err
 		}
 	}
+	if t.writes("filters") {
+		if err := t.applyFilters(user.ID, user.Localpart, &result); err != nil {
+			return result, err
+		}
+	}
+	if t.writes("sessions") {
+		if err := t.applySessions(user.ID, &result); err != nil {
+			return result, err
+		}
+	}
 	for _, section := range t.unbuiltSections() {
 		result.Skipped = append(result.Skipped, section+": this build has not written that section yet (docs/IMPORT-PLAN.md numbers them)")
 	}
@@ -369,7 +379,7 @@ func (t *Target) writes(section string) bool {
 // builtSections are the ones this build can write; the plan numbers the rest.
 var builtSections = map[string]bool{
 	"identity": true, "password": true, "devices": true, "keys": true,
-	"account": true, "backup": true, "push": true,
+	"account": true, "backup": true, "push": true, "filters": true, "sessions": true,
 }
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the
@@ -427,6 +437,10 @@ func (t *Target) nextPos() int64 {
 	t.streamPos++
 	return t.streamPos
 }
+
+// currentPos is where this server's stream stands without taking a number: a session that starts
+// now reads its first sync from here, the way a fresh login does.
+func (t *Target) currentPos() uint64 { return uint64(t.streamPos) }
 
 // PositionNote is the sentence an operator needs when the import had to start above where this
 // server was. A server that is already running keeps its counter in memory, so an import under

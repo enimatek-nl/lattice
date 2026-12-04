@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	sqlitedriver "github.com/ncruces/go-sqlite3/driver"
 )
@@ -94,7 +95,10 @@ type SynapseUser struct {
 	PushGateway string
 	Filters     int
 	Tokens      int
-	Threepids   []string
+	// HiddenDevices counts Synapse's dehydrated sessions: rows in `devices` with hidden=1, which
+	// the devices section leaves out and a live access token can still be attached to.
+	HiddenDevices int
+	Threepids     []string
 }
 
 // Build writes the database at path.
@@ -281,6 +285,16 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 		if err := insert("devices", `insert into devices (user_id, device_id, display_name, last_seen, ip, user_agent, hidden)
 			values (?, ?, ?, ?, ?, ?, ?)`, mxid, row.DeviceID, row.DisplayName, row.LastSeenMS,
 			"203.0.113.7", "FixtureClient/1.0", hidden); err != nil {
+			return err
+		}
+	}
+	// Dehydrated sessions, beside the real ones: Synapse keeps these with hidden=1, the devices
+	// section leaves them out, and an access token can still be live on one.
+	for index := 0; index < user.HiddenDevices; index++ {
+		if err := insert("devices", `insert into devices (user_id, device_id, display_name, last_seen,
+			ip, user_agent, hidden) values (?, ?, ?, ?, ?, ?, 1)`, mxid, hiddenDeviceID(index),
+			"Backup of a phone", int64(1700000009000)+int64(index), "203.0.113.9",
+			"FixtureClient/1.0"); err != nil {
 			return err
 		}
 	}
@@ -519,11 +533,37 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 			return err
 		}
 	}
+	// Tokens in the shapes a real source holds, plus the ones a real source hides: an expired row,
+	// a puppeted row, a token on a dehydrated device, and a token whose device is nowhere in the
+	// database. Each deserves a different decision, and five identical rows would let the importer
+	// make one of them for all five.
 	for index := 0; index < user.Tokens; index++ {
+		tokenID := int64(300 + index)
+		device, expiry, puppet, refresh := deviceID(index%4), int64(0), "", int64(0)
+		switch index % 5 {
+		case 1:
+			expiry = int64(1700000001000) // long past
+		case 2:
+			puppet = "@victim:elsewhere.example"
+		case 3:
+			device = hiddenDeviceID(0)
+		case 4:
+			device = "NEWDIV9"
+			expiry = time.Now().Add(10 * 365 * 24 * time.Hour).UnixMilli()
+			refresh = tokenID
+			if err := insert("refresh_tokens",
+				`insert into refresh_tokens (id, user_id, device_id, token, next_token_id, expiry_ts,
+					ultimate_session_expiry_ts) values (?, ?, ?, ?, 0, ?, ?)`,
+				tokenID, mxid, device, fmt.Sprintf("rEfrEsHTOkEn%02d", index),
+				time.Now().Add(time.Hour).UnixMilli(), time.Now().Add(24*time.Hour).UnixMilli()); err != nil {
+				return err
+			}
+		}
 		if err := insert("access_tokens",
-			`insert into access_tokens (id, user_id, device_id, token, valid_until_ms, used)
-			 values (?, ?, ?, ?, ?, 1)`, int64(300+index), mxid, deviceID(index),
-			fmt.Sprintf("sYnAPsEtOkEn%02d", index), int64(0)); err != nil {
+			`insert into access_tokens (id, user_id, device_id, token, valid_until_ms, puppets_user_id,
+				refresh_token_id, used) values (?, ?, ?, ?, ?, ?, ?, 1)`,
+			tokenID, mxid, device, fmt.Sprintf("sYnAPsEtOkEn%02d", index), expiry, puppet,
+			refresh); err != nil {
 			return err
 		}
 	}
@@ -559,6 +599,9 @@ var synapseSchema = []statement{
 	{"devices", `create table devices (
 		user_id text, device_id text, display_name text, last_seen bigint, ip text, user_agent text,
 		hidden boolean default false, primary key (user_id, device_id))`},
+	{"refresh_tokens", `create table refresh_tokens (
+		id bigint primary key, user_id text, device_id text, token text, next_token_id bigint,
+		expiry_ts bigint, ultimate_session_expiry_ts bigint)`},
 	{"e2e_device_keys_json", `create table e2e_device_keys_json (
 		user_id text, device_id text, ts_added_ms bigint, key_json text, primary key (user_id, device_id))`},
 	{"e2e_one_time_keys_json", `create table e2e_one_time_keys_json (
@@ -630,6 +673,9 @@ var synapseSchema = []statement{
 
 // deviceID names a fixture device the way the counts do: DEV00, DEV01, ...
 func deviceID(index int) string { return fmt.Sprintf("DEV%02d", index) }
+
+// hiddenDeviceID names a dehydrated session: a device row Synapse keeps and nobody types on.
+func hiddenDeviceID(index int) string { return fmt.Sprintf("DEHYDR%02d", index) }
 
 // tamper changes the curve25519 half of a device key object, leaving the signature over it
 // alone.

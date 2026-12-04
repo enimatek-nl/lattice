@@ -35,7 +35,7 @@ func runImportSynapse(inv Invocation) error {
 	fs := newFlagSet(inv, ImportSynapse, s)
 	sourcePath := fs.String("source", "", "a copy of the Synapse SQLite database (homeserver.db); opened read-only")
 	all := fs.Bool("all", false, "every local account of the source")
-	dryRun := fs.Bool("dry-run", false, "report only, write nothing (this build does nothing else, so this is always true)")
+	dryRun := fs.Bool("dry-run", false, "report only, write nothing")
 	asJSON := fs.Bool("json", false, "print the report as JSON, for a script that migrates accounts in a loop")
 	only := fs.String("only", "", "comma list of sections to consider: "+strings.Join(synapseimport.SectionNames(), ","))
 	skip := fs.String("skip", "", "comma list of sections to leave alone")
@@ -44,6 +44,9 @@ func runImportSynapse(inv Invocation) error {
 	pepper := fs.String("pepper", "",
 		"the source's password_config.pepper, if it has one; this server needs it at sign-in until every imported account has logged in once")
 	force := fs.Bool("force", false, "update an account this server already holds, instead of leaving it alone")
+	sessions := fs.Bool("sessions", false,
+		"import access tokens too: every one of them becomes a live session on this server for whoever "+
+			"holds the string, with no password, which is what keeps an open client signed in")
 	yes := fs.Bool("yes", false, "do not ask for confirmation before writing")
 	var accounts stringList
 	fs.Var(&accounts, "user", "an account to look at, MXID or localpart; repeatable")
@@ -53,7 +56,7 @@ func runImportSynapse(inv Invocation) error {
 	if *sourcePath == "" {
 		return errors.New("name the Synapse database to read from with -source, e.g. `lattice import-synapse -source ./homeserver-copy.db -all -dry-run`")
 	}
-	sections, err := selectedSections(*only, *skip)
+	sections, err := selectedSections(*only, *skip, *sessions)
 	if err != nil {
 		return err
 	}
@@ -64,6 +67,19 @@ func runImportSynapse(inv Invocation) error {
 	if err != nil {
 		return err
 	}
+	// The token warning belongs next to the writing, not in a flag's usage text: an operator who
+	// typed -sessions knows what it is, and an operator who did not will not have this in their run.
+	if containsString(sections, "sessions") && !*dryRun {
+		warning := "-sessions is on: the access tokens of these accounts become live sessions on this " +
+			"server, usable by whoever holds the string and without a password. That is what keeps a " +
+			"person's open client signed in - and it is why the copy of the source database is a set " +
+			"of secrets to delete when the migration ends."
+		if *all {
+			warning += " With -all that is every account of the source at once."
+		}
+		_, _ = fmt.Fprintln(inv.out, "warning: "+warning)
+	}
+
 	// -dry-run is honoured by the report itself, which says DRY RUN at the top and marks
 	// the run in -json. A note printed here would be the first line of a JSON document,
 	// which is how a report-only flag once turned a script's input into a parse error.
@@ -305,8 +321,13 @@ func (l *stringList) Set(value string) error {
 // A name that is not one of them is refused rather than ignored: a migration that
 // silently did not include the section the operator spelled wrong is the failure this
 // command exists to avoid.
-func selectedSections(only, skip string) ([]string, error) {
-	all := synapseimport.SectionNames()
+// selectedSections turns -only, -skip and -sessions into the list of sections a run writes.
+//
+// The default set is not "every section that exists" but "every ready section that is not opt-in":
+// an access token is a credential, so it joins a run because somebody asked for it by name and not
+// because the run did not exclude it.
+func selectedSections(only, skip string, withSessions bool) ([]string, error) {
+	all := synapseimport.DefaultSectionNames()
 	keep := func(text string) ([]string, error) {
 		if text == "" {
 			return nil, nil
@@ -328,6 +349,7 @@ func selectedSections(only, skip string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	excluded, err := keep(skip)
 	if err != nil {
 		return nil, err
@@ -340,6 +362,12 @@ func selectedSections(only, skip string) ([]string, error) {
 		if !containsString(excluded, name) {
 			selected = append(selected, name)
 		}
+	}
+	// -sessions adds the opt-in section to whatever else was chosen, rather than becoming the
+	// whole choice: `-sessions` alone means "the usual set, and the tokens too", and
+	// `-only identity,sessions` means exactly those two.
+	if withSessions && !containsString(excluded, "sessions") && !containsString(selected, "sessions") {
+		selected = append(selected, "sessions")
 	}
 	return selected, nil
 }

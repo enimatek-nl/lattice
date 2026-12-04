@@ -40,13 +40,25 @@ func (r *FilterRepoImpl) Get(userID, filterID string) (*Filter, error) {
 	return &filter, err
 }
 
-// NextFilterID implements [FilterRepo] using an auto incremented numeric id.
+// NextFilterID implements [FilterRepo].
+//
+// The number is what a client stores and sends back on every /sync, so the set this counter must
+// never hand out again is the set of filter ids clients *hold* - not merely the row ids of this
+// table. That distinction is not academic: a migrated account arrives with the ids its old server
+// issued (a real Synapse was found using "0" through "3"), and those ids are its clients' memory.
+// A counter that reads row ids alone would happily issue "1" to the next visitor, and the person
+// who migrated would find their saved filter replaced by somebody else's.
 func (r *FilterRepoImpl) NextFilterID() (string, error) {
-	var maxID int64
-	if err := r.db.Model(&Filter{}).Select("coalesce(max(id), 0)").Scan(&maxID).Error; err != nil {
+	var next int64
+	err := r.db.Raw(`select coalesce(max(candidate), 0) + 1 from (
+			select max(id) as candidate from filters
+			union all
+			select max(cast(filter_id as integer)) from filters where filter_id glob '[0-9]*')`).
+		Scan(&next).Error
+	if err != nil {
 		return "", err
 	}
-	return strconv.FormatInt(maxID+1, 10), nil
+	return strconv.FormatInt(next, 10), nil
 }
 
 // NewFilterRepo returns the FilterRepo implementation for db.

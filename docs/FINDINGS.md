@@ -2531,3 +2531,46 @@ produced it before any test did.
   assertion in `Register` hardcoded that domain, which is fine until a test runs over a database whose
   accounts are `@user:matrix.test` — as every import test does. The harness now carries its own server
   name, and a hand-built test server passes the config it was built with.
+
+## Findings of 2026-12-04 — a session is a row, not a signature, and a filter id is a client's memory
+
+The last data section of `import-synapse` (M7) moved two kinds of thing that look trivial and are
+not: saved sync filters, and the access tokens that keep people signed in.
+
+- **A token this server did not sign can still be a session it holds.** Lattice access tokens are
+  JWTs signed with the server secret; Synapse hands out opaque strings (`syt_…`, 43 characters) that
+  no secret here can reproduce. The fix is not a compatibility shim around the signature but the
+  model both Synapse and Element already run on: **the session row is the authority**. A string that
+  does not parse is looked up; a row that holds it is a session, whose identity, expiry and revocation
+  all come from the row. `/logout` deletes the row and the token dies — nothing in the string keeps
+  it alive. Verified live: a token minted by the old server answered `/account/whoami` and `/sync`
+  against a Lattice started on the migrated database, while an invented string got 401.
+- **Which is exactly why the section is opt-in.** Importing a token puts a key that works, with no
+  password, in whoever holds the string. `-sessions` is not decoration: the default section set is
+  "every ready section that is not opt-in", and a run that did not name it leaves zero live
+  credentials — pinned by a test that checks the empty result, not the wording of a warning.
+- **A filter's id is part of the filter.** A client stores the id, not the body it sent, and sends the
+  id on every `/sync` from then on. So the ids travel unchanged, `"0"` included: Synapse counts from
+  zero. An importer that let the target issue fresh ids would produce a client quietly syncing with
+  somebody else's filter.
+- **`NextFilterID` was bounded by the wrong column.** It returned `max(id)+1` — the row id — while the
+  number that must never repeat is the `filter_id` a client holds. Those coincide only as long as
+  every filter was created here. Bounding the counter by the ids in use is a two-line change that is
+  invisible until the day an account arrives with ids of its own.
+- **`user_filters` does not agree with the rest of a Synapse about where an account lives**: measured,
+  `user_id` holds the *localpart* and `full_user_id` the MXID, and rows upgraded from older versions
+  carry only one of the two. Read one column and you find no filters for the person who has four.
+- **Filter bodies are blobs.** Scanned into a Go string they arrive fine, but a verification script
+  that compares them against the imported text sees `bytes != str` and reports a difference that does
+  not exist. All four bodies were byte-identical.
+- **`access_tokens.puppets_user_id` is not a session.** It is an administrator acting as somebody
+  else, stored as a token row beside the real ones. Importing it imports the permission. It is left
+  behind and counted.
+- **A refresh token carries two expiries and the person means the hard one**: `expiry_ts` slides with
+  each refresh, `ultimate_session_expiry_ts` does not. Honoured together, the session ends when its
+  owner decided it would; honoured as the sliding one, it quietly outlives the decision. Measured
+  against nothing on this source — `refresh_tokens` was empty for all 27 tokens — which is precisely
+  why the fixture carries the shape.
+- **None of the source's 27 tokens had an expiry**, which is the same reading Lattice uses for
+  `ValidUntilTS = 0`. Carrying "no expiry" as 0 is a match, not a coincidence; inventing a lifetime
+  would have logged people out at a date they were never told about.
