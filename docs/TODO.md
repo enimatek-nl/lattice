@@ -12,6 +12,7 @@ this stays readable.
 | [FINDINGS.md](FINDINGS.md) | verified facts and gotchas (layout, GORM/SQLite, federation ground facts, the harness), what needs a human or a network, what is deferred on purpose, the commands, the house rules |
 | [RTC-PLAN.md](RTC-PLAN.md) | the MatrixRTC / LiveKit plan, with its own L-numbered steps |
 | [IMPORT-PLAN.md](IMPORT-PLAN.md) | the plan for `lattice import-synapse`: moving an account (password, devices, keys, secrets, backup, push) out of a Synapse database, with M-numbered steps |
+| [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
 ## Handover of 2026-12-04 — what a fresh session picks up
@@ -70,6 +71,32 @@ surface confirmed above is what an unauthenticated look can show.
 | `96d3bb3` | MSC3771 `unread_thread_notifications`, and unread measured from what was read rather than from the cursor |
 | `0018d96`…`9c25d96` | Complement in CI for a day: three names confirmed and promoted, `TestThreadedReceipts` still red, `TestNetworkPartitionOrdering` found red; CI now runs only this repository's own tests, upstream suite on `workflow_dispatch` (`docs/COMPLEMENT.md`) |
 | `03a9057` | the `/messages` token rule: a token names an event, a backward walk starts at it, a forward walk starts past it — and the forward `+1` cursor that lost a message every other page |
+
+### In flight: branch `import-synapse`, and what a fresh session should do with it
+
+Eight steps of [IMPORT-PLAN.md](IMPORT-PLAN.md) are built there and rehearsed against the operator's
+live Synapse; `main` has none of it, and the live `lattice.cybertim.net` is `v0.2.30` without any
+import code. The branch is `import-synapse`, its work is in `internal/synapseimport/` (read*/write*
+per section, plus `verify.go`), `internal/cli/import_synapse.go`, and the fixtures in
+`tests/fixtures/synapse.go` and `keys.go`. Three things are open on it, in the order that unblocks a
+cutover:
+
+1. **M4's announce step** — queue `m.device_list_update` EDUs for the imported device keys, behind an
+   exported hook on `*Service` and a `-no-notify` escape, then the two exit criteria that wait on it:
+   a second Lattice re-querying an imported user and getting the imported keys, and a cross-signing
+   chain verifying in Element from a fresh device. Until then the keys are correct and unannounced,
+   and every run says so.
+2. **The `uq_otk_user_device_key` migration**, so a one-time key and a fallback key may share an id.
+   The import currently gives the id to the pool and reports the fallback it left behind — 7 of 20
+   fallback keys on the live source — which is honest but is a hole in the storage, not in the import.
+3. **Merging `import-synapse` to `main`**, and deciding what release it goes in. The feature is not
+   usable from the published image until then.
+
+Everything else in the plan that is not checked is stretch (M9) or an exit criterion that needs a
+second pair of hands. The rehearsal procedure is in [MIGRATE.md](MIGRATE.md): a consistent copy with
+Python's `sqlite3.Connection.backup` over a `mode=ro` connection, a throwaway `-db`, and the copy, the
+throwaway and the binary deleted afterwards, because a Synapse copy holds password hashes and live
+tokens.
 
 ### Next: MSC3023 wherever history is read (the item that is written, not started)
 
@@ -138,11 +165,12 @@ the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto 
 identity there (signed material cannot cross, and the feature is password + profile + push + filters +
 unsigned account data).
 
-**The import plan is seven steps in, on branch `import-synapse`: M1 (the report), M2 (the account
-and its profile), M3 (the password), M4 (devices and key material), M5 (account data, the SSSS
-secrets, and the key backup), M6 (push: the rules and the endpoints), M7 (saved filters, and the
-access tokens that keep a person signed in). Every data section the plan promised is now written;
-what is left is reach (M4's announce step) and honesty tooling (M8).**
+**The import plan is finished as a data migration, on branch `import-synapse`: M1 (the report), M2
+(the account and its profile), M3 (the password), M4 (devices and key material), M5 (account data,
+the SSSS secrets, and the key backup), M6 (push: the rules and the endpoints), M7 (saved filters, and
+the access tokens that keep a person signed in), M8 (`-verify` and [MIGRATE.md](MIGRATE.md)). Every
+data section the plan promised is written and every one of them has been run against the live
+Synapse. What is left is reach (M4's announce step), one unique index, and merging the branch.**
 `lattice import-synapse -source <copy> -user|-all [-dry-run] [-only <sections>] [-sessions]
 [-password verbatim|reset:<pw>|lock] [-force] [-yes]` reports a Synapse's accounts and then, in a
 takeover, writes the ready sections. Identity: flags, creation timestamp, display name, avatar.
@@ -1158,17 +1186,20 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 - [ ] `lattice import-synapse`: move an account off Synapse instead of asking its owner to start over —
       the password they already type, the device ids and key material they already have, the secrets and
       backup and push configuration already stored. Planned in full in [IMPORT-PLAN.md](IMPORT-PLAN.md)
-      (mapping, safety rules, M1..M8, what it deliberately does not do). **M1-M5 are built** on branch
-      `import-synapse`: the report, the account and profile, the password, the devices and keys, and the
-      client's own data (account data with its SSSS secrets, and the server-side key backup with the
-      signature check that tells a usable one from a pile of ciphertext) and push (the rules with the
-      switch that lives in a table of its own, and the endpoints — tested by watching a message reach
-      the gateway URL the app registered with the old server) and the last two sections: saved
-      filters under the ids clients hold, and `-sessions`, which carries the source's access tokens so
-      an open client stays signed in — a session row is the authority for a token this server did not
-      sign, `/logout` still kills it, and no default run writes a credential because the section is
-      opt-in. What is left is M8 (`-verify` plus the `docs/MIGRATE.md` runbook) and M4's announce
-      step: reachability and honesty tooling, not missing capability.
+      (mapping, safety rules, M1..M8, what it deliberately does not do) and run through as an operator
+      runbook in [MIGRATE.md](MIGRATE.md). **M1-M8 are built** on branch `import-synapse`: the report,
+      the account and profile, the password, the devices and keys, the client's own data (account data
+      with its SSSS secrets, and the server-side key backup with the signature check that tells a usable
+      one from a pile of ciphertext), push (the rules with the switch that lives in a table of its own,
+      and the endpoints — tested by watching a message reach the gateway URL the app registered with the
+      old server), saved filters under the ids clients hold, and `-sessions`, which carries the source's
+      access tokens so an open client stays signed in — a session row is the authority for a token this
+      server did not sign, `/logout` still kills it, and no default run writes a credential because the
+      section is opt-in. M8 is `-verify`: twelve questions per account, read from the same predicates
+      the writer uses so it cannot call a deliberate omission a hole, exit non-zero on any difference,
+      `-json` as one document, with a pool that shrank and rows this server gained said as notes.
+      What is left is M4's announce step and the `uq_otk_user_device_key` migration: reachability and
+      one index, not missing capability.
 - [ ] `import-synapse` announces nothing: the imported keys are stored, and no `m.device_list_update`
       EDU is queued, so peers and the person's other devices hear about them only when one of those
       devices next uploads a key. The run says so out loud. The step needs a small exported hook on
