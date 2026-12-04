@@ -429,24 +429,60 @@ Four things a real source taught this step, measured 2026-12-04 on Synapse 1.165
   `(user, device, key_id)` index. The pool keeps the id and the fallback is reported; the index is
   the deeper fix and is recorded in `docs/TODO.md`.
 
-### M5. Account data, secrets, and the key backup
+### M5. Account data, secrets, and the key backup — done
 
-- [ ] `account_data` → global `persist.AccountData`, `room_account_data` → per-room rows, contents copied
-      unchanged. Positions from Lattice's counter, order from the source's `stream_id` where two rows of
-      the same type need one.
-- [ ] Key backup: `e2e_room_keys_versions` → `persist.KeyBackupVersion`, `e2e_room_keys` →
-      `persist.BackupRoomKey` for the versions that were not deleted.
-- [ ] Import the SSSS and cross-signing *account data* (`m.secret_storage.key.*`,
-      `m.cross_signing.master|self_signing|user_signing`, `m.megolm_backup.v1`) with the same care as the
-      keys: they are encrypted, Lattice stores them without reading them, and they are the only route by
-      which a client can get its cross-signing private key back after the move. A runbook line should say
-      plainly that a user without their recovery key or their original device loses the ability to sign,
-      whatever this command does.
-- [ ] Bump whatever makes `/sync` resend (`AccountData.StreamPos` handling is already per-change; check
-      that a client syncing from an old token sees the imported rows rather than missing them).
-- [ ] Exit criteria: `/sync` on the imported account shows the ignored-user list, the `m.direct` map and
-      the secret-storage key ids of the source; `/room_keys/version` and `/room_keys/keys` return the
-      imported backup with the same session ids and counts as the source.
+- [x] `account_data` → global `persist.AccountData`, `room_account_data` → per-room rows, contents copied
+      unchanged. Positions from Lattice's own counter, one per row, in the source's `stream_id` order.
+- [x] Key backup: `e2e_room_keys_versions` → `persist.KeyBackupVersion`, `e2e_room_keys` →
+      `persist.BackupRoomKey`, for the versions the person did not delete; the sessions of a deleted
+      version stay out and are counted in the report.
+- [x] The SSSS and cross-signing *account data* (`m.secret_storage.key.*`,
+      `m.cross_signing.master|self_signing|user_signing`, `m.megolm_backup.v1`) carried with the same care
+      as the keys: read as bytes, written as bytes, never decrypted, and named as secrets in the report so
+      a person can see which of their own secrets came along. The runbook line they owe ("without the
+      recovery key or an original device, signing is lost whatever this command did") belongs to M8's
+      `docs/MIGRATE.md`.
+- [x] `/sync` resends them: each imported row gets its own position, so a client that syncs from the
+      beginning — which is all a new homeserver offers — receives every type rather than the one whose
+      row happened to be last.
+- [x] Exit criteria met locally, in tests: `/sync` on the imported account shows `m.direct`, the ignored
+      user list and the secret types; `/room_keys/version` answers the source's newest version with
+      byte-identical `auth_data`, algorithm and count; `/room_keys/keys` returns the current backup's
+      sessions with their own ids; the deleted version answers `M_NOT_FOUND` by not existing.
+
+Two decisions worth keeping visible, because both are places where copying the source would have been
+the obvious and wrong move:
+
+- **The source's account-data position is not carried over.** The device-list position *has* to be beaten,
+  because federation peers compare that number across servers and cache a lower one as stale. A sync token
+  is not like that: it belongs to one homeserver, and no client arrives here holding a number minted
+  there. Carrying every stream number "to be safe" would make this server's counter a museum of the old
+  one's, and would still not make a stale token work.
+- **A backup's `auth_data` is checked, not just copied.** It carries the account's master-key signature, so
+  it is only meaningful next to the key that made it. The run therefore verifies which key ids signed it
+  and says out loud when this server does not hold one of them: `-only backup` without `keys`, or a backup
+  signed by a master key that was later rotated, both arrive as a complete backup every client will refuse
+  to restore. Silent here means the person discovers it at 01:00 with a phone that will not unlock.
+
+What the real source said, measured the same day on the same snapshot: `@enimatek` holds **28 global and 26
+per-room** account-data rows, of which **7 types are secrets** (three cross-signing, `m.megolm_backup.v1`,
+`m.secret_storage.default_key`, two `m.secret_storage.key.*`); **24 of the 26** per-room rows belong to
+rooms the new server does not have yet — they are kept, because they are that person's own tags and
+settings for rooms that will arrive over federation, and the run counts them. The backup: 9 versions across
+5 accounts; `@enimatek`'s version 1 was deleted (with its zero sessions) and version 2 holds **1899
+sessions**, all of which arrived byte for byte — room id, session id, first index, ciphertext — with the
+`auth_data` (361 bytes) identical and signed by the master key M4 imported.
+
+Two things this step surfaced about the tools rather than about Synapse:
+
+- **The fixture had a hole that hid a whole section.** `tests/fixtures/synapse.go` returned as soon as it
+  had written a key ring, so every account with keys silently wrote no account data, no backup, no
+  pushers, no tokens. The M5 tests found it by asserting on rows that could not exist. A builder that
+  returns early is a test suite that passes while testing nothing.
+- **Probing the source kept paying for itself.** This Synapse stores its accounts under `users.name`, not
+  `users.user_id`, and its generator positions in `stream_positions (stream_name, instance_name,
+  stream_id)` — where the *position* column is called `stream_id`. A remembered schema would have guessed
+  one of those wrong; `internal/synapseimport/source.go` asks.
 
 ### M6. Push: rules and pushers
 

@@ -79,11 +79,18 @@ type SynapseUser struct {
 	BackupSessions int
 	AccountData    []string
 	RoomAccount    []string
-	Pushers        int
-	PushRules      int
-	Filters        int
-	Tokens         int
-	Threepids      []string
+	// BackupDeleted marks the lowest backup version as one the user threw away. A source leaves
+	// the row and its sessions behind, which is exactly the pile an importer has to recognise.
+	BackupDeleted bool
+	// BackupAuthDataStale signs the backup's auth_data with the account's *first* master key,
+	// which is what a backup made before a rotation and never re-signed looks like: complete, and
+	// refused by every client that checks the signature.
+	BackupAuthDataStale bool
+	Pushers             int
+	PushRules           int
+	Filters             int
+	Tokens              int
+	Threepids           []string
 }
 
 // Build writes the database at path.
@@ -360,31 +367,31 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 				return err
 			}
 		}
-		return nil
-	}
-	keytypes := []string{"master", "self_signing", "user_signing"}
-	for index := 0; index < user.CrossSigning; index++ {
-		keytype := keytypes[index%len(keytypes)]
-		if err := insert("e2e_cross_signing_keys",
-			`insert into e2e_cross_signing_keys (user_id, keytype, keydata, stream_id) values (?, ?, ?, ?)`,
-			mxid, keytype, fmt.Sprintf(`{"user_id":%q,"usage":["%s"],"keys":{},"signatures":{}}`, mxid, keytype),
-			int64(1700000003000)+int64(index)); err != nil {
-			return err
+	} else {
+		keytypes := []string{"master", "self_signing", "user_signing"}
+		for index := 0; index < user.CrossSigning; index++ {
+			keytype := keytypes[index%len(keytypes)]
+			if err := insert("e2e_cross_signing_keys",
+				`insert into e2e_cross_signing_keys (user_id, keytype, keydata, stream_id) values (?, ?, ?, ?)`,
+				mxid, keytype, fmt.Sprintf(`{"user_id":%q,"usage":["%s"],"keys":{},"signatures":{}}`, mxid, keytype),
+				int64(1700000003000)+int64(index)); err != nil {
+				return err
+			}
 		}
-	}
-	for index := 0; index < user.SignaturesIn; index++ {
-		if err := insert("e2e_cross_signing_signatures",
-			`insert into e2e_cross_signing_signatures (user_id, key_id, target_user_id, target_device_id, signature)
-			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("ed25519:%s", deviceID(index)), mxid, "",
-			"aSignature"+fmt.Sprint(index)); err != nil {
-			return err
+		for index := 0; index < user.SignaturesIn; index++ {
+			if err := insert("e2e_cross_signing_signatures",
+				`insert into e2e_cross_signing_signatures (user_id, key_id, target_user_id, target_device_id, signature)
+				 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("ed25519:%s", deviceID(index)), mxid, "",
+				"aSignature"+fmt.Sprint(index)); err != nil {
+				return err
+			}
 		}
 	}
 	stream := int64(1)
 	for _, dataType := range user.AccountData {
 		if err := insert("account_data",
 			`insert into account_data (user_id, account_data_type, stream_id, content) values (?, ?, ?, ?)`,
-			mxid, dataType, stream, "{}"); err != nil {
+			mxid, dataType, stream, accountDataContent(dataType)); err != nil {
 			return err
 		}
 		stream++
@@ -392,27 +399,47 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 	for _, dataType := range user.RoomAccount {
 		if err := insert("room_account_data",
 			`insert into room_account_data (user_id, room_id, account_data_type, stream_id, content)
-			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("!room-%s:example.org", user.Localpart), dataType, stream, "{}"); err != nil {
+			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("!room-%s:example.org", user.Localpart), dataType,
+			stream, accountDataContent(dataType)); err != nil {
 			return err
 		}
 		stream++
 	}
 	room := "!backed:example.org"
+	// A backup's auth_data carries the master key's signature over it, and a client checks that
+	// signature before it restores anything. A fixture with `"signatures":{}` could not test the
+	// one thing that ties this section to the keys section.
+	authData := `{"algorithm":"m.megolm_backup.v1.aes-sha2","public_key":"AAAA","signatures":{}}`
+	if user.Keys != nil {
+		authData = user.Keys.BackupAuthData()
+		if user.BackupAuthDataStale {
+			authData = user.Keys.StaleBackupAuthData()
+		}
+	}
 	for index := 0; index < user.BackupVersions; index++ {
 		version := int64(index + 1)
+		deleted := 0
+		if user.BackupDeleted && index == 0 {
+			deleted = 1
+		}
 		if err := insert("e2e_room_keys_versions",
 			`insert into e2e_room_keys_versions (user_id, version, algorithm, auth_data, deleted)
-			 values (?, ?, ?, ?, 0)`, mxid, version, "m.megolm_backup.v1.aes-sha2",
-			`{"public_key":"AAAA","signatures":{}}`); err != nil {
+			 values (?, ?, ?, ?, ?)`, mxid, version, "m.megolm_backup.v1.aes-sha2", authData, deleted); err != nil {
 			return err
 		}
 	}
 	if user.BackupVersions > 0 {
+		// Sessions spread over the versions, because a source holds several and a deleted one
+		// keeps its sessions: an importer that reads only the newest backup would silently drop
+		// the rest, and one that reads everything would resurrect a discarded one.
 		for index := 0; index < user.BackupSessions; index++ {
+			version := int64(index%user.BackupVersions) + 1
+			roomID := fmt.Sprintf("%s%d", room, index%2)
 			if err := insert("e2e_room_keys",
 				`insert into e2e_room_keys (user_id, room_id, session_id, version, first_message_index,
-				 forwarded_count, is_verified, session_data) values (?, ?, ?, 1, ?, 0, 0, ?)`,
-				mxid, room, fmt.Sprintf("session%04d", index), index, `{"ciphertext":"encrypted"}`); err != nil {
+				 forwarded_count, is_verified, session_data) values (?, ?, ?, ?, ?, 0, 0, ?)`,
+				mxid, roomID, fmt.Sprintf("session%04d", index), version, index,
+				fmt.Sprintf(`{"ciphertext":"encrypted-%04d"}`, index)); err != nil {
 				return err
 			}
 		}
@@ -599,3 +626,28 @@ func onDevice(user SynapseUser, index int) string {
 	}
 	return deviceID(0)
 }
+
+// accountDataContent is what a source stores for one account data type. The types that hold an
+// encrypted secret get the shape a real one has, because the import has to carry those bytes
+// unchanged - a fixture of `{}` for all of them would prove nothing about a ciphertext that came
+// back re-encoded.
+func accountDataContent(dataType string) string {
+	switch {
+	case strings.HasPrefix(dataType, "m.secret_storage.key."):
+		return `{"algorithm":"m.secret_storage.v1.aes-sha2","iv":"000102030405060708090a0b0c0d0e0f",` +
+			`"ciphertext":"Aqk1uJPmWnw2ZD3Uv9xw6g","name":"Fixture recovery key"}`
+	case dataType == "m.megolm_backup.v1", strings.HasPrefix(dataType, "m.cross_signing."):
+		return fmt.Sprintf(`{"encrypted":{%q:{"init_vector":"AAAAAAAAAAAAAAAAAAAAAA",`+
+			`"ciphertext":"E2lU4dLmGXqN3w9n0V3xmg","mac":"9f8e7d6c5b4a39281706f5e4d3c2b1a0"}}}`, dataType)
+	case dataType == "m.ignored_user_list":
+		return `{"ignored_users":{"@spammer:elsewhere.example":{}}}`
+	case dataType == "m.direct":
+		return `{"@friend:elsewhere.example":["!room:elsewhere.example"]}`
+	default:
+		return fmt.Sprintf(`{"fixture":%q}`, dataType)
+	}
+}
+
+// AccountDataContent is the exported question behind accountDataContent, for a test that wants to
+// compare the bytes an import carried over.
+func AccountDataContent(dataType string) string { return accountDataContent(dataType) }

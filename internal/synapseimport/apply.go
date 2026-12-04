@@ -182,7 +182,7 @@ func (t *Target) Apply(rows []AccountRow) ([]AccountResult, error) {
 	if !t.ServerNameMatchesSource {
 		return nil, errors.New("this server does not serve the source's domain: an import writes accounts under this server's own name, so the takeover has to be decided before anything is written")
 	}
-	if (t.writes("keys") || t.writes("devices")) && t.Source == nil {
+	if t.Source == nil && (t.writes("keys") || t.writes("devices") || t.writes("account") || t.writes("backup")) {
 		return nil, errors.New("the devices and keys sections need the source to be handed to the target; refusing to write accounts without their sessions")
 	}
 	if err := t.seedPositions(); err != nil {
@@ -224,8 +224,12 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			"everything: %s belongs to %s and this server serves %s, so importing it would rename it", row.MXID, domain, t.ServerName))
 		return result, nil
 	}
-	if !t.writes("identity") && !t.writes("password") {
-		result.Skipped = append(result.Skipped, "everything: neither identity nor password is in the selected sections")
+	// A run only reaches the database when at least one of the sections it asked for exists.
+	// Saying it in terms of "which sections does this build write" rather than naming two of
+	// them means a new section cannot reopen this door by accident.
+	if len(t.Sections) == len(PendingSections(t.Sections)) {
+		result.Skipped = append(result.Skipped,
+			"everything: none of the selected sections is built yet (docs/IMPORT-PLAN.md numbers them)")
 		return result, nil
 	}
 
@@ -311,6 +315,16 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			return result, err
 		}
 	}
+	if t.writes("account") {
+		if err := t.applyAccount(user.ID, &result); err != nil {
+			return result, err
+		}
+	}
+	if t.writes("backup") {
+		if err := t.applyBackup(user.ID, &result); err != nil {
+			return result, err
+		}
+	}
 	for _, section := range t.unbuiltSections() {
 		result.Skipped = append(result.Skipped, section+": this build has not written that section yet (docs/IMPORT-PLAN.md numbers them)")
 	}
@@ -347,7 +361,10 @@ func (t *Target) writes(section string) bool {
 }
 
 // builtSections are the ones this build can write; the plan numbers the rest.
-var builtSections = map[string]bool{"identity": true, "password": true, "devices": true, "keys": true}
+var builtSections = map[string]bool{
+	"identity": true, "password": true, "devices": true, "keys": true,
+	"account": true, "backup": true,
+}
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the
 // operator asked for them. It is exported because the command says it to the operator after

@@ -138,8 +138,9 @@ the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto 
 identity there (signed material cannot cross, and the feature is password + profile + push + filters +
 unsigned account data).
 
-**The import plan is four steps in, on branch `import-synapse`: M1 (the report), M2 (the account
-and its profile), M3 (the password), M4 (devices and key material).**
+**The import plan is five steps in, on branch `import-synapse`: M1 (the report), M2 (the account
+and its profile), M3 (the password), M4 (devices and key material), M5 (account data, the SSSS
+secrets, and the key backup).**
 `lattice import-synapse -source <copy> -user|-all [-dry-run] [-only <sections>]
 [-password verbatim|reset:<pw>|lock] [-force] [-yes]` reports a Synapse's accounts and then, in a
 takeover, writes the ready sections. Identity: flags, creation timestamp, display name, avatar.
@@ -160,7 +161,14 @@ Rehearsed against the real Synapse into a **throwaway** database each time (prod
 copy, throwaway and binary deleted afterwards): `@tokbot:matrix.enimatek.nl created: identity, keys
 (3 devices, 1 device keys, 3 cross-signing keys, 49 one-time keys, 1 fallback keys, 1 signatures
 merged in)`, with the stored device key differing from the source's bytes only in its `signatures`
-block, the merged signature equal to the source's row, and positions starting at 1212.
+block, the merged signature equal to the source's row, and positions starting at 1212. M5 rehearsed
+with the account that has the most to lose, `@enimatek`: 28 global and 26 per-room account-data rows
+byte-identical, 7 secret types named, 24 room-scoped types kept for rooms this server has never seen,
+the deleted backup version skipped and counted, and all **1899** sessions of the current backup
+identical in room id, session id, index and ciphertext — with the `auth_data` signed by the master key
+M4 imported, so the client will accept it. The consistent copy for such a rehearsal is made with
+Python's `sqlite3.Connection.backup` over a `mode=ro` connection inside the container; `cp`ing a live
+WAL database is not a snapshot.
 
 **Two things M4 owed and did not do.** (1) *Announcing*: the keys are stored, no `m.device_list_update`
 EDU is queued, and the run says so — it needs a small exported hook on `*Service` because the importer
@@ -1143,8 +1151,12 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 - [ ] `lattice import-synapse`: move an account off Synapse instead of asking its owner to start over —
       the password they already type, the device ids and key material they already have, the secrets and
       backup and push configuration already stored. Planned in full in [IMPORT-PLAN.md](IMPORT-PLAN.md)
-      (mapping, safety rules, M1..M8, what it deliberately does not do). **M1-M4 are built** on branch
-      `import-synapse`: the report, the account and profile, the password, the devices and keys.
+      (mapping, safety rules, M1..M8, what it deliberately does not do). **M1-M5 are built** on branch
+      `import-synapse`: the report, the account and profile, the password, the devices and keys, and the
+      client's own data (account data with its SSSS secrets, and the server-side key backup with the
+      signature check that tells a usable one from a pile of ciphertext). What is left is M6 (push rules
+      and pushers), M7 (saved filters, and `-sessions`), and M8 (`-verify` plus the `docs/MIGRATE.md`
+      runbook) — polish and reachability rather than capability.
 - [ ] `import-synapse` announces nothing: the imported keys are stored, and no `m.device_list_update`
       EDU is queued, so peers and the person's other devices hear about them only when one of those
       devices next uploads a key. The run says so out loud. The step needs a small exported hook on

@@ -526,3 +526,39 @@ func olmKeyID(counter int) string {
 
 // OlmKeyID is the same id for a test to ask about.
 func OlmKeyID(counter int) string { return olmKeyID(counter) }
+
+// BackupAuthData is the auth_data of a megolm key backup: the backup's curve25519 public key and
+// the account's master key signature over it. A client checks that signature before it will
+// restore anything, which is why a backup and its master key have to arrive on the same server.
+func (r *KeyRing) BackupAuthData() string {
+	master := r.currentOf("master")
+	if master == nil {
+		return `{"algorithm":"m.megolm_backup.v1.aes-sha2","public_key":"AAAA","signatures":{}}`
+	}
+	object := map[string]any{
+		"algorithm":  "m.megolm_backup.v1.curve25519-aes-sha2",
+		"public_key": base64.RawStdEncoding.EncodeToString(master.public),
+	}
+	return signObject(r.UserID, object, namedKey{private: master.private, keyID: matrix.Ed25519KeyID(master.public)})
+}
+
+// StaleBackupAuthData is the same object signed by the account's *first* master key: a backup made
+// before a rotation and never re-signed. Clients refuse it, and an import that does not say so
+// leaves the person holding a complete backup they cannot restore from.
+func (r *KeyRing) StaleBackupAuthData() string {
+	var first *crossSigningKey
+	for _, key := range r.crossSigning {
+		if key.usage == "master" {
+			first = key
+			break
+		}
+	}
+	if first == nil {
+		return `{"algorithm":"m.megolm_backup.v1.aes-sha2","public_key":"AAAA","signatures":{}}`
+	}
+	object := map[string]any{
+		"algorithm":  "m.megolm_backup.v1.curve25519-aes-sha2",
+		"public_key": base64.RawStdEncoding.EncodeToString(first.public),
+	}
+	return signObject(r.UserID, object, namedKey{private: first.private, keyID: matrix.Ed25519KeyID(first.public)})
+}

@@ -2445,3 +2445,46 @@ person worse off than before.
 - **A Synapse can serve several domains**, and `users` then holds several. Reading that as "not a
   single-server database" and reporting no accounts was the wrong answer: the honest one is "these
   domains, and this run writes the accounts of the one this server serves".
+
+## Findings of 2026-12-04 — the client's data moves as bytes, and only one stream number travels
+
+The account-data and key-backup half of `import-synapse` (M5) is mostly bytes: Lattice cannot read any of
+it and does not need to. What it has to do is carry the bytes unchanged and *say* which of them it could
+not. Measured on the same live Synapse 1.165 snapshot as M4, then reproduced in the fixture suite.
+
+- **A key backup is only as good as the key that signed it.** `e2e_room_keys_versions.auth_data` is
+  `{"algorithm":"m.megolm_backup.v1.curve25519-aes-sha2","public_key":…,"signatures":{"<user>":{"ed25519:<master id>":…}}}`:
+  a signature made by the account's **master key**, checked by the client before it restores a single
+  session. A backup imported without that key — `-only backup`, or a backup made before a rotation and
+  never re-signed — is a complete, correct, unusable pile of ciphertext, and the failure appears as
+  "restoring failed" on somebody's phone with a green migration report behind it. So the run reads the
+  signer key ids out of `auth_data` and reports the ones this server does not hold.
+- **Deleted backup versions stay in the table, and so do their sessions.** `deleted=1` is not a row
+  removal: on the real source `@enimatek` holds version 1 (`deleted=1`) beside the current version 2 with
+  its 1899 sessions. An importer that reads `e2e_room_keys` without joining the version's `deleted` flag
+  resurrects a backup the person threw away — which a client then offers to restore, and cannot.
+- **`/room_keys/keys` without a version is the *current* backup, not the sum of all of them.** The import
+  carries every version the person kept; the endpoint answers one. Asserting "the number of imported rows
+  equals the number the endpoint returns" is a test of the endpoint's arithmetic, not of the import.
+- **Only the device-list position has to be beaten.** M4 seeds this server's stream positions above the
+  source's `device_lists_stream` value because peers compare that number *across servers* and cache a
+  lower one as stale, never asking again. The account-data position (41452 measured) is nothing like that:
+  a sync token belongs to one homeserver, and no client arrives here holding a number minted there. Every
+  imported row still gets its own fresh position — a distinct one per type, so that a client syncing from
+  the beginning receives each as a change instead of one type arriving with five behind it — but copying
+  the source's generator position would only turn this server's counter into a museum of the old one's.
+- **Per-room account data survives its room being absent.** 24 of `@enimatek`'s 26 `room_account_data`
+  rows name rooms a brand-new server has never seen. Dropping them because the room is unknown would
+  discard the person's own tags and settings for rooms that arrive later over federation; keeping them is
+  free, and the run counts them so the number is not mistaken for an error.
+- **The schema you remember is not the schema you get.** Accounts live under `users.name`, not
+  `users.user_id`; the generator positions live in `stream_positions (stream_name, instance_name,
+  stream_id)`, where the column holding the *position* is `stream_id`; and `servers` is gone from 1.165.
+  `internal/synapseimport/source.go` asks the file which tables and columns it has, which is the only
+  reason M5 ran against the real thing on its first attempt.
+- **A fixture builder that returns early is a suite that passes while testing nothing.**
+  `tests/fixtures/synapse.go` returned as soon as it had written an account's key ring, so any account
+  with keys silently held no account data, no backup, no pushers, no tokens — and the M4 tests, which
+  needed none of those, stayed green. The M5 tests found it because they asserted on rows that could not
+  exist. Worth remembering as a shape: the bug was not a wrong assertion, it was a builder whose tail was
+  unreachable for the interesting input.

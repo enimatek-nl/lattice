@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -975,4 +976,230 @@ func TestImportSynapseLeavesOtherServersAccountsAndKeys(t *testing.T) {
 			t.Errorf("%d cross-signing key(s) of %s were written, which would make this server answer for keys it cannot vouch for", len(keys), foreignUser)
 		}
 	}
+}
+
+// M5: the client's own data, the encrypted secrets, and the key backup.
+//
+// Lattice cannot read any of this and does not need to. What it has to do is carry the bytes
+// unchanged and say which of them it could not carry: a secret whose MAC no longer matches, or a
+// backup signed by a master key that is not on this server, arrives as "unlocking failed" on
+// somebody's phone with a green migration report behind it.
+
+func secretFixture(t *testing.T, mutate func(*fixtures.SynapseUser)) (string, *fixtures.KeyRing) {
+	t.Helper()
+	ring := fixtures.NewKeyRing("@alice:" + synapseDomain)
+	ring.AddDevice("LAPTOP", "Alice's laptop")
+	// A rotation, so that a test can tell the master key that stands from the one that was
+	// replaced - which is the difference a backup's signature is checked against.
+	ring.Rotate()
+	user := fixtures.SynapseUser{
+		Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""),
+		DisplayName: "Alice Ajoulade", Keys: ring,
+		AccountData: []string{"m.direct", "m.ignored_user_list",
+			"m.cross_signing.master", "m.cross_signing.self_signing",
+			"m.secret_storage.default_key", "m.megolm_backup.v1"},
+		RoomAccount: []string{"im.vector.flagged"},
+	}
+	if mutate != nil {
+		mutate(&user)
+	}
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95,
+		DeviceListStream: 1211, AccountDataStream: 41431,
+		Accounts: []fixtures.SynapseUser{user}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+	return path, ring
+}
+
+func TestImportSynapseCarriesTheAccountDataAndItsSecrets(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source, _ := secretFixture(t, nil)
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,password,account", "-db", database, "-server-name", synapseDomain)
+	for _, want := range []string{"account (6 global, 1 per room",
+		"secrets: m.cross_signing.master, m.cross_signing.self_signing, m.megolm_backup.v1, m.secret_storage.default_key",
+		"rooms this server does not have yet"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+
+	db := openTarget(t, database)
+	alice := "@alice:" + synapseDomain
+	positions := map[string]uint64{}
+	// Byte for byte. A MAC is checked over the exact ciphertext, and a JSON round trip that
+	// re-ordered or re-escaped this object would still look right to a person reading the report.
+	for _, dataType := range []string{"m.cross_signing.master", "m.megolm_backup.v1",
+		"m.secret_storage.default_key", "m.direct", "m.ignored_user_list"} {
+		stored, err := db.AccountDataRepo.Get(alice, "", dataType)
+		if err != nil {
+			t.Errorf("the account data %s did not arrive: %v", dataType, err)
+			continue
+		}
+		if stored.Content != fixtures.AccountDataContent(dataType) {
+			t.Errorf("%s did not come back byte for byte:\n stored %s\n source %s",
+				dataType, stored.Content, fixtures.AccountDataContent(dataType))
+		}
+		// A position of this server's own, and a different one per type: that is what makes each
+		// of them a change a client syncing from an older token receives, rather than one type
+		// arriving with five hidden behind it. The source's account-data position is deliberately
+		// not carried over - sync tokens are per homeserver, so no client arrives holding a number
+		// from the old one, unlike the device-list position, which peers do compare across servers.
+		if stored.StreamPos == 0 {
+			t.Errorf("%s carries no stream position", dataType)
+		}
+		positions[dataType] = stored.StreamPos
+	}
+
+	for firstType, firstPos := range positions {
+		for otherType, otherPos := range positions {
+			if otherType != firstType && otherPos == firstPos {
+				t.Errorf("%s and %s share the position %d, so a client syncing from a token in between would see only one of them",
+					firstType, otherType, firstPos)
+			}
+		}
+	}
+
+	// The person's own sync after the move: their ignore list and their DM map are there.
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	session := server.Login("alice", takenOverPassword)
+	synced := server.MustSync(session, "")
+	types := map[string]bool{}
+	if synced.AccountData != nil {
+		for _, event := range synced.AccountData.Events {
+			types[event.Type] = true
+		}
+	}
+	for _, want := range []string{"m.direct", "m.ignored_user_list", "m.cross_signing.master",
+		"m.megolm_backup.v1"} {
+		if !types[want] {
+			t.Errorf("/sync does not carry the imported account data %s (it carries %v)", want, sortedTypeNames(types))
+		}
+	}
+}
+
+func TestImportSynapseCarriesTheKeyBackupWithItsSignaturesIntact(t *testing.T) {
+	t.Run("a backup signed by a key this server holds", func(t *testing.T) {
+		database := filepath.Join(t.TempDir(), "lattice.db")
+		source, ring := secretFixture(t, func(user *fixtures.SynapseUser) {
+			user.BackupVersions, user.BackupSessions, user.BackupDeleted = 3, 7, true
+		})
+
+		out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+			"-only", "identity,password,keys,backup", "-db", database, "-server-name", synapseDomain)
+		for _, want := range []string{"backup (2 versions (2-3), 4 sessions)",
+			"deleted backup version(s) not imported",
+			"session(s) of deleted backup version(s) not imported"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the run did not report %q:\n%s", want, out)
+			}
+		}
+
+		db := openTarget(t, database)
+		alice := "@alice:" + synapseDomain
+		version, err := db.KeyBackupRepo.LatestVersion(alice)
+		if err != nil {
+			t.Fatalf("the imported backup version is missing: %v", err)
+		}
+		if version.Version != 3 {
+			t.Errorf("the newest backup is version %d, want the source's 3", version.Version)
+		}
+		if version.AuthData != ring.BackupAuthData() {
+			t.Errorf("the auth_data did not come back byte for byte:\n stored %s\n source %s",
+				version.AuthData, ring.BackupAuthData())
+		}
+		if version.Algorithm != "m.megolm_backup.v1.aes-sha2" {
+			t.Errorf("the backup algorithm reads %q", version.Algorithm)
+		}
+		// The discarded version and its sessions stay discarded.
+		if _, err := db.KeyBackupRepo.GetVersion(alice, 1); err != persist.ErrNoBackup {
+			t.Errorf("the deleted backup version came along (err %v)", err)
+		}
+		counted, err := db.KeyBackupRepo.CountKeys(alice, 1, "")
+		if err != nil || counted != 0 {
+			t.Errorf("%d sessions were imported under the deleted version (err %v)", counted, err)
+		}
+		kept, err := db.KeyBackupRepo.CountKeys(alice, 2, "")
+		if err != nil || kept != 2 {
+			t.Errorf("version 2 holds %d sessions, want 2 (err %v)", kept, err)
+		}
+		keys, err := db.KeyBackupRepo.Keys(alice, 2, nil)
+		if err != nil || len(keys) == 0 {
+			t.Fatalf("reading the imported sessions: %v", err)
+		}
+		if !strings.HasPrefix(keys[0].Data, `{"ciphertext":"encrypted-`) {
+			t.Errorf("a session's ciphertext reads %q; the bytes a client wrote have to come back unchanged", keys[0].Data)
+		}
+
+		// And the endpoints the person's client actually calls.
+		server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+		session := server.Login("alice", takenOverPassword)
+		answer := server.MustDo(http.MethodGet, "/_matrix/client/v3/room_keys/version", session.Token, nil, http.StatusOK)
+		// The newest version is what an endpoint without a version number means, and the client
+		// reads back the same auth_data the source stored.
+		if fmt.Sprint(answer.Body["version"]) != "3" || answer.String("algorithm") != "m.megolm_backup.v1.aes-sha2" {
+			t.Errorf("/room_keys/version answers %s", answer.Raw)
+		}
+		if answer.Int("count") != 2 {
+			t.Errorf("/room_keys/version reports %d sessions, want the 2 that version 3 holds: %s", answer.Int("count"), answer.Raw)
+		}
+		bundle := server.MustDo(http.MethodGet, "/_matrix/client/v3/room_keys/keys", session.Token, nil, http.StatusOK)
+		var rooms struct {
+			Rooms map[string]struct {
+				Sessions map[string]json.RawMessage `json:"sessions"`
+			} `json:"rooms"`
+		}
+		if err := json.Unmarshal(bundle.Raw, &rooms); err != nil {
+			t.Fatalf("decoding /room_keys/keys: %v (%s)", err, bundle.Raw)
+		}
+		total := 0
+		for _, room := range rooms.Rooms {
+			total += len(room.Sessions)
+		}
+		// Without a version, the endpoint answers the current backup - not the sum of every
+		// version the import carried.
+		if total != 2 {
+			t.Errorf("/room_keys/keys returns %d sessions across rooms, want the 2 of the current backup", total)
+		}
+	})
+
+	t.Run("a backup whose signature is not here is said out loud", func(t *testing.T) {
+		database := filepath.Join(t.TempDir(), "lattice.db")
+		source, _ := secretFixture(t, func(user *fixtures.SynapseUser) {
+			user.BackupVersions, user.BackupSessions = 1, 2
+		})
+		// Keys not in the sections: the backup arrives without the master key its auth_data was
+		// signed by. The client will refuse to restore from it, and a report that stayed quiet
+		// would send the operator looking at the backup instead of at the missing keys.
+		out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+			"-only", "identity,backup", "-db", database, "-server-name", synapseDomain)
+		if !strings.Contains(out, "no cross-signing keys") {
+			t.Errorf("a backup without the key that signs it should be reported:\n%s", out)
+		}
+
+		// The other shape of the same problem: the keys are there, but they are not the ones that
+		// signed - a backup made before a rotation and never re-signed.
+		other := filepath.Join(t.TempDir(), "lattice.db")
+		stale, _ := secretFixture(t, func(user *fixtures.SynapseUser) {
+			user.BackupVersions, user.BackupSessions, user.BackupAuthDataStale = 1, 2, true
+		})
+		names := operator(t, cli.ImportSynapse, "-source", stale, "-user", "alice", "-yes",
+			"-only", "identity,keys,backup", "-db", other, "-server-name", synapseDomain)
+		if !strings.Contains(names, "does not hold for") || !strings.Contains(names, "refuse to restore") {
+			t.Errorf("a backup signed by a superseded master key should be named with the key id:\n%s", names)
+		}
+	})
+}
+
+// sortedTypeNames is for failure messages about sets of account data types.
+func sortedTypeNames(values map[string]bool) []string {
+	var keys []string
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
