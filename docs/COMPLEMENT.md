@@ -40,6 +40,18 @@ podman socket, and the unit does not get the environment the interactive shell h
 | `complement` | did a commit regress anything the upstream client-API and server-server suites cover, with both red tables skipped (`COMPLEMENT_SKIP_BLOCKED=1`) | blocking |
 | `answered` | do the names the red table lists as *answered but unconfirmed* actually pass — `TestUploadKey`, `TestRoomSummary`, `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | advisory (`continue-on-error`) |
 
+The first two runs, both 2026-12-04, answered the third question: **`TestUploadKey`, `TestRoomSummary`
+and `TestThreadReceiptsInSyncMSC4102` pass** and left `blocked-csapi.txt`, which is what leaving the
+list is for — a name that passes belongs in the blocking run, where a later commit can break it.
+`TestThreadedReceipts` was run on purpose and is red, so it waits on the server rather than on a skip
+list.
+
+`deploy/complement/annotate.sh` is what makes a red readable. A job's log is a click, and reading it
+over the API needs a token this shell does not have; annotations are on the run page and readable
+without one. It reports every red name, every green name where green is news, and — the case the
+first run actually hit — the tail of a log for a suite that exits non-zero while naming no failure at
+all, which is an aborted run rather than a failing test.
+
 Three decisions worth their comments in the file:
 
 - **The suite is pinned** to `e3fcff1` (2026-10-30), the checkout the tallies in this file and the

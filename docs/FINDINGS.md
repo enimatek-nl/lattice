@@ -2235,3 +2235,19 @@ suite where it can run: the failing names were the ones already known, and the p
 place they stop being guesses. Red names are posted as annotations rather than left in a log, because
 reading a log over the API needs a token the developing shell does not have — an annotation is on the
 run page, for whoever is looking.
+
+Two more runs the same day, and the pipeline paid for itself. **`TestUploadKey`, `TestRoomSummary` and
+`TestThreadReceiptsInSyncMSC4102` pass** — the device-key refusals, the nested `summary` block and the
+unthreaded-and-threaded receipts travelling apart are what the upstream suite now agrees with, and all
+three names left the block list so a future commit can break them in front of everybody.
+`TestThreadedReceipts` was run on purpose and came back red, which is the other half of what a run is
+for: that name waits on the server, and the sentence "no run has confirmed it" is gone from both
+directions.
+
+The channel mattered as much as the result. The first red `complement` step ran for three minutes — the
+suite clearly ran — and reported nothing but "Process completed with exit code 1", because a log behind
+a click, behind a token this shell does not have, is not a report. So the tallies and the names are
+posted as workflow annotations, which the checks API serves without credentials, together with a rule
+worth keeping in mind whenever a suite is summarised: **a non-zero exit that names no failure is a
+different event from a failing test** — the run stopped, and the only honest thing to print is the tail
+of the log.

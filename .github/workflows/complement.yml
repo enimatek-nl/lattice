@@ -125,14 +125,9 @@ jobs:
           mkdir -p "$COMPLEMENT_OUT"
           status=0
           sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt" || status=$?
-          # The names go on the page, not only in the log. A red job's log is a click, and reading it
-          # over the API needs a token the shell this repository is developed in does not have; an
-          # annotation sits on the run page and names the test to go and look at.
-          for results in "$COMPLEMENT_OUT"/*.results; do
-            [ -e "$results" ] || continue
-            suite=$(basename "$results" .results)
-            grep '^FAIL ' "$results" | awk -v s="$suite" '{ printf "::error::%s red: %s\n", s, $2 }'
-          done
+          # Names and tallies on the page, reds as errors. Green here is the expectation, so it is not
+          # annotated as news - deploy/complement/annotate.sh says why the log is not enough.
+          sh deploy/complement/annotate.sh "$COMPLEMENT_OUT" off
           git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short > "$COMPLEMENT_OUT/suite.txt"
           {
             echo "## Complement"
@@ -154,15 +149,15 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
-  # The names docs/TODO.md records as answered while they still sit on the red table, waiting for a
-  # run to confirm them: the device-key shape (TestUploadKey), the nested room summary
-  # (TestRoomSummary), threaded receipts side by side (TestThreadReceiptsInSyncMSC4102) and per
-  # thread unread counts (TestThreadedReceipts). They were blocked for a reason that has been
-  # fixed, so skipping them like the rest would keep the one piece of news we do not have from
-  # ever arriving.
-  #
-  # Advisory, and deliberately so. A red here is not a regression - it is the red table being right
-  # for one more day - and failing a pipeline for it would train everybody to look past red.
+  # The names docs/TODO.md records as answered while they still sit on the red table, run on purpose so
+# the table can be corrected in either direction. The first pass of this job (2026-12-04) paid for
+# itself: TestUploadKey, TestRoomSummary and TestThreadReceiptsInSyncMSC4102 passed and left
+# deploy/complement/blocked-csapi.txt, which is where a passing name belongs - in the blocking run,
+# where a later commit can break it. What remains is the name that came back red and is watched until
+# the server catches up with the claim.
+#
+# Advisory, and deliberately so. A red here is not a regression - it is the red table being right for
+# one more day - and failing a pipeline for it would train everybody to look past red.
   answered:
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -192,19 +187,15 @@ jobs:
           COMPLEMENT_OUT: ${{ runner.temp }}/answered
           COMPLEMENT_SUITES: csapi
           COMPLEMENT_TIMEOUT: 20m
-          COMPLEMENT_RUN: 'TestUploadKey|TestRoomSummary|TestThreadedReceipts|TestThreadReceiptsInSyncMSC4102'
+          COMPLEMENT_RUN: 'TestThreadedReceipts'
         run: |
           set -o pipefail
           mkdir -p "$COMPLEMENT_OUT"
           status=0
           sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt" || status=$?
-          # Green is the news this job exists for, so it goes where somebody passing by reads it: a
-          # name that passes here may leave deploy/complement/blocked-csapi.txt.
-          for results in "$COMPLEMENT_OUT"/*.results; do
-            [ -e "$results" ] || continue
-            grep '^PASS ' "$results" | awk '{ printf "::notice::passes, may leave the block list: %s\n", $2 }'
-            grep '^FAIL ' "$results" | awk '{ printf "::warning::still red, so the table is right for one more day: %s\n", $2 }'
-          done
+          # Green is the news this job exists for, so passes are annotated as such: a name that passes
+          # here may leave deploy/complement/blocked-csapi.txt.
+          sh deploy/complement/annotate.sh "$COMPLEMENT_OUT" notice
           {
             echo "## Names the red table still owes a run"
             echo '```'
