@@ -2152,3 +2152,49 @@ specification's three rejections (not a string or empty, a thread on a fully-rea
 unrelated to the thread) are all `M_INVALID_PARAM`, and `"main"` — the main timeline, a *threaded*
 receipt that leaves the room's own receipt where it was — trips people up enough to be tested both
 ways.
+
+## Findings of 2026-12-04 — what an unread count is measured against
+
+MSC3771 asked for unread counts per thread. Building it exposed two bugs that were already in the
+room's counts, and taught one distinction worth keeping.
+
+**The counts were measured from the sync cursor.** `unreadCount` started from `since` and raised it
+by the fully read marker, so an unread message left the badge the moment *any* device of that user
+synced past it — a sync is not a promise to read. Receipts were not in the anchor at all, which is
+the opposite of "when the user updates their read receipt, notifications prior to and including that
+event MUST be marked as read". The anchor is now a read-up-to position: the furthest of the marker,
+the public receipt and the private one ("the receipt which is more ahead or recent is used"), and the
+sync cursor plays no part (`TestUnreadCountsSurviveASyncThatRanPastThem`).
+
+**The "receipt never moves backwards" guard compared two clocks.** It tested the stored receipt's
+*own* stream position — the position of the row, i.e. **when the receipt was posted** — against the
+stream position of the incoming event. Both come from the same global counter, so for every receipt a
+client posts after the fact (which is all of them) the stored row was "ahead" and the new receipt was
+silently dropped: marking an old message read did nothing, in any scope. The comparison belongs
+between **the two events the receipts point at**. The per-thread walk found it because MSC3771's case
+sends its messages first and marks them read afterwards — a client doing the ordinary thing. Worth
+adding to the reflex list: *a stream position attached to a record is when the record was written;
+the position of the thing it points at is a different number, and comparing them asks a question
+nobody meant*.
+
+**Two badges, two questions.** `/sync`'s `unread_notifications` and the push gateway's
+`counts.unread` are not the same number and were never going to be. The gateway's is "the number of
+unacknowledged notifications" — a room somebody was just invited to should raise a badge, invitation
+included, and this server has counted it that way on purpose. `/sync`'s counts are the messages
+waiting *inside* a room the user is in, and they start at the membership event that put them there:
+an invitation is not a message in the room, and a count that starts before somebody arrived reports a
+backlog they cannot reach and cannot clear without posting a receipt for an event they were not
+present for. Both are right; a single function cannot answer them, so `unacknowledgedCounts` sits
+beside `unreadCounts` and the two test files say which question each answers. Measuring the new
+feature against the old number is what surfaced this — `TestUserScript` went from 3 to 4 and the push
+test from 2 to 1, and both were correct.
+
+The partition itself came out cleaner than expected. With the filter on, `unread_notifications`
+narrows to the main timeline and `unread_thread_notifications` carries one entry per thread; with it
+off, the conversations are summed. A thread is read up to where its own receipts say **and** where the
+receipt that speaks for the room says, whichever is further — so marking the room read closes its
+threads, and marking a thread read says nothing about the room. `main` is a thread for receipts and
+not a key in the per-thread block, because the room's own field already carries it. And the
+specification again told us to stop shallow: "it is not recommended that the server tracks the full
+relationship graph" — an event is in a thread when it carries the `m.thread` relation, which matches
+the receipt-check rule written earlier the same day.

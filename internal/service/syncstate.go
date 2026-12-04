@@ -39,6 +39,11 @@ type SyncFilter struct {
 	// the largest thing in the state of most rooms - which is why the flag is a payload promise
 	// rather than a hint.
 	LazyLoadState bool
+	// ThreadUnreadCounts is room.timeline.unread_thread_notifications, MSC3771. It asks for the
+	// unread counts of a room split per conversation, and it also narrows the room's own counts
+	// to the main timeline - a filter that changes what an existing field means, which is why the
+	// server has to know it was asked rather than always send the split.
+	ThreadUnreadCounts bool
 }
 
 // timelineLimit applies the filter limit when present, and answers zero when the filter asked
@@ -127,6 +132,11 @@ func (s *Service) syncFilter(ctx context.Context, params SyncParams) (*SyncFilte
 				Limit           *int       `json:"limit"`
 				LazyLoadMembers *bool      `json:"lazy_load_members"`
 				LazyLoadOptions lazyOption `json:"lazy_load_options"`
+				// MSC3771's flag, stable name and the unstable one clients that were written
+				// before it settled send.
+				ThreadUnread       *bool `json:"unread_thread_notifications"`
+				ThreadUnreadOld    *bool `json:"org.matrix.msc3771.thread_unread"`
+				ThreadUnreadNested *bool `json:"org.matrix.msc3771.unread_thread_notifications"`
 			} `json:"timeline"`
 		} `json:"room"`
 	}
@@ -164,6 +174,15 @@ func (s *Service) syncFilter(ctx context.Context, params SyncParams) (*SyncFilte
 	}
 	if body.Room.State.LazyLoadOptions.LazyLoadMembers || body.Room.Timeline.LazyLoadOptions.LazyLoadMembers {
 		filter.LazyLoadState = true
+	}
+	for _, asked := range []*bool{
+		body.Room.Timeline.ThreadUnread,
+		body.Room.Timeline.ThreadUnreadOld,
+		body.Room.Timeline.ThreadUnreadNested,
+	} {
+		if asked != nil && *asked {
+			filter.ThreadUnreadCounts = true
+		}
 	}
 	return filter, nil
 }
@@ -722,6 +741,33 @@ func (s *Service) receiptEventsForRooms(roomIDs []string, since uint64, viewer s
 	return out, nil
 }
 
+// unacknowledgedCounts counts the notifications of a room a user has not read, from the same
+// read-up-to position but without the floor a sync's counts start at.
+//
+// It answers a different question. The push gateway's `counts.unread` is "the number of
+// unacknowledged notifications", and an invitation the app has not acknowledged is one of those - a
+// phone that picks up a badge for the room somebody was just invited to is the whole point of
+// sending the number. The room's own unread counts in `/sync` are the messages waiting inside it,
+// which an invitation is not.
+func (s *Service) unacknowledgedCounts(ctx context.Context, userID, roomID string) (int64, int64, error) {
+	anchors, err := s.readAnchors(ctx, userID, roomID)
+	if err != nil {
+		return 0, 0, err
+	}
+	rows, err := s.db.NotificationRepo.ListAfter(userID, roomID, anchors[""])
+	if err != nil {
+		return 0, 0, matrix.ErrInternal(err)
+	}
+	var count, highlights int64
+	for _, row := range rows {
+		count++
+		if row.Highlighted {
+			highlights++
+		}
+	}
+	return count, highlights, nil
+}
+
 // mergeReceiptEvents folds the m.receipt events of one room into a single content object, for the
 // places that can carry one value per room - the receipts section of a sliding sync is one.
 //
@@ -868,23 +914,169 @@ func (s *Service) typingEvents(roomID, userID string, since uint64) ([]matrix.Ev
 	}}, nil
 }
 
-// unreadCount counts the notifications of a user since their last read marker,
-// returning the total and the highlighted share of it.
-func (s *Service) unreadCount(ctx context.Context, userID, roomID string, since uint64) (int64, int64, error) {
-	after := since
-	if marker, err := s.db.ReadMarkerRepo.Get(userID, roomID); err == nil && marker.FullyReadEventID != "" {
-		if event, err := s.db.EventRepo.GetInRoom(roomID, marker.FullyReadEventID); err == nil &&
-			event.StreamPos > after {
-			after = event.StreamPos
+// readAnchors answers how far a user has read in each conversation of a room, keyed by thread
+// scope: the empty string is the receipt that speaks for the room, "main" the receipt for the main
+// timeline, anything else the id of a thread root. A position of zero means nothing was read.
+//
+// Three things mark a room read and all three sit on the unthreaded scope: the fully read marker,
+// the public receipt and the private one. Between the last two the specification is explicit that
+// "the receipt which is more ahead or recent is used when determining the highest read-up-to mark",
+// so the answer is the furthest, not whichever was written last - a client that posts a public
+// receipt after a private one further along must not rewind the user.
+func (s *Service) readAnchors(ctx context.Context, userID, roomID string) (map[string]uint64, error) {
+	receipts, err := s.db.ReceiptRepo.ForUserRoom(userID, roomID)
+	if err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
+	marker, markerErr := s.db.ReadMarkerRepo.Get(userID, roomID)
+	ids := make([]string, 0, len(receipts)+1)
+	for _, row := range receipts {
+		if row.EventID != "" {
+			ids = append(ids, row.EventID)
 		}
 	}
-	count, err := s.db.NotificationRepo.CountAfter(userID, roomID, after)
-	if err != nil {
-		return 0, 0, matrix.ErrInternal(err)
+	if markerErr == nil && marker.FullyReadEventID != "" {
+		ids = append(ids, marker.FullyReadEventID)
 	}
-	highlights, err := s.db.NotificationRepo.CountHighlightedAfter(userID, roomID, after)
-	if err != nil {
-		return 0, 0, matrix.ErrInternal(err)
+	if len(ids) == 0 {
+		return map[string]uint64{}, nil
 	}
-	return count, highlights, nil
+	// The stored position of a receipt row is when the receipt was posted, not where its event
+	// sits in the stream, so the events are looked up and their positions used.
+	events, err := s.db.EventRepo.GetByIDs(ids)
+	if err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
+	anchors := map[string]uint64{}
+	raise := func(thread string, eventID string) {
+		event, ok := events[eventID]
+		if !ok || event.StreamPos <= anchors[thread] {
+			return
+		}
+		anchors[thread] = event.StreamPos
+	}
+	for _, row := range receipts {
+		raise(row.ThreadID, row.EventID)
+	}
+	if markerErr == nil {
+		raise("", marker.FullyReadEventID)
+	}
+	return anchors, nil
+}
+
+// joinedAt is where a user's own reading of a room starts: the position of the membership event
+// that put them in it, zero when they are not in it.
+//
+// Nothing marks what came before as read - no receipt was posted, and MSC3771 knows no marker for
+// arrival - but a notification about the *invitation* to a room is not a message waiting inside it,
+// and a count that starts before the user got there reports a backlog they cannot reach and cannot
+// clear short of posting a receipt for an event they were not present for. The suite weighs a
+// room's counts with an invitation in its past and expects the invitation not to be among them.
+func (s *Service) joinedAt(ctx context.Context, roomID, userID string) uint64 {
+	membership, err := s.db.MembershipRepo.Get(roomID, userID)
+	if err != nil || membership.Membership != matrix.MembershipJoin || membership.EventID == "" {
+		return 0
+	}
+	event, err := s.db.EventRepo.GetInRoom(roomID, membership.EventID)
+	if err != nil {
+		return 0
+	}
+	return event.StreamPos
+}
+
+// unreadCounts counts the notifications of a user in a room that they have not read yet, and - when
+// the filter asks, MSC3771 - the same two numbers per conversation.
+//
+// "Not read yet" is a position and not a cursor. A notification stays unread until something marks
+// it read, and a sync that happened to run past it is not that something: counting from the sync
+// token would let a message the user never opened fall out of the count the moment another device
+// synced. Receipts and the read marker are what close a notification, which is what [Service
+// .readAnchors] gathers.
+//
+// With the flag off the room's counts are the sum over its conversations - what a client that knows
+// nothing of threads reads as "messages waiting for you". With it on, `unread_notifications` narrows
+// to the main timeline and each thread gets its own entry. A thread is read up to where its own
+// receipts say *and* where the receipt that speaks for the room says, whichever is further: a client
+// that marks the room read has closed its threads too, and one that marks a thread read has said
+// nothing about the room.
+func (s *Service) unreadCounts(ctx context.Context, userID, roomID string,
+	perThread bool) (matrix.UnreadNotifications, map[string]matrix.UnreadNotifications, error) {
+	room := matrix.UnreadNotifications{}
+	anchors, err := s.readAnchors(ctx, userID, roomID)
+	if err != nil {
+		return room, nil, err
+	}
+	// Reading starts where the room let them in; see [Service.joinedAt].
+	if arrived := s.joinedAt(ctx, roomID, userID); arrived > anchors[""] {
+		anchors[""] = arrived
+	}
+	rows, err := s.db.NotificationRepo.ListAfter(userID, roomID, anchors[""])
+	if err != nil {
+		return room, nil, matrix.ErrInternal(err)
+	}
+	if len(rows) == 0 {
+		return room, nil, nil
+	}
+	// Which conversation each notification belongs to is a property of the event it fired on. The
+	// specification asks for the shallow answer - an event is in a thread when it carries the
+	// relation - and warns against the wide one: "it is not recommended that the server tracks the
+	// full relationship graph". An event the server no longer holds has no thread to claim, so it
+	// counts towards the main timeline.
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.EventID)
+	}
+	events, err := s.db.EventRepo.GetByIDs(ids)
+	if err != nil {
+		return room, nil, matrix.ErrInternal(err)
+	}
+	type tally struct {
+		notifications int64
+		highlights    int64
+	}
+	counts := map[string]tally{}
+	for _, row := range rows {
+		thread := ReceiptThreadMain
+		if event, ok := events[row.EventID]; ok && event.RelType == matrix.RelThread && event.RelatesTo != "" {
+			thread = event.RelatesTo
+		}
+		got := counts[thread]
+		anchor := anchors[""]
+		if further := anchors[thread]; further > anchor {
+			anchor = further
+		}
+		if row.StreamPos <= anchor {
+			counts[thread] = got
+			continue
+		}
+		got.notifications++
+		if row.Highlighted {
+			got.highlights++
+		}
+		counts[thread] = got
+	}
+	if !perThread {
+		for _, got := range counts {
+			room.NotificationCount += got.notifications
+			room.HighlightCount += got.highlights
+		}
+		return room, nil, nil
+	}
+	main := counts[ReceiptThreadMain]
+	room.NotificationCount, room.HighlightCount = main.notifications, main.highlights
+	threads := map[string]matrix.UnreadNotifications{}
+	for thread, got := range counts {
+		if thread == ReceiptThreadMain || (got.notifications == 0 && got.highlights == 0) {
+			// "If a thread does not have any notifications it can be omitted from this object."
+			continue
+		}
+		threads[thread] = matrix.UnreadNotifications{
+			NotificationCount: got.notifications,
+			HighlightCount:    got.highlights,
+		}
+	}
+	if len(threads) == 0 {
+		return room, nil, nil
+	}
+	return room, threads, nil
 }

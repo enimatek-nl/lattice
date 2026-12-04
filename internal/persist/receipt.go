@@ -46,6 +46,10 @@ type ReceiptRepo interface {
 	// thread; an empty threadID asks for the unthreaded one, which is the receipt that
 	// speaks for the room as a whole.
 	LatestForUser(userID, roomID, receiptType, threadID string) (*Receipt, error)
+	// ForUserRoom lists every receipt one user holds in one room, across types and threads:
+	// the receipts of a reader, which is what tells a server how far they read in each
+	// conversation of the room.
+	ForUserRoom(userID, roomID string) ([]*Receipt, error)
 }
 
 // ReceiptRepoImpl is the GORM backed ReceiptRepo.
@@ -97,6 +101,14 @@ func (r *ReceiptRepoImpl) ListForRooms(roomIDs []string, since uint64) ([]*Recei
 	}
 	var rows []*Receipt
 	err := r.db.Where("room_id IN ? AND stream_pos > ?", roomIDs, since).
+		Order("stream_pos asc").Find(&rows).Error
+	return rows, err
+}
+
+// ForUserRoom implements [ReceiptRepo].
+func (r *ReceiptRepoImpl) ForUserRoom(userID, roomID string) ([]*Receipt, error) {
+	var rows []*Receipt
+	err := r.db.Where("room_id = ? AND user_id = ?", roomID, userID).
 		Order("stream_pos asc").Find(&rows).Error
 	return rows, err
 }

@@ -272,8 +272,12 @@ type NotificationRepo interface {
 	// List returns one page of notifications oldest first, plus the row id a
 	// caller hands back as the next page's token.
 	List(query NotificationQuery) ([]*Notification, int64, error)
-	CountAfter(userID, roomID string, streamPos uint64) (int64, error)
-	CountHighlightedAfter(userID, roomID string, streamPos uint64) (int64, error)
+	// ListAfter lists the notifications of a user in one room that sit after a position in
+	// the event stream, oldest first - the unread ones, once the position is where the user
+	// read up to. They are listed rather than counted because the counts a sync reports are
+	// split per thread (MSC3771) and only the events themselves say which thread they belong
+	// to; a pair of COUNT queries cannot answer that.
+	ListAfter(userID, roomID string, streamPos uint64) ([]*Notification, error)
 }
 
 // NotificationQuery narrows [NotificationRepo.List]. Only takes the single value
@@ -326,22 +330,12 @@ func (r *NotificationRepoImpl) List(query NotificationQuery) ([]*Notification, i
 	return rows, next, nil
 }
 
-// CountAfter implements [NotificationRepo].
-func (r *NotificationRepoImpl) CountAfter(userID, roomID string, streamPos uint64) (int64, error) {
-	var n int64
-	err := r.db.Model(&Notification{}).
-		Where("user_id = ? AND room_id = ? AND stream_pos > ?", userID, roomID, streamPos).
-		Count(&n).Error
-	return n, err
-}
-
-// CountHighlightedAfter implements [NotificationRepo].
-func (r *NotificationRepoImpl) CountHighlightedAfter(userID, roomID string, streamPos uint64) (int64, error) {
-	var n int64
-	err := r.db.Model(&Notification{}).
-		Where("user_id = ? AND room_id = ? AND stream_pos > ? AND highlighted = ?", userID, roomID, streamPos, true).
-		Count(&n).Error
-	return n, err
+// ListAfter implements [NotificationRepo].
+func (r *NotificationRepoImpl) ListAfter(userID, roomID string, streamPos uint64) ([]*Notification, error) {
+	var rows []*Notification
+	err := r.db.Where("user_id = ? AND room_id = ? AND stream_pos > ?", userID, roomID, streamPos).
+		Order("stream_pos asc").Find(&rows).Error
+	return rows, err
 }
 
 // NewNotificationRepo returns the NotificationRepo implementation for db.

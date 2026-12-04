@@ -308,6 +308,15 @@ func (s *Server) Send(session *Session, roomID, txnID, text string) string {
 	return resp.String("event_id")
 }
 
+// SendContent sends one event of any type with the given content and returns its event ID. A test
+// that needs a relation, a mention or an edit cannot ask for it through a body of text.
+func (s *Server) SendContent(session *Session, roomID, txnID, typ string, content map[string]any) string {
+	s.t.Helper()
+	path := fmt.Sprintf("/_matrix/client/v3/rooms/%s/send/%s/%s", roomID, typ, txnID)
+	resp := s.MustDo(http.MethodPut, path, session.Token, content, http.StatusOK)
+	return resp.String("event_id")
+}
+
 // Sync performs a sync and returns the decoded response.
 func (s *Server) Sync(session *Session, query string) (matrix.SyncResponse, Response) {
 	s.t.Helper()

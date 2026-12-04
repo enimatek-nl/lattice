@@ -1,7 +1,6 @@
 package compat
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -169,17 +168,14 @@ const matrixReadType = "m.read"
 // sendThreaded posts a message inside the thread of an event and returns its event id.
 func (s *Server) sendThreaded(session *Session, roomID, txnID, text, root string) string {
 	s.t.Helper()
-	resp := s.MustDo(http.MethodPut,
-		fmt.Sprintf("/_matrix/client/v3/rooms/%s/send/m.room.message/%s", roomID, txnID),
-		session.Token, map[string]any{
-			"msgtype": "m.text",
-			"body":    text,
-			"m.relates_to": map[string]any{
-				"rel_type": "m.thread",
-				"event_id": root,
-			},
-		}, http.StatusOK)
-	return resp.String("event_id")
+	return s.SendContent(session, roomID, txnID, "m.room.message", map[string]any{
+		"msgtype": "m.text",
+		"body":    text,
+		"m.relates_to": map[string]any{
+			"rel_type": "m.thread",
+			"event_id": root,
+		},
+	})
 }
 
 // TestThreadedAndUnthreadedReceiptsCoexist weighs the two statements a user can make about one
@@ -230,6 +226,21 @@ func TestThreadedAndUnthreadedReceiptsCoexist(t *testing.T) {
 	}
 	if got := receiptStatements(t, synced.Rooms.Join[roomID], reply, alice.UserID); !slices.Contains(got, "") {
 		t.Errorf("moving a thread's receipt erased the unthreaded one again: %v, %s", got, resp.Raw)
+	}
+
+	// And a receipt posted for an event the thread has already read past does not rewind it. Worth
+	// naming because the rule is easy to write against the wrong clock: a receipt row's stream
+	// position is when the receipt was posted, so comparing that against an event position asks "was
+	// this receipt posted before that message arrived" - yes for every receipt a client posts after
+	// the fact, which is all of them, and marking an old message read then does nothing. The
+	// comparison belongs between the two events. This server compared the two clocks until
+	// 2026-12-04, when the per-thread unread counts walked into it: a client marking each thread
+	// read after the fact was told nothing had moved.
+	server.MustDo(http.MethodPost, receiptPath(roomID, matrixReadType, reply),
+		alice.Token, map[string]any{"thread_id": root}, http.StatusOK)
+	synced, resp = server.SyncSince(alice, 0)
+	if got := receiptStatements(t, synced.Rooms.Join[roomID], later, alice.UserID); !slices.Contains(got, root) {
+		t.Errorf("a receipt for the older event %s rewound the thread to it: %v, %s", reply, got, resp.Raw)
 	}
 
 	// The listing addresses a receipt the way a receipt event does - event, type, user - so it

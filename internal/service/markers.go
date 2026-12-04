@@ -55,11 +55,19 @@ func (s *Service) PostReceipt(ctx context.Context, roomID, userID, receiptType, 
 	ts := s.NowMS()
 	fresh := true
 	if existing, err := s.db.ReceiptRepo.LatestForUser(userID, roomID, receiptType, threadID); err == nil &&
-		existing.StreamPos > event.StreamPos {
-		// A receipt never moves backwards within the scope it speaks for: the newer position
-		// and its timestamp are kept as they are. Scoped is what makes that rule safe - a
-		// receipt posted for a thread says nothing about where the room's own receipt stands.
-		ts, fresh = existing.SentTS, false
+		existing.EventID != "" {
+		// A receipt never moves backwards within the scope it speaks for, and "backwards" is a
+		// property of the events, not of the writes: the question is whether the event this
+		// receipt points at sits behind the event the stored one points at. The row's own stream
+		// position is when the receipt was posted, so comparing it to an event position asks
+		// something else entirely - "was this receipt posted before that message arrived" - and
+		// answers it yes for every receipt a client posts after the fact, which is all of them.
+		// Marking an old message read then silently does nothing.
+		if stored, err := s.db.EventRepo.GetInRoom(roomID, existing.EventID); err == nil &&
+			stored.StreamPos > event.StreamPos {
+			// The newer position and its timestamp are kept as they are.
+			ts, fresh = existing.SentTS, false
+		}
 	}
 	pos := s.nextStreamPos()
 	if fresh {

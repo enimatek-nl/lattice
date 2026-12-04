@@ -400,7 +400,9 @@ func (s *Service) queuePushesForEvent(ctx context.Context, roomID string, event 
 		if len(order) == 0 {
 			continue
 		}
-		counts, highlights, err := s.unreadCount(ctx, recipient.UserID, roomID, 0)
+		// The push body carries the room's unread counts: "the number of unacknowledged
+		// notifications", invitation included - see [Service.unacknowledgedCounts].
+		counts, highlights, err := s.unacknowledgedCounts(ctx, recipient.UserID, roomID)
 		if err != nil {
 			log.Printf("push: cannot count the unread of %s in %s: %v", recipient.UserID, roomID, err)
 			continue

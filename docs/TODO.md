@@ -31,7 +31,7 @@ because it said nothing these steps do not.
 | Measure | Now |
 |---|---|
 | `make build vet` | clean, `make lint` **0 issues** (2026-11-28, golangci-lint 2.x — the seven quickfix-style findings of the 2026-11-20 note were closed since). For a session started from a service unit: `golangci-lint` lives in `~/go/bin`, which is not on that PATH, so `export PATH=$PATH:$HOME/go/bin` before `make lint` or it fails its own preflight |
-| this repository's own tests | **409** counted here — 230 client-API compatibility, 96 two-server federation, 83 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 118 s, federation 55 s, unit 0.5 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the steps since then added fourteen more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
+| this repository's own tests | **411** counted here — 232 client-API compatibility, 96 two-server federation, 83 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 120 s, federation 55 s, unit 0.5 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the steps since then added sixteen more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
 | Complement `tests/csapi` | **84 green of 106**, 2 skipped, in 345 s on v0.2.18 (2026-11-25; 338 s on v0.2.17, 340 s on v0.2.16). Two names less red than the 2026-11-20 tally: `TestPushSync` passes since the push rule set travels as `m.push_rules` account data, and `TestSearch` passes since `/search` speaks the specification's body and answer. The other 20 names are the same list, so the red list is stable rather than lucky. It could not be run to completion before 2026-11-18, see [COMPLEMENT.md](COMPLEMENT.md) |
 | Complement server-server (`tests`, not `tests/federation`) | **78 green of 91**, 13 red — re-measured 2026-11-20 for the first time since 2026-11-04, and the 13 are name for name the names recorded then, so the number was stale but honest. 338 s of own time; run beside the client-API suite it costs nothing extra, see `make complement-both` |
 | the author of smaltino's core lab tests | **72 of 89** on v0.2.27 (measured 2026-11-27 in that lab: own build of the tag, fresh database. One of the 17 that fail is a verification test that fails only inside the full round and passes 3 of 3 on its own — seen three rounds running, on v0.2.25, v0.2.26 and v0.2.27, and counted by its author as load rather than as a bug, which makes **73 of 89** the honest number. The run before it: 61 of 82 on v0.2.18, 62 on v0.2.19, 52 on v0.2.20 — the release that made a rule set readable and every notification silent, 64 on v0.2.21, 70 of 88 on v0.2.22 after three CarPlay read-aloud tests were added, 70 on v0.2.23, 71 on v0.2.24 for `kind: null` deleting, 72 of 89 on v0.2.25 for the sync loop, where the lab added an idle control of its own: a minute after a restart must be quiet, and it was three times out of three against 2.845 room-list requests on v0.2.23, and the browser page after a reload was quiet against 4.383 — with the extension connection making two requests, the floor a 30 s timeout sets; 71 on v0.2.26 for the invite knock, which is that 72 minus `pausing_in_the_middle_of_syncing_loses_nothing`, and 72 of 89 — 73 counting that flake — on v0.2.27 for the delivery fix, where the pause test passed three times on one database, each round in 22 s, and the idle control stayed green, so the sleep held). It is a client suite for web, Android and iOS written against a homeserver contract, so a feature counts only when an app can use it — which is how a pusher that was stored and never contacted hid from every measure above. Nothing in this repository produces this number, and its 17 failures name other subjects (room settings, spaces, threads, upgrades, devices, verification) — the four of this week are closed: delivery to a gateway, the invite knock, the sync loop that never slept, and delivery after a cancelled long poll |
@@ -76,7 +76,7 @@ were labelled "not triaged" were each run **alone** and read on 2026-11-20 (the 
 | `TestPushRuleRoomUpgrade` | no global `account_data` section in `/sync` either, so the case never gets past reading the rules before the upgrade — the carry-over it is about is unexercised (triaged 2026-11-20) |
 | `TestSyncTimelineGap` | **its subtests pass**; the `limited` flag this name stood for is closed. The parent is red because the mock federation server (`UnexpectedRequestsAreErrors=true`) is asked `GET /federation/v2/state/{roomId}/{eventId}`, then `v1/state/…`, then the `v3/state/{roomId}?event_id=` form (`internal/service/fedgap.go:415`) — after a join that already carried the state (triaged 2026-11-20) |
 | `TestThreadsEndpoint` | `/threads` answers the roots in the right order but bundles nothing: no `unsigned."m.relations"."m.thread".latest_event` (MSC3856). The comparison is on that pair, so ordering is not the problem (triaged 2026-11-20) |
-| `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | no longer the push rule probe (closed 2026-11-20, see the queue): each now fails on its own subject. **The MSC4102 half was answered on 2026-12-04** — an unthreaded and a threaded read receipt for one event are stored and sent side by side (`TestThreadedAndUnthreadedReceiptsCoexist`, `TestReceiptsOfTwoThreadsTravelApart`), so what is left of that name is the suite's own claim about a shape this server now keeps; no Complement run has confirmed it, so the name stays listed. `TestThreadedReceipts` still wants **MSC3771 thread unread counts** — its own unthreaded numbers already arrive exactly as asked (`{"notification_count":6,"highlight_count":2}`, measured on the response it checks), what never arrives is `unread_thread_notifications` per thread |
+| `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | no longer the push rule probe (closed 2026-11-20, see the queue): each now fails on its own subject, and **both subjects were answered on 2026-12-04** — an unthreaded and a threaded read receipt for one event are stored and sent side by side (`TestThreadedAndUnthreadedReceiptsCoexist`, `TestReceiptsOfTwoThreadsTravelApart`), and the unread counts are partitioned per conversation with `unread_thread_notifications` (`TestThreadUnreadCounts`, which walks the suite's own A–G timeline and every receipt it posts, checking `6/2 · 3/1 · 2/1 · 1/0` at each step). No Complement run has confirmed either, so both names stay listed: the counts here are weighed against the numbers the case itself asserts, which is the strongest evidence available from this side |
 
 Server-server, the `tests` package (**13 red of 91** measured alone, 14 when it runs beside
 the client-API suite — `docs/COMPLEMENT.md` has the two names that move with the load; this
@@ -349,15 +349,32 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       that leaves the room's own receipt where it was. The wider net the specification sketches —
       an event recursively related to a thread member — is written as the limit of what this server
       accepts instead of being quietly missing.
-- [ ] MSC3771 thread unread counts: `/sync`'s `unread_thread_notifications` (a map from thread id to
-      the same two counts, present only when the filter asks) is not computed. The unthreaded side is
-      — with MSC3771's filter on, the numbers `TestThreadedReceipts` asks for arrive correctly, which is
-      how the missing half was pinned down (2026-11-20). The wire type is right now (a map, so an empty
-      one is genuinely absent); the counting is what is left. **What it waited on landed 2026-12-04**:
-      receipts are keyed by thread, so a per-thread "read up to" position exists to count against.
-      The counting itself needs the notification counts partitioned per thread — including which
-      events belong to which thread, which is the relationship walk the receipt check above kept
-      deliberately shallow.
+- [x] **MSC3771 thread unread counts.** Closed 2026-12-04. `/sync` answers
+      `unread_thread_notifications` — a map from thread root id to the same two counts, a thread
+      without notifications omitted, the whole block omitted when no thread has any — and the room's
+      own `unread_notifications` narrows to the main timeline when the filter asks
+      (`room.timeline.unread_thread_notifications`, plus the unstable spellings clients that were
+      written before it settled send). Without the flag the two conversations are summed, which is
+      what a client that knows nothing of threads reads as "messages waiting for you".
+
+      The counting is per conversation against a read-up-to position per conversation: a thread is
+      read up to where its own receipts say **and** where the receipt that speaks for the room says,
+      whichever is further (`readAnchors`). An event belongs to a thread when it carries the
+      `m.thread` relation — the shallow answer the specification asks for ("it is not recommended
+      that the server tracks the full relationship graph"), and the same shallowness the receipt
+      check above kept.
+
+      Two bugs that were already in the room's counts fell out of the way while measuring this, and
+      both were fixed rather than worked around; see the day's findings:
+      **the counts were measured from the sync cursor**, so a message the user never opened left the
+      badge as soon as another device synced past it; and **the "receipt never moves backwards"
+      guard compared the position of the receipt row (when it was posted) with the position of an
+      event**, which is true for every receipt a client posts after the fact — marking an old
+      message read did nothing at all, in any scope. A third finding is a distinction rather than a
+      bug: the push gateway's `counts.unread` is "the number of unacknowledged notifications" and
+      counts a room's invitation, while `/sync`'s unread counts are the messages waiting inside the
+      room and start at the join — two badges, two questions, now two functions
+      (`unacknowledgedCounts` beside `unreadCounts`).
 
 ### B. Structural gaps — what other software needs in order to attach
 

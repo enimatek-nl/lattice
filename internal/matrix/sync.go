@@ -67,11 +67,10 @@ type JoinedRoom struct {
 	// `summary` found a room with no summary, which is how one case reported a missing
 	// summary for a server that was answering the question.
 	Summary RoomSummary `json:"summary"`
-	// MSC3771's per-thread counts, keyed by thread id. A map on purpose: it is
-	// absent unless the filter asks for it, and `omitempty` on the struct this
-	// used to be would have emitted `{}` in every room of every sync — a struct
-	// is never empty to encoding/json. Nothing counts per thread yet, so nothing
-	// is ever put here.
+	// MSC3771's per-thread counts, keyed by thread root id. A map on purpose: it is absent
+	// unless the filter asks for it, and `omitempty` on the struct this used to be would have
+	// emitted `{}` in every room of every sync - a struct is never empty to encoding/json. The
+	// main timeline is not a key here; with the flag on it is what `unread_notifications` reports.
 	UnreadThreadUnread map[string]UnreadNotifications `json:"unread_thread_notifications,omitempty"`
 	AccountData        *Ephemeral                     `json:"account_data,omitempty"`
 	Ephemeral          *Ephemeral                     `json:"ephemeral,omitempty"`

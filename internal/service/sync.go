@@ -374,12 +374,16 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 		}
 	}
 
-	count, highlights, err := s.unreadCount(ctx, userID, roomID, since)
+	// The unread counts of the room, and - when the filter asked for them - per conversation.
+	// With the flag on, `unread_notifications` narrows to the main timeline and each thread gets
+	// its own entry; with it off the two are summed, which is what a client that knows nothing of
+	// threads reads.
+	unread, threadUnread, err := s.unreadCounts(ctx, userID, roomID, filter != nil && filter.ThreadUnreadCounts)
 	if err != nil {
 		return nil, false, err
 	}
-	room.UnreadNotifications.NotificationCount = count
-	room.UnreadNotifications.HighlightCount = highlights
+	room.UnreadNotifications = unread
+	room.UnreadThreadUnread = threadUnread
 	invites, err := s.db.MembershipRepo.Count(roomID, matrix.MembershipInvite)
 	if err != nil {
 		return nil, false, matrix.ErrInternal(err)
