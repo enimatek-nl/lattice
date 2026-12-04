@@ -182,7 +182,8 @@ func (t *Target) Apply(rows []AccountRow) ([]AccountResult, error) {
 	if !t.ServerNameMatchesSource {
 		return nil, errors.New("this server does not serve the source's domain: an import writes accounts under this server's own name, so the takeover has to be decided before anything is written")
 	}
-	if t.Source == nil && (t.writes("keys") || t.writes("devices") || t.writes("account") || t.writes("backup")) {
+	if t.Source == nil && (t.writes("keys") || t.writes("devices") || t.writes("account") ||
+		t.writes("backup") || t.writes("push")) {
 		return nil, errors.New("the devices and keys sections need the source to be handed to the target; refusing to write accounts without their sessions")
 	}
 	if err := t.seedPositions(); err != nil {
@@ -325,6 +326,11 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			return result, err
 		}
 	}
+	if t.writes("push") {
+		if err := t.applyPush(user.ID, &result); err != nil {
+			return result, err
+		}
+	}
 	for _, section := range t.unbuiltSections() {
 		result.Skipped = append(result.Skipped, section+": this build has not written that section yet (docs/IMPORT-PLAN.md numbers them)")
 	}
@@ -363,7 +369,7 @@ func (t *Target) writes(section string) bool {
 // builtSections are the ones this build can write; the plan numbers the rest.
 var builtSections = map[string]bool{
 	"identity": true, "password": true, "devices": true, "keys": true,
-	"account": true, "backup": true,
+	"account": true, "backup": true, "push": true,
 }
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the

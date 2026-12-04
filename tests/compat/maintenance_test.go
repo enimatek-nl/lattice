@@ -45,25 +45,25 @@ func newClockServer(t *testing.T, c *clock) *Server {
 		t.Fatalf("opening database: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// One name for the server under test: the service issues user ids under it, the api answers
+	// with it, and the harness asserts it when an account is registered.
+	cfg := api.Config{ServerName: "test.server", EnableMedia: true, AllowGuests: true}
 	tokens := auth.NewTokenService("test-secret", auth.WithTTL(100*24*time.Hour))
-	svc, err := service.New(db, "test.server", tokens, service.WithClock(c.current))
+	svc, err := service.New(db, cfg.ServerName, tokens, service.WithClock(c.current))
 	if err != nil {
 		t.Fatalf("building service: %v", err)
 	}
-	app := api.New(svc, auth.NewStore(tokens, db), api.Config{
-		ServerName:  "test.server",
-		EnableMedia: true,
-		AllowGuests: true,
-	})
+	app := api.New(svc, auth.NewStore(tokens, db), cfg)
 	httpServer := httptest.NewServer(app.Handler())
 	t.Cleanup(httpServer.Close)
 	return &Server{
-		t:     t,
-		http:  httpServer,
-		db:    db,
-		svc:   svc,
-		app:   app,
-		users: map[string]*Session{},
+		t:          t,
+		http:       httpServer,
+		db:         db,
+		svc:        svc,
+		app:        app,
+		users:      map[string]*Session{},
+		serverName: serverNameOf(cfg),
 	}
 }
 

@@ -484,17 +484,51 @@ Two things this step surfaced about the tools rather than about Synapse:
   stream_id)` — where the *position* column is called `stream_id`. A remembered schema would have guessed
   one of those wrong; `internal/synapseimport/source.go` asks.
 
-### M6. Push: rules and pushers
+### M6. Push: rules and pushers — done
 
-- [ ] `push_rules` + `push_rules_enable` → `persist.PushRule` (keeping `Positions` for order and `Default`
-      for what came from the source's default set), only rows that differ from Lattice's own defaults;
-      bump `User.PushRulesVersion` so clients resync.
-- [ ] `pushers` → `persist.Pusher`, resolving Synapse's `access_token` foreign key to the device that
-      token belonged to. A pusher whose token is absent is reported rather than attached to a device at
-      random. `deleted_pushers` is ignored: it is a tombstone, not a wish.
-- [ ] Exit criteria: `/pushrules` and `/pushers` answer the imported set, and a message to the imported
-      user reaches the push gateway URL from the source — provable against a local sink, which is what the
-      push tests in `tests/compat` already do.
+- [x] `push_rules` + `push_rules_enable` → `persist.PushRule`, the rule's kind and id read out of the
+      path the source stores them in, its position from the source's own `priority_class, priority`,
+      and its enabled state from the table that actually holds it.
+- [x] `pushers` → `persist.Pusher`, with the device taken from `device_id` where the source has one
+      and from `access_token` where it does not. `deleted_pushers` is a tombstone and is reported,
+      not obeyed.
+- [x] **This server's default rules are seeded first** (`service.DefaultPushRules`, then
+      `User.PushRulesVersion = service.DefaultRulesVersion`), because a Synapse keeps only what a
+      person changed and the rules of the specification come from its code. Copying the table alone
+      gives the migrated account its two room mutes and none of its mention rules.
+- [x] Exit criteria met locally, in tests: `/pushrules` answers the imported mute, `/pushers` answers
+      the imported endpoints with their gateway URL, their app and their device name, the rule order
+      inside a kind is the source's, and **a message to the imported account reaches the push gateway
+      URL the app registered with the old server** — the whole point of the section, tested against a
+      sink rather than asserted about.
+
+Three things the real source said, in order of how quietly they would have gone wrong:
+
+- **An empty list is not a definition.** Two of `@enimatek`'s rows are `global/underride/.m.rule.message`
+  and `.m.rule.encrypted` with `actions='[]'` and `conditions='[]'` — the spelling Synapse leaves
+  behind when somebody touched only the switch. Read as a definition, they replace this server's
+  `notify`-on-messages rules with a rule that has no conditions (so it matches every event) and no
+  actions (so it notifies on nothing), and everything behind it in the kind goes quiet. The first
+  rehearsal did exactly this; the import now asks whether either column *has entries*, and a row that
+  says nothing changes nothing and is counted as such: `2 rule(s) needed nothing`.
+- **The switch is in another table.** `push_rules` has no `enabled` column: `push_rules_enable` holds
+  one row per rule somebody touched, keyed by the same path, and absence means enabled. Reading only
+  the rule table hands the person back a notification set in which everything they muted is on again.
+- **A rule's identity is a path.** `global/room/!abc:example.org` — scope, kind, id — split on the
+  first two separators only, because a rule id may itself contain one. A `scope` other than `global`,
+  or a kind outside `push.Kinds`, is reported rather than placed by guesswork.
+
+Two smaller things the section settled on the way:
+
+- **A pusher whose device is not here is still imported.** On the real source every pusher names a
+  `device_id` (1.165 keeps one), but a device can be deleted or dehydrated; silencing a person's
+  phone because a session record is gone would be the import doing harm. The endpoint is stored, and
+  named, because an endpoint no client can list is an endpoint nobody can revoke.
+- **`/pushers` sent `"device_id":""` for an endpoint without a device** — found by looking at the
+  response of an imported, deviceless pusher, against a comment in the same function promising the
+  field is optional. An empty string is not a session id; the field is now only sent when there is
+  one. The push tables were also read off the source rather than remembered: the account column is
+  `user_name`, and `pushers` has `enabled`, not `deleted`.
 
 ### M7. Sessions, if the operator asks
 

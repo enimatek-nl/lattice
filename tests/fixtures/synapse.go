@@ -88,9 +88,13 @@ type SynapseUser struct {
 	BackupAuthDataStale bool
 	Pushers             int
 	PushRules           int
-	Filters             int
-	Tokens              int
-	Threepids           []string
+	// PushGateway is the URL the fixture's pushers were registered against. A test that wants to
+	// watch a notification arrive builds its source with the sink's address in it, which is the
+	// only honest way to show that an imported pusher still reaches the endpoint the app chose.
+	PushGateway string
+	Filters     int
+	Tokens      int
+	Threepids   []string
 }
 
 // Build writes the database at path.
@@ -444,29 +448,63 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 			}
 		}
 	}
+	gateway := user.PushGateway
+	if gateway == "" {
+		gateway = "https://push.example/_matrix/push/v1/notify"
+	}
+	// Pushers in the shapes a real source holds: one ordinary endpoint, one the person switched
+	// off, one whose device is gone, one that names an access token instead of a device, and one
+	// whose token is nowhere to be found. Each deserves a different answer, and five identical rows
+	// would let the importer give one of them to all five.
 	for index := 0; index < user.Pushers; index++ {
+		enabled, device, token := 1, deviceID(index%4), int64(0)
+		app, name, lang := "im.vector.app.android", "Element X", "en"
+		switch index % 5 {
+		case 1:
+			enabled = 0
+		case 2:
+			device = "GONEDEV9"
+		case 3:
+			device, token = "", int64(300+index/5)
+		case 4:
+			device, token = "", int64(999999)
+			app, name, lang = "net.oele.smaltino", "smaltino", "nl"
+		}
 		if err := insert("pushers",
 			`insert into pushers (id, user_name, access_token, profile_tag, kind, app_id, app_display_name,
-				device_display_name, pushkey, ts, lang, data, device_id)
-			 values (?, ?, ?, '', 'http', 'im.vector.app.android', 'Element', 'phone', ?, ?, 'en', ?, ?)`,
-			int64(100+index), mxid, int64(1+index), fmt.Sprintf("pushkey%02d", index),
-			int64(1700000004000)+int64(index), `{"url":"https://push.example/_matrix/push/v1/notify"}`,
-			deviceID(index)); err != nil {
+				device_display_name, pushkey, ts, lang, data, enabled, device_id)
+			 values (?, ?, ?, '', 'http', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			int64(100+index), mxid, token, app, name, fmt.Sprintf("phone %d", index),
+			fmt.Sprintf("pushkey%02d", index), int64(1700000004000)+int64(index), lang,
+			fmt.Sprintf(`{"url":%q,"format":"event_id_only"}`, gateway), enabled, device); err != nil {
+			return err
+		}
+	}
+	for index := 0; index < 2; index++ {
+		if err := insert("deleted_pushers",
+			`insert into deleted_pushers (stream_id, user_id, app_id, pushkey, ts)
+			 values (?, ?, ?, ?, ?)`, int64(90+index), mxid, "im.vector.app.android",
+			fmt.Sprintf("gonekey%02d", index), int64(1700000004500)+int64(index)); err != nil {
 			return err
 		}
 	}
 	for index := 0; index < user.PushRules; index++ {
-		enabled := 1
+		rule := pushRuleFixture(index)
 		if err := insert("push_rules",
-			`insert into push_rules (id, user_name, rule_id, priority_class, priority, conditions, actions,
-				"default", enabled) values (?, ?, ?, 5, ?, '[]', '["notify"]', 0, ?)`,
-			int64(200+index), mxid, fmt.Sprintf("custom.rule%d", index), int64(index), enabled); err != nil {
+			`insert into push_rules (id, user_name, rule_id, priority_class, priority, conditions, actions)
+			 values (?, ?, ?, ?, ?, ?, ?)`, int64(200+index), mxid, rule.Path, rule.Class,
+			rule.Priority, rule.Conditions, rule.Actions); err != nil {
 			return err
 		}
-		if err := insert("push_rules_enable",
-			`insert into push_rules_enable (id, user_name, kind, enabled) values (?, ?, 'override', ?)`,
-			int64(200+index), mxid, enabled); err != nil {
-			return err
+		// The switch is its own row, keyed by the same path, and it is only written when somebody
+		// touched the rule: absence is what "enabled" means, and a fixture that always writes one
+		// cannot show what an importer makes of a rule nobody ever touched.
+		if rule.HasSwitch {
+			if err := insert("push_rules_enable",
+				`insert into push_rules_enable (id, user_name, rule_id, enabled) values (?, ?, ?, ?)`,
+				int64(200+index), mxid, rule.Path, rule.Enabled); err != nil {
+				return err
+			}
 		}
 	}
 	for index := 0; index < user.Filters; index++ {
@@ -551,17 +589,22 @@ var synapseSchema = []statement{
 		user_id text, room_id text, session_id text, version bigint, first_message_index integer,
 		forwarded_count integer, is_verified boolean, session_data text,
 		primary key (user_id, room_id, session_id, version))`},
+	// The push tables as Synapse 1.165 has them, read off the installation to export from: the
+	// account column is user_name, a rule's identity is a path of scope/kind/id, and the rule
+	// table holds neither a default marker nor an enabled flag - the switch lives beside it.
 	{"pushers", `create table pushers (
 		id bigint, user_name text, access_token bigint, profile_tag text, kind text, app_id text,
 		app_display_name text, device_display_name text, pushkey text, ts bigint, lang text, data text,
-		last_stream_ordering bigint, last_success bigint, failing_since bigint, device_id text)`},
-	{"deleted_pushers", `create table deleted_pushers (user_name text, pushkey text, app_id text, ts bigint)`},
+		last_stream_ordering bigint, last_success bigint, failing_since bigint, enabled boolean,
+		device_id text, instance_name text)`},
+	{"deleted_pushers", `create table deleted_pushers (
+		stream_id bigint, user_id text, app_id text, pushkey text, ts bigint, instance_name text)`},
 	{"push_rules", `create table push_rules (
 		id bigint, user_name text, rule_id text, priority_class smallint, priority bigint,
-		conditions text, actions text, "default" smallint, enabled smallint default 1,
-		user_is_pending_delete smallint, account_disabled smallint, primary key (id))`},
+		conditions text, actions text, primary key (id))`},
 	{"push_rules_enable", `create table push_rules_enable (
-		id bigint, user_name text, kind text, enabled smallint, primary key (id, user_name, kind))`},
+		id bigint, user_name text, rule_id text, enabled smallint,
+		primary key (id, user_name, rule_id))`},
 	// Synapse's user_filters carries both the old localpart column and the newer
 	// full_user_id, and its real rows disagree about which one names the account. The
 	// fixture reproduces that: every fourth filter is written the way an upgraded
@@ -651,3 +694,62 @@ func accountDataContent(dataType string) string {
 // AccountDataContent is the exported question behind accountDataContent, for a test that wants to
 // compare the bytes an import carried over.
 func AccountDataContent(dataType string) string { return accountDataContent(dataType) }
+
+// PushRuleFixture is one rule as a source stores it.
+type PushRuleFixture struct {
+	Path       string
+	Class      int64
+	Priority   int64
+	Actions    string
+	Conditions string
+	// HasSwitch says whether the push_rules_enable row is written at all. Absence means enabled, so
+	// a fixture that always writes one cannot ask what an importer does with a rule nobody touched.
+	HasSwitch bool
+	Enabled   int
+}
+
+// pushRuleFixture cycles through the shapes a real Synapse 1.165 was found to hold: room mutes, a
+// content rule the person turned off, one of this server's own default rules carrying nothing but
+// a switch, a rule with neither a match nor an action, and a rule of a kind nobody evaluates. The
+// last two are the ones an importer must not write, and the one before them is the one it must not
+// rewrite.
+func pushRuleFixture(index int) PushRuleFixture {
+	switch index % 6 {
+	case 1:
+		return PushRuleFixture{
+			Path: fmt.Sprintf("global/content/@annoying%d:elsewhere.example", index), Class: 40,
+			Priority:   int64(index),
+			Actions:    `["dont_notify"]`,
+			Conditions: fmt.Sprintf(`[{"kind":"event_match","key":"sender","pattern":"@annoying%d:elsewhere.example"}]`, index),
+			HasSwitch:  true, Enabled: 0,
+		}
+	case 2:
+		// A row about a rule this server also seeds, carrying `[]` in both JSON columns: that is
+		// what a real Synapse leaves behind when somebody only touched the switch. Copying those
+		// two columns as a definition replaces a rule with conditions and actions by one with
+		// neither, and a rule without conditions matches every event.
+		return PushRuleFixture{Path: "global/override/.m.rule.reaction", Class: -1,
+			Priority: int64(index), Actions: "[]", Conditions: "[]", HasSwitch: true, Enabled: 0}
+	case 3:
+		// The other spelling of nothing: empty columns on a rule nobody evaluates a default of.
+		// As an override rule with no conditions it would match every event, so writing it can
+		// silence every rule standing behind it.
+		return PushRuleFixture{Path: fmt.Sprintf("global/override/.m.rule.empty%d", index),
+			Class: -1, Priority: int64(index)}
+	case 4:
+		return PushRuleFixture{Path: fmt.Sprintf("global/nonsense/rule%d", index), Class: 5,
+			Priority: int64(index), Actions: `["notify"]`, Conditions: `[]`, HasSwitch: true, Enabled: 1}
+	case 5:
+		// The no-op: a rule this server also defines, switched the way it already is, whose JSON
+		// columns hold `[]`. Real rows of this shape exist, and the right answer to them is "nothing".
+		return PushRuleFixture{Path: "global/underride/.m.rule.encrypted", Class: -1,
+			Priority: int64(index), Actions: "[]", Conditions: "[]", HasSwitch: true, Enabled: 1}
+	default:
+		room := fmt.Sprintf("!muted%d:example.org", index)
+		return PushRuleFixture{
+			Path: "global/room/" + room, Class: 3, Priority: int64(index),
+			Actions:    `["dont_notify"]`,
+			Conditions: fmt.Sprintf(`[{"kind":"event_match","key":"room_id","pattern":%q}]`, room),
+		}
+	}
+}

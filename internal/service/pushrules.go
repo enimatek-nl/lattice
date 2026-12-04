@@ -14,13 +14,13 @@ import (
 // the rule engine in internal/push, which is also what sorts rules by it.
 var PushRuleKinds = push.Kinds
 
-// defaultRulesVersion names the default rule set this build seeds.
+// DefaultRulesVersion names the default rule set this build seeds.
 //
 // It is written to the account beside the rules it describes, and
 // RepairDefaultPushRules compares an account against it. Bump it whenever
 // defaultPushRules gains or moves a rule, or when the conditions of one change,
 // so accounts written by an older binary are brought up once.
-const defaultRulesVersion = 5
+const DefaultRulesVersion = 5
 
 // seededWrongActions are the actions this server seeded for these default rules and the
 // specification does not define.
@@ -67,6 +67,22 @@ const (
 // specification writes it as "[the local part of the user's Matrix ID]" and servers
 // substitute it, and a content rule without a pattern is a rule a strict client
 // cannot read at all.
+// DefaultPushRules is the rule set this build seeds for an account, as rows with no user on them
+// yet.
+//
+// An importer needs the list because an imported account is an account that was never created
+// here. Given only what the old server stored, its settings screen would show a handful of room
+// mutes and none of the mention rules of the specification, and the person would notice that as a
+// phone that stopped buzzing for their name. Exporting the rows rather than reaching for a Service
+// keeps the importer what it is: a command over a persist.Database.
+func DefaultPushRules(userID string) []persist.PushRule {
+	rules := defaultPushRules(userID)
+	for i := range rules {
+		rules[i].UserID = userID
+	}
+	return rules
+}
+
 func defaultPushRules(userID string) []persist.PushRule {
 	dontNotify := matrix.Array{"dont_notify"}
 	silent := matrix.Array{}
@@ -195,7 +211,7 @@ func (s *Service) SeedPushRules(ctx context.Context, userID string) error {
 			return matrix.ErrInternal(err)
 		}
 	}
-	if err := s.db.UserRepo.SetPushRulesVersion(userID, defaultRulesVersion); err != nil {
+	if err := s.db.UserRepo.SetPushRulesVersion(userID, DefaultRulesVersion); err != nil {
 		return matrix.ErrInternal(err)
 	}
 	return s.publishPushRules(ctx, userID)
@@ -226,14 +242,14 @@ func (s *Service) RepairDefaultPushRules(ctx context.Context) error {
 		return matrix.ErrInternal(err)
 	}
 	for _, user := range users {
-		if user.PushRulesVersion >= defaultRulesVersion {
+		if user.PushRulesVersion >= DefaultRulesVersion {
 			continue
 		}
 		changed, err := s.addMissingDefaultRules(user.ID)
 		if err != nil {
 			return err
 		}
-		if err := s.db.UserRepo.SetPushRulesVersion(user.ID, defaultRulesVersion); err != nil {
+		if err := s.db.UserRepo.SetPushRulesVersion(user.ID, DefaultRulesVersion); err != nil {
 			return matrix.ErrInternal(err)
 		}
 		// Clients read the rule set out of the m.push_rules account data as well as from
@@ -839,7 +855,6 @@ func (s *Service) Pushers(ctx context.Context, userID string) ([]matrix.Object, 
 			"app_id":              pusher.AppID,
 			"app_display_name":    pusher.AppName,
 			"device_display_name": name,
-			"device_id":           pusher.DeviceID,
 			"lang":                pusher.Lang,
 			"data":                matrix.MustParseObject([]byte(pusher.Data)),
 			"active":              pusher.Active,

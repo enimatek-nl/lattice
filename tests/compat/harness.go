@@ -33,6 +33,16 @@ func init() {
 }
 
 // Server is a running Lattice instance backed by an in-memory database.
+// serverNameOf is the domain a harness server hands out: the name the config carries, or the one
+// the harness defaults to when a test did not name one. A test that builds a Server by hand needs
+// it because registering an account asserts the user id this server gives.
+func serverNameOf(cfg api.Config) string {
+	if cfg.ServerName == "" {
+		return "test.server"
+	}
+	return cfg.ServerName
+}
+
 type Server struct {
 	t     *testing.T
 	http  *httptest.Server
@@ -40,6 +50,9 @@ type Server struct {
 	svc   *service.Service
 	app   *api.App
 	users map[string]*Session
+	// serverName is the domain under test, which a test over a database imported from another
+	// domain needs: registering a second member asserts the user id this server hands out.
+	serverName string
 }
 
 // Session is an authenticated client: an access token plus its device.
@@ -101,12 +114,13 @@ func NewServerWithDatabase(t *testing.T, path string, cfg api.Config, opts ...se
 	httpServer := httptest.NewServer(app.Handler())
 	t.Cleanup(httpServer.Close)
 	return &Server{
-		t:     t,
-		http:  httpServer,
-		db:    db,
-		svc:   svc,
-		app:   app,
-		users: map[string]*Session{},
+		t:          t,
+		http:       httpServer,
+		db:         db,
+		svc:        svc,
+		app:        app,
+		users:      map[string]*Session{},
+		serverName: cfg.ServerName,
 	}
 }
 
@@ -249,8 +263,8 @@ func (s *Server) Register(localpart, password string) *Session {
 		Refresh:   resp.String("refresh_token"),
 		NextBatch: resp.String("next_batch"),
 	}
-	if session.UserID != matrix.UserMxid(localpart, "test.server") {
-		s.t.Fatalf("register returned user_id %q, want %q", session.UserID, matrix.UserMxid(localpart, "test.server"))
+	if session.UserID != matrix.UserMxid(localpart, s.serverName) {
+		s.t.Fatalf("register returned user_id %q, want %q", session.UserID, matrix.UserMxid(localpart, s.serverName))
 	}
 	s.users[localpart] = session
 	return session

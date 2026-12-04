@@ -2488,3 +2488,46 @@ not. Measured on the same live Synapse 1.165 snapshot as M4, then reproduced in 
   needed none of those, stayed green. The M5 tests found it because they asserted on rows that could not
   exist. Worth remembering as a shape: the bug was not a wrong assertion, it was a builder whose tail was
   unreachable for the interesting input.
+
+## Findings of 2026-12-04 — a push rule is a path, its switch is elsewhere, and `[]` is not a definition
+
+The push half of `import-synapse` (M6) looked like the easy section: two tables, a list of rules, a
+list of endpoints. It held the sharpest finding of the whole migration so far, and the real source
+produced it before any test did.
+
+- **An empty JSON list is the source saying nothing, not the person saying "never".** Synapse leaves
+  `actions='[]'` and `conditions='[]'` on a rule whose switch somebody touched and whose definition
+  nobody changed: measured on `@enimatek`, the rows `global/underride/.m.rule.message` and
+  `global/underride/.m.rule.encrypted`. Import those two columns as a definition and this server's
+  rule "notify on messages" becomes a rule with no conditions — which in every push engine matches
+  **every** event — and no actions, which notifies on nothing. Everything behind it in its kind goes
+  quiet too. The first rehearsal did this and reported it as a success ("carry the person's definition
+  from the source now"). The question an importer has to ask of a rule column is not *is it filled*
+  but *does it have entries*, and a row that answers nothing should change nothing.
+- **A Synapse keeps only what a person changed, so the defaults are not in the database.** The rules
+  of the specification come from Synapse's code. An import that copies `push_rules` gives the migrated
+  account its two room mutes and no mention rules, and the person experiences that as a phone that
+  stopped buzzing for their own name — with a settings screen that shows nothing wrong, because it
+  shows what is stored. Hence: seed this server's default set first (`service.DefaultPushRules`), then
+  apply the source on top, then mark the account with `User.PushRulesVersion`.
+- **`push_rules` has no `enabled` column.** The switch lives in `push_rules_enable`, keyed by the same
+  rule path, and a row is written only when somebody touched the rule: **absence means enabled**. Read
+  only the rules table, and everything the person muted arrives switched back on; read the enable table
+  naively — with a map lookup and no "was it stated" — and everything they never touched arrives
+  muted. Both halves of that sentence were bugs in this order.
+- **A rule's identity is a path**: `global/room/!abc:example.org` is scope, kind and id in one column,
+  and the id is a room id or arbitrary text. Split on the first two separators only.
+- **Pushers keep their device in 1.165** (`pushers.device_id`), with `access_token` alongside as the
+  historical way to say the same thing; the column is `enabled`, not `deleted` (the tombstones live in
+  `deleted_pushers`, eight of them on this source, and a tombstone is not a wish). A pusher whose
+  device is gone is still imported: silencing somebody's phone because a session record disappeared is
+  the migration doing harm. It is reported as well, because an endpoint no client can list is an
+  endpoint nobody can revoke.
+- **`/pushers` answered `"device_id":""`** for an endpoint without a device, in a function whose own
+  comment promised the field is optional. The comment was right and the struct literal was wrong: an
+  empty string is not a session id, and a strict client is being asked to match one. Found by looking
+  at the response for an imported pusher rather than at a test — the case no existing test had.
+- **The harness could not register a second member of a server that was not `test.server`**: the
+  assertion in `Register` hardcoded that domain, which is fine until a test runs over a database whose
+  accounts are `@user:matrix.test` — as every import test does. The harness now carries its own server
+  name, and a hand-built test server passes the config it was built with.

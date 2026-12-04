@@ -32,7 +32,7 @@ var Sections = []Section{
 	{Name: "keys", Summary: "device keys, one-time keys, fallback keys, cross-signing keys and signatures", Ready: true},
 	{Name: "backup", Summary: "server-side key backup versions and their stored sessions", Ready: true},
 	{Name: "account", Summary: "account data, global and per room, including the SSSS secrets", Ready: true},
-	{Name: "push", Summary: "push rules and pushers"},
+	{Name: "push", Summary: "push rules and the endpoints a gateway is knocked at", Ready: true},
 	{Name: "filters", Summary: "saved /user_filter bodies"},
 	{Name: "sessions", Summary: "access tokens, off unless asked for"},
 	{Name: "receipts", Summary: "read markers and receipts, for rooms this server has"},

@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/text/unicode/norm"
@@ -1202,4 +1204,238 @@ func sortedTypeNames(values map[string]bool) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// M6: the rules that decide whether a phone buzzes, and the endpoints to buzz.
+//
+// A Synapse keeps only what a person changed: the rules of the specification come from its code.
+// Copying the table alone therefore hands the new server two room mutes and no mention rules, and
+// the person finds out by never being pinged for their own name. So this test is mostly about what
+// must NOT be copied - and about the one message the whole section exists for.
+
+func pushFixture(t *testing.T, gateway string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95, DeviceListStream: 1211,
+		Accounts: []fixtures.SynapseUser{{
+			Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""),
+			DisplayName: "Alice Ajoulade", Devices: 3, Pushers: 5, PushRules: 7, Tokens: 2,
+			PushGateway: gateway,
+		}}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+	return path
+}
+
+func TestImportSynapseCarriesThePushRulesAndPushers(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	source := pushFixture(t, "https://push.example/_matrix/push/v1/notify")
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,password,push", "-db", database, "-server-name", synapseDomain)
+	alice := "@alice:" + synapseDomain
+	defaults := len(service.DefaultPushRules(alice))
+	for _, want := range []string{fmt.Sprintf("push (4 rules on top of this server's %d defaults, 5 pushers)", defaults),
+		"kind is not one this server evaluates",
+		"they name neither a match nor an action",
+		"keep the switch the source held",
+		"needed nothing",
+		"registered for a device this server does not have",
+		"traced to their device through an access token",
+		"imported switched off"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the run did not report %q:\n%s", want, out)
+		}
+	}
+
+	db := openTarget(t, database)
+	// Every rule row belongs to the account: a default rule written without a user is 20 rows
+	// nobody owns, and the settings screen of the person who migrated shows none of them.
+	counted, err := db.PushRuleRepo.Count(alice)
+	if err != nil || counted != int64(defaults)+3 {
+		t.Errorf("the account holds %d push rules, want its %d defaults plus 3 of its own (err %v)",
+			counted, defaults, err)
+	}
+	// The mute the person set, with the actions the source held.
+	mute, err := db.PushRuleRepo.Get(alice, "room", "!muted0:example.org")
+	if err != nil {
+		t.Fatalf("the room mute did not arrive: %v", err)
+	}
+	if mute.Actions != `["dont_notify"]` || !mute.Enabled || mute.Default {
+		t.Errorf("the imported room mute reads %+v", mute)
+	}
+	// A rule the person switched off but kept: the switch is the point of the row.
+	off, err := db.PushRuleRepo.Get(alice, "content", "@annoying1:elsewhere.example")
+	if err != nil {
+		t.Fatalf("the content rule did not arrive: %v", err)
+	}
+	if off.Enabled {
+		t.Errorf("a rule the person turned off arrived switched on, which is what reading only " +
+			"push_rules does: the switch lives in push_rules_enable, not beside the rule")
+	}
+
+	// This server's own default rule: the source moved its switch and nothing else.
+	reaction, err := db.PushRuleRepo.Get(alice, "override", ".m.rule.reaction")
+	if err != nil {
+		t.Fatalf("the default rule is missing: %v", err)
+	}
+	seeds := service.DefaultPushRules(alice)
+	var seeded *persist.PushRule
+	for i := range seeds {
+		if seeds[i].RuleID == ".m.rule.reaction" {
+			seeded = &seeds[i]
+			break
+		}
+	}
+	if seeded == nil {
+		t.Fatal("this build no longer seeds .m.rule.reaction, so the test needs a different default")
+	}
+	if reaction.Enabled {
+		t.Errorf("the source turned %s off and this server left it on", seeded.RuleID)
+	}
+	if reaction.Actions != seeded.Actions {
+		t.Errorf("a source column that held nothing rewrote a default rule's actions:\n stored %s\n seed %s",
+			reaction.Actions, seeded.Actions)
+	}
+
+	// A source row that only repeats what this server already holds changes nothing, and the two
+	// rules the person relies on keep the definitions this server's rule engine understands. The
+	// real source was found holding exactly these rows, and copying their empty lists turned a rule
+	// that notifies on messages into one that matches every event and notifies on nothing.
+	for _, id := range []string{".m.rule.encrypted", ".m.rule.message"} {
+		kept, err := db.PushRuleRepo.Get(alice, "underride", id)
+		if err != nil {
+			t.Fatalf("the underride rule %s is missing: %v", id, err)
+		}
+		if !hasJSONList(kept.Actions) || !hasJSONList(kept.Conditions) {
+			t.Errorf("%s arrived with the source's empty columns instead of this server's definition: "+
+				"actions %s, conditions %s", id, kept.Actions, kept.Conditions)
+		}
+	}
+
+	// The two rules that must not be written are not, and both are named.
+	for _, absent := range []struct{ kind, id string }{{"override", ".m.rule.empty3"}, {"nonsense", "rule4"}} {
+		if _, err := db.PushRuleRepo.Get(alice, absent.kind, absent.id); err == nil {
+			t.Errorf("the rule %s/%s was imported, though it either matches everything while saying "+
+				"nothing or names a kind this server never evaluates", absent.kind, absent.id)
+		}
+	}
+
+	// The source's own precedence inside a kind: the mute that came first is still first, and the
+	// defaults of the same kind land behind it.
+	list, err := db.PushRuleRepo.List(alice, "room")
+	if err != nil || len(list) != 2 {
+		t.Fatalf("the room rules read %v (err %v)", list, err)
+	}
+	if list[0].RuleID != "!muted0:example.org" || list[1].RuleID != "!muted6:example.org" {
+		t.Errorf("the room rules are in the order %s, %s; the source put !muted0 first",
+			list[0].RuleID, list[1].RuleID)
+	}
+	if list[0].Positions >= list[1].Positions {
+		t.Errorf("the two imported mutes share an order: %d and %d", list[0].Positions, list[1].Positions)
+	}
+
+	// An account that was migrated holds this server's rule set, marked as such: the marker is what
+	// keeps the startup repair from promising it a second time over the person's changes.
+	account, err := db.UserRepo.GetByID(alice)
+	if err != nil {
+		t.Fatalf("reading the imported account: %v", err)
+	}
+	if account.PushRulesVersion != service.DefaultRulesVersion {
+		t.Errorf("the account says it holds rule set %d, want %d", account.PushRulesVersion, service.DefaultRulesVersion)
+	}
+
+	// What the person's client sees.
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	session := server.Login("alice", takenOverPassword)
+	answer := server.MustDo(http.MethodGet,
+		"/_matrix/client/v3/pushrules/global/room/"+url.PathEscape("!muted0:example.org"),
+		session.Token, nil, http.StatusOK)
+	if !strings.Contains(string(answer.Raw), "dont_notify") {
+		t.Errorf("/pushrules does not answer the imported mute: %s", answer.Raw)
+	}
+	listed := server.MustDo(http.MethodGet, "/_matrix/client/v3/pushers", session.Token, nil, http.StatusOK)
+	var pushers struct {
+		Pushers []struct {
+			PushKey    string         `json:"pushkey"`
+			AppID      string         `json:"app_id"`
+			DeviceName string         `json:"device_display_name"`
+			Active     bool           `json:"active"`
+			Data       map[string]any `json:"data"`
+		} `json:"pushers"`
+	}
+	if err := json.Unmarshal(listed.Raw, &pushers); err != nil {
+		t.Fatalf("decoding /pushers: %v (%s)", err, listed.Raw)
+	}
+	if len(pushers.Pushers) != 5 {
+		t.Fatalf("/pushers answers %d endpoints, want the 5 the source held: %s", len(pushers.Pushers), listed.Raw)
+	}
+	byKey := map[string]struct {
+		AppID      string
+		DeviceName string
+		Active     bool
+		URL        string
+	}{}
+	for _, pusher := range pushers.Pushers {
+		byKey[pusher.PushKey] = struct {
+			AppID      string
+			DeviceName string
+			Active     bool
+			URL        string
+		}{pusher.AppID, pusher.DeviceName, pusher.Active, fmt.Sprint(pusher.Data["url"])}
+	}
+	if got := byKey["pushkey00"]; !got.Active || got.URL != "https://push.example/_matrix/push/v1/notify" {
+		t.Errorf("the ordinary pusher reads %+v; the gateway URL is the reason to carry a pusher over", got)
+	}
+	if got := byKey["pushkey01"]; got.Active {
+		t.Errorf("the endpoint the person switched off arrived switched on: %+v", got)
+	}
+	if got := byKey["pushkey04"]; got.AppID != "net.oele.smaltino" || got.DeviceName != "phone 4" {
+		t.Errorf("a pusher's own names did not come along: %+v", got)
+	}
+	// An endpoint whose device could not be traced keeps its endpoint and stays without a
+	// device_id: the field is optional, and an empty string in it is not a session.
+	if strings.Contains(string(listed.Raw), `"device_id":""`) {
+		t.Errorf("/pushers answers an empty device_id for an endpoint without a device: %s", listed.Raw)
+	}
+}
+
+// TestImportedPushersAreStillKnockedAt is the exit criterion of M6 in one message: the endpoint
+// the app registered with the old server is still an endpoint this server knocks at.
+func TestImportedPushersAreStillKnockedAt(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	gateway := newPushGateway(t)
+	source := pushFixture(t, gateway.url())
+
+	operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+		"-only", "identity,password,devices,push", "-db", database, "-server-name", synapseDomain)
+
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	stop := server.svc.StartPushDelivery(t.Context())
+	t.Cleanup(stop)
+
+	alice := server.Login("alice", takenOverPassword)
+	bob := server.Register("bob", "rubberduck")
+	roomID := server.CreateRoom(alice, map[string]any{"invite": []string{bob.UserID}})
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/join/"+roomID, bob.Token, nil, http.StatusOK)
+	eventID := server.Send(bob, roomID, "ping-1", "hello alice")
+
+	call, ok := gateway.awaitEvent(t, 5*time.Second, eventID)
+	if !ok {
+		t.Fatalf("the migrated homeserver never knocked at the gateway the app registered with the old one")
+	}
+	if !strings.Contains(call.raw, "pushkey00") {
+		t.Errorf("the gateway was told about somebody else's endpoint: %s", call.raw)
+	}
+}
+
+// hasJSONList is the test's reading of "this rule still says something": the column holds a JSON
+// list with at least one entry in it.
+func hasJSONList(raw string) bool {
+	var entries []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return false
+	}
+	return len(entries) > 0
 }
