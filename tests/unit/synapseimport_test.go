@@ -44,6 +44,7 @@ func report(t *testing.T, source *synapseimport.Source, accounts []synapseimport
 	if err != nil {
 		t.Fatalf("reading the inventory: %v", err)
 	}
+	inventory.DryRun = true // what -dry-run sets, and what the text below promises
 	var out bytes.Buffer
 	inventory.WriteText(&out)
 	return out.String()
@@ -350,7 +351,7 @@ func TestInventoryRendersForAPersonAndForAScript(t *testing.T) {
 	}
 	text := report(t, source, accounts)
 	for _, want := range []string{
-		"REPORT ONLY",
+		"DRY RUN",
 		"matrix.example.org",
 		"alice",
 		"device-list position  1211",

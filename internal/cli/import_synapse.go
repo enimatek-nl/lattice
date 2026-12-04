@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/synapseimport"
 )
 
@@ -37,6 +39,12 @@ func runImportSynapse(inv Invocation) error {
 	asJSON := fs.Bool("json", false, "print the report as JSON, for a script that migrates accounts in a loop")
 	only := fs.String("only", "", "comma list of sections to consider: "+strings.Join(synapseimport.SectionNames(), ","))
 	skip := fs.String("skip", "", "comma list of sections to leave alone")
+	password := fs.String("password", "verbatim",
+		"what to do with the password: verbatim (it keeps working), reset:<password>, or lock")
+	pepper := fs.String("pepper", "",
+		"the source's password_config.pepper, if it has one; this server needs it at sign-in until every imported account has logged in once")
+	force := fs.Bool("force", false, "update an account this server already holds, instead of leaving it alone")
+	yes := fs.Bool("yes", false, "do not ask for confirmation before writing")
 	var accounts stringList
 	fs.Var(&accounts, "user", "an account to look at, MXID or localpart; repeatable")
 	if err := parse(fs, inv); err != nil {
@@ -52,11 +60,13 @@ func runImportSynapse(inv Invocation) error {
 	if len(accounts) == 0 && !*all {
 		return errors.New("say which accounts: -user @alice:example.org (repeatable) or -all")
 	}
-	if *dryRun {
-		// Accepted rather than ignored: an operator's runbook quotes it, and honouring it
-		// is what the command already does.
-		say(inv.out, "note: -dry-run asked for; this build writes nothing either way\n")
+	mode, resetPassword, err := synapseimport.ParsePasswordMode(*password)
+	if err != nil {
+		return err
 	}
+	// -dry-run is honoured by the report itself, which says DRY RUN at the top and marks
+	// the run in -json. A note printed here would be the first line of a JSON document,
+	// which is how a report-only flag once turned a script's input into a parse error.
 
 	source, err := synapseimport.OpenSQLite(*sourcePath)
 	if err != nil {
@@ -77,35 +87,151 @@ func runImportSynapse(inv Invocation) error {
 	if err != nil {
 		return err
 	}
-	inventory.BuildWrites = false
+	inventory.BuildWrites = true
+	inventory.DryRun = *dryRun
 	inventory.Target.Path = s.dbPath
 	inventory.Target.Name = s.serverName
 	inventory.Target.Exists = fileExists(s.dbPath)
-	// A report-only build does not create the database it is reporting about. Opening a
-	// missing file would do exactly that, since the service builds the schema it is handed
-	// - and "lattice import-synapse -dry-run" must be safe to type before the operator has
-	// decided anything.
-	if inventory.Target.Exists {
-		if err := markExisting(*s, inventory); err != nil {
+
+	// A report about a database that is not there yet says so and does not create it: an
+	// operator who is still deciding must not find the decision made by a side effect. A run
+	// that writes opens it for real, which is also the setup path - this command can fill the
+	// database a homeserver is about to start on for the first time.
+	var db *persist.Database
+	if inventory.Target.Exists || !*dryRun {
+		// A setup run points -db at a directory that is not there yet, because the container
+		// or the systemd unit that owns it has not started. Making it here is what lets the
+		// command be the thing that initialises a homeserver rather than needing one; it is
+		// done only on the path that writes.
+		if err := os.MkdirAll(filepath.Dir(s.dbPath), 0o750); err != nil {
+			return fmt.Errorf("creating the directory for %s: %w", s.dbPath, err)
+		}
+		opened, _, err := open(*s)
+		if err != nil {
 			return err
 		}
+		defer func() { _ = opened.Close() }()
+		db = opened
+		inventory.Target.Exists = true
+		markExisting(db, inventory)
 	}
 
 	if *asJSON {
-		return inventory.WriteJSON(inv.out)
+		if err := inventory.WriteJSON(inv.out); err != nil {
+			return err
+		}
+	} else {
+		inventory.WriteText(inv.out)
+		// The domain verdict is the first thing an operator needs from a report and the last
+		// thing they will think to ask, so it is said out loud rather than left to the plan.
+		sayTakeover(inv, s.serverName, inventory.Source.Domain)
+		saySections(inv, sections, *dryRun)
+		if *dryRun {
+			sayExisting(inv, inventory)
+		}
 	}
-	inventory.WriteText(inv.out)
-	// The domain verdict is the first thing an operator needs from a report and the last
-	// thing they will think to ask, so it is said out loud rather than left to the plan.
-	sayTakeover(inv, s.serverName, inventory.Source.Domain)
+	if *dryRun {
+		return nil
+	}
+
+	// Writing is a takeover or nothing. An account's identity is its MXID, so copying a
+	// Synapse's accounts under a different server name would produce accounts that look like
+	// the source's and cannot be the source's - the signed material would name identities the
+	// clients no longer hold. The explanation is above; the refusal is here.
+	takeover := inventory.Source.Domain != "" && inventory.Source.Domain == s.serverName
+	if !takeover {
+		return fmt.Errorf("refusing to write: this server serves %s and the source serves %s. "+
+			"Take the domain over by running this server with -server-name %s (and stopping the Synapse that serves it)",
+			s.serverName, inventory.Source.Domain, inventory.Source.Domain)
+	}
+	if !*yes && isTerminal(inv.stdin) {
+		say(inv.out, "\nThis writes into %s and makes this server the homeserver of %s.\nType the domain to confirm: ",
+			s.dbPath, inventory.Source.Domain)
+		typed, err := readLine(inv)
+		if err != nil {
+			return err
+		}
+		if typed != inventory.Source.Domain {
+			return errors.New("that is not the domain, so nothing was written")
+		}
+	}
+
+	rows := make([]synapseimport.AccountRow, 0, len(inventory.Accounts))
+	for _, account := range inventory.Accounts {
+		row, err := source.AccountRow(account.MXID)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, row)
+	}
+	target := &synapseimport.Target{
+		DB:                      db,
+		ServerName:              s.serverName,
+		Sections:                sections,
+		Password:                mode,
+		ResetPassword:           resetPassword,
+		Force:                   *force,
+		ServerNameMatchesSource: takeover,
+	}
+	results, err := target.Apply(rows)
+	if err != nil {
+		return err
+	}
+	sayResults(inv, results)
+	if mode == synapseimport.PasswordVerbatim && strings.TrimSpace(*pepper) == "" && anyVerbatimHash(results) {
+		sayLine(inv.out, "note: the imported password hashes are checked in Synapse's form. If that Synapse configured a")
+		sayLine(inv.out, "      password_config.pepper, start this server with -synapse-pepper (or LATTICE_SYNAPSE_PEPPER)")
+		sayLine(inv.out, "      until every imported account has signed in once - after that the hashes live here.")
+	}
+	return nil
+}
+
+// sayExisting names the accounts this server already holds, since -dry-run is precisely the
+// run an operator uses to find out what a write would touch.
+func sayExisting(inv Invocation, inventory *synapseimport.Inventory) {
 	for _, account := range inventory.Accounts {
 		if account.Existing {
-			say(inv.out, "note: @%s:%s already exists on this server; importing over it needs a decision about whose keys win\n",
+			say(inv.out, "note: @%s:%s already exists on this server; importing over it needs -force, and a decision about whose values win\n",
 				account.Localpart, inventory.Target.Name)
 		}
 	}
-	saySections(inv, sections)
-	return nil
+}
+
+// sayResults prints what each account gained and what it did not, which is the part an
+// operator reads after a write and the part that must not be an empty silence.
+func sayResults(inv Invocation, results []synapseimport.AccountResult) {
+	sayLine(inv.out, "")
+	for _, result := range results {
+		if len(result.Written) == 0 {
+			say(inv.out, "%-24s left alone\n", result.MXID)
+		} else {
+			say(inv.out, "%-24s %s: %s\n", result.MXID, verb(result.Created), strings.Join(result.Written, ", "))
+		}
+		for _, skipped := range result.Skipped {
+			say(inv.out, "%-24s   not written: %s\n", "", skipped)
+		}
+	}
+}
+
+// verb distinguishes the accounts that are new here from the ones -force touched.
+func verb(created bool) string {
+	if created {
+		return "created"
+	}
+	return "updated"
+}
+
+// anyVerbatimHash reports whether a run stored a hash that still needs the source's form to
+// verify, which is the only case where the pepper matters.
+func anyVerbatimHash(results []synapseimport.AccountResult) bool {
+	for _, result := range results {
+		for _, written := range result.Written {
+			if strings.HasPrefix(written, "password (verbatim") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // usageImportSynapse explains the command the way `lattice import-synapse -h` should.
@@ -115,14 +241,22 @@ func usageImportSynapse(out io.Writer) {
 	say(out, "people on it do not have to start over here: the password they already type, their device\n")
 	say(out, "ids and key material, their key backup, and the account data that holds their secrets and\n")
 	say(out, "their ignore list.\n\n")
-	say(out, "This build reports and writes nothing. docs/IMPORT-PLAN.md says what comes when.\n\n")
+	say(out, "Writing is a takeover: this server must be running as the source's domain, because an\n")
+	say(out, "account's identity is its user ID. docs/IMPORT-PLAN.md says which sections exist yet.\n\n")
 	say(out, "Flags:\n")
 	say(out, "  -source <path>      a copy of Synapse's homeserver.db, opened read-only. A PostgreSQL\n")
 	say(out, "                      DSN is not supported: this reads SQLite, the way Synapse stores it\n")
 	say(out, "                      when there is no PostgreSQL behind it.\n")
 	say(out, "  -user <mxid>        an account to look at, @name:domain or a bare localpart. Repeatable.\n")
 	say(out, "  -all                every local account of the source.\n")
-	say(out, "  -dry-run            report only. This build does nothing else.\n")
+	say(out, "  -dry-run            report only, write nothing. Always the first run.\n")
+	say(out, "  -password MODE      verbatim (default: the stored hash keeps working), reset:<password>,\n")
+	say(out, "                      or lock (everything but a usable password).\n")
+	say(out, "  -pepper VALUE       the source's password_config.pepper. This server needs it, as\n")
+	say(out, "                      -synapse-pepper or LATTICE_SYNAPSE_PEPPER, until every imported\n")
+	say(out, "                      account has signed in once - each one rewrites its own hash.\n")
+	say(out, "  -force              update an account this server already holds.\n")
+	say(out, "  -yes                write without asking; in a terminal the domain has to be typed.\n")
 	say(out, "  -only / -skip       comma lists over %s.\n", strings.Join(synapseimport.SectionNames(), "|"))
 	say(out, "  -json               the report as JSON.\n")
 	say(out, "  -db / -server-name  this homeserver's database and name, as the server takes them.\n")
@@ -232,18 +366,12 @@ func fileExists(path string) bool {
 // markExisting notes which of the accounts this server already holds. It is the difference
 // between "import these six" and "these three are here, and their keys are not the
 // source's", which is the question an operator asks the second time they run anything.
-func markExisting(s settings, inventory *synapseimport.Inventory) error {
-	db, _, err := open(s)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = db.Close() }()
+func markExisting(db *persist.Database, inventory *synapseimport.Inventory) {
 	for index, account := range inventory.Accounts {
 		if _, err := db.UserRepo.GetByLocalpart(account.Localpart); err == nil {
 			inventory.Accounts[index].Existing = true
 		}
 	}
-	return nil
 }
 
 // sayTakeover states what the source's domain means for this server's name. It is the one
@@ -269,15 +397,23 @@ func sayTakeover(inv Invocation, serverName, sourceDomain string) {
 	}
 }
 
-// saySections closes a report with what the operator asked for and what this build can do
-// with it, so that a run with -only does not read as a promise.
-func saySections(inv Invocation, sections []string) {
+// saySections says what the run did not do: in a dry run that is everything, and in a write
+// it is the sections this build has not implemented. Both belong at the end of the output,
+// where an operator looks for "is it finished" - which is why it must not claim a dry run
+// after a run that wrote, or a write after a run that skipped half the sections.
+func saySections(inv Invocation, sections []string, dryRun bool) {
 	if len(sections) == 0 {
 		return
 	}
-	sayLine(inv.out, "\nsections considered: "+strings.Join(sections, ", "))
-	sayLine(inv.out, "none of them written: this build reports. docs/IMPORT-PLAN.md numbers the steps")
-	sayLine(inv.out, "that write them, starting with the account and its password.")
+	if dryRun {
+		sayLine(inv.out, "\nsections considered: "+strings.Join(sections, ", "))
+		sayLine(inv.out, "a dry run writes nothing. Drop -dry-run to take the ready sections over.")
+		return
+	}
+	if pending := synapseimport.PendingSections(sections); len(pending) > 0 {
+		sayLine(inv.out, "\nnot written by this build yet: "+strings.Join(pending, ", ")+
+			" (docs/IMPORT-PLAN.md numbers the steps that add them)")
+	}
 }
 
 // containsString reports whether a list holds a value.

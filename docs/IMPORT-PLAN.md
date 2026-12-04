@@ -186,7 +186,11 @@ lattice import-synapse -source ./copy.db -all -only identity,password,account,pu
 |---|---|
 | `-source` | path to a SQLite file — a copy, not the live file. Opened read-only, always. A PostgreSQL DSN is refused with a sentence saying PostgreSQL is not supported yet, not with a driver error |
 | `-user` / `-all` | repeatable MXID list, or every local account. At least one is required |
-| `-dry-run` | read the source, print the report, write nothing. This is the flag an operator runs first and the one a runbook quotes |
+| `-dry-run` | read the source, print the report, write nothing. This is the flag an operator runs first and the one a runbook quotes; without it the ready sections are written |
+| `-password` | `verbatim` (default: the hash is carried over and keeps working), `reset:<password>`, or `lock` (everything but a usable password, so the person is told to choose one instead of failing forever) |
+| `-pepper` | the source's `password_config.pepper`. This server needs it as `-synapse-pepper` / `LATTICE_SYNAPSE_PEPPER` until every imported account has signed in once |
+| `-force` | update an account this server already holds; without it the account is skipped and said |
+| `-yes` | write without asking. In a terminal the domain being taken over has to be typed back, the way `remove-user` asks for the user ID |
 | `-only` / `-skip` | comma lists over `identity,password,devices,keys,backup,account,push,sessions,receipts` |
 | `-password` | `verbatim` (default), `reset:<password>`, or `lock` (import everything, force a reset on first login) |
 | `-pepper` | the Synapse `password_config.pepper`, or `LATTICE_SYNAPSE_PEPPER`. Needed only while un-migrated hashes exist |
@@ -237,6 +241,43 @@ path and M4 touches what the network believes about this server, so each gets it
 tests before anything is allowed to depend on it. M9 is a stretch.
 
 ### M1. A command that reads a Synapse database and writes nothing — done 2026-12-04
+
+Worked in full: **M2** writes the account (flags, creation timestamp, localpart validation
+shared with `add-user`), the profile, and refuses an account listed in `erased_users` before
+anything else about it. It writes only in a takeover — `-server-name` must be the source's
+domain — and `-force` is what lets it touch an account this server already holds; without it
+the account is skipped and said. A run into a database that does not exist yet creates the
+directory and the schema, which is the setup path: this command can fill the database a
+homeserver is about to start on for the first time.
+
+**M3** carries the password in three modes (`-password verbatim|reset:<new>|lock`). Verbatim is
+the default and the point: the hash is copied, marked `synapse`, and the login path then checks
+it the way Synapse made it — `NFKC(password) + pepper`, truncated to 72 — rewriting it on the
+first successful sign-in. Two decisions came out of testing it.
+
+- **The rewrite keeps the source's cost.** Lattice's own default is bcrypt 10 and every hash on
+  the real source is 12, so the obvious implementation would have halved the work factor of
+  every migrated account while appearing to migrate it. A test asserts the cost afterwards.
+  (The version prefix differs for a harmless reason: Go's bcrypt writes `$2a$`, Python's `$2b$`,
+  and verification accepts both — so a test asserts the cost, not the string.)
+- **A rewritten imported account keeps an `nfkc` scheme marker.** Dropping the marker would make
+  the account's password spelling-sensitive from the day it was migrated: Synapse has always
+  compared `NFKC(password)`, so a person whose accents arrive precomposed on one device and
+  decomposed on another signed in fine there and would start failing here, silently, weeks later.
+  `persist.User.PasswordScheme` therefore has three states — empty (this server's own accounts,
+  unchanged), `synapse` (needs the pepper), `nfkc` (hashed here, normalised) — and a test pins
+  that the NFKC rule does **not** widen what authenticates a native account.
+
+An account whose source hash is argon2 or legacy pbkdf2 gets no password and a sentence naming
+the way out, and an account with no hash is refused with `M_FORBIDDEN` rather than a 500 about a
+hash being too short. The pepper is a migration setting: once no account carries the `synapse`
+scheme, `-synapse-pepper` can leave the deployment.
+
+Verified against the real source into a **throwaway** database (production was not touched):
+`@tokbot:matrix.enimatek.nl created: identity, password (verbatim as bcrypt cost 12, rewritten on
+first sign-in)`, with the source's creation timestamp carried and the hash stored marked. Copy,
+throwaway database and binary were deleted afterwards — a Synapse copy holds password hashes and
+access tokens, so it should not outlive the run that needed it.
 
 Ran against a consistent copy of the real source (the online-backup line from the usage text,
 267 MB, Synapse still serving): six accounts reported, nothing written anywhere — the source
@@ -294,44 +335,44 @@ per account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata
       a synthetic fixture as a first target, because a fixture only ever contains the cases someone
       thought of.
 
-### M2. The account and the profile
+### M2. The account and the profile — done 2026-12-04
 
-- [ ] `users` → `persist.User`: localpart, admin flag, guest flag, deactivated flag, creation timestamp.
+- [x] `users` → `persist.User`: localpart, admin flag, guest flag, deactivated flag, creation timestamp.
       Refuse an MXID whose domain is not this server's `-server-name`.
-- [ ] `profiles` → `persist.ProfileField` (displayname, avatar_url).
-- [ ] Reuse the validation `add-user` already applies to a localpart, rather than accepting anything the
+- [x] `profiles` → `persist.ProfileField` (displayname, avatar_url).
+- [x] Reuse the validation `add-user` already applies to a localpart, rather than accepting anything the
       source happens to contain — a Synapse with a weird legacy localpart should produce a report line, not
       an account this server cannot address.
-- [ ] `-dry-run` gains a per-user block; `-user` accepts a localpart and a full MXID alike.
-- [ ] Exit criteria: `lattice users` shows the imported account with the same flags and the same creation
+- [x] `-dry-run` gains a per-user block; `-user` accepts a localpart and a full MXID alike.
+- [x] Exit criteria: `lattice users` shows the imported account with the same flags and the same creation
       date as the source; the sections not yet implemented report as "not imported in this version" rather
       than silently.
 
-### M3. The password they already type
+### M3. The password they already type — done 2026-12-04
 
 The only step that touches the login path, so it is deliberately alone.
 
-- [ ] A scheme marker on `persist.User` — `PasswordScheme string` with values `lattice` (default, and
+- [x] A scheme marker on `persist.User` — `PasswordScheme string` with values `lattice` (default, and
       what an empty column means for every existing row) and `synapse` — added to `models()` so
       AutoMigrate adds the column. Do not encode the scheme in `PasswordHash`: a bcrypt string is fixed
       width and a prefix on it would break every other reader of that column.
-- [ ] `internal/service/account.go`: at login, when the scheme is `synapse`, check
+- [x] `internal/service/account.go`: at login, when the scheme is `synapse`, check
       `bcrypt.CompareHashAndPassword(hash, NFKC(password) + pepper)` with the 72-byte truncation, matching
       Synapse byte for byte. Pin the behaviour with a hash made by real bcrypt at cost 12 over a known
       pepper, and one vector containing a character where NFKC changes the bytes (`é` as e + combining
       acute, which normalises to the precomposed form) so the normalisation is tested and not assumed.
-- [ ] On the first successful login, re-hash in Lattice's own form (no pepper) and clear the scheme — at
+- [x] On the first successful login, re-hash in Lattice's own form (no pepper) and clear the scheme — at
       the **cost the imported hash carries**, not `bcrypt.DefaultCost`: this source stores 12 and Lattice's
       default is 10, so the default would quietly halve the work factor of every migrated account. The
       migration then drains itself account by account, and the deployment keeps the pepper only until the
       last imported account has signed in. `-verify` should be able to say how many are still on
       `synapse`.
-- [ ] `-password=verbatim|reset|lock`: verbatim is the default; `reset` sets a given password in Lattice's
+- [x] `-password=verbatim|reset|lock`: verbatim is the default; `reset` sets a given password in Lattice's
       form (for an operator who does not want to carry a pepper); `lock` imports the account with no usable
       password and a clear message telling the person to use "forgot password" — better than a login that
       fails forever with a message that says "wrong password".
-- [ ] The `Locked` flag already on `persist.User` is what `lock` uses; do not invent a second state.
-- [ ] Exit criteria: an imported account logs in with the source password (pepper set), a *second* login
+- [x] The `Locked` flag already on `persist.User` is what `lock` uses; do not invent a second state.
+- [x] Exit criteria: an imported account logs in with the source password (pepper set), a *second* login
       succeeds after the pepper flag is removed — proving the rewrite happened — and `-verify` reports the
       count of still-un-migrated hashes.
 
@@ -483,8 +524,10 @@ the order that unblocks work:
    account-data types that are only references (`m.direct`, the ignore list, client settings) — a smaller
    feature, but a real one. M1, M2, M3 and the non-crypto half of M5 are the same work either way, so M1 can
    start before this is answered; M4 cannot.
-2. Password default: `verbatim`, or `lock` and force a reset? With no pepper configured on this source the
-   argument for `lock` largely disappears, so `verbatim` is the proposed default.
+2. ~~Password default~~ — built as `verbatim`, with `reset:<password>` and `lock` alongside it.
+   The source configures no pepper, so the argument for forcing resets was never strong.
+2b. ~~Existing account~~ — built as: skipped and named, unless `-force`. The key-diff printing the
+   question mentioned waits for M4, because there is nothing to diff until keys are written.
 3. Should an import into an account that already exists be refused outright, or is `-force` with a printed
    key diff enough?
 4. How far into receipts and notification counters should v1 go, given that rooms may not exist here yet —

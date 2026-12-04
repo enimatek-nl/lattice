@@ -12,6 +12,12 @@ type User struct {
 	Localpart string `json:"localpart" gorm:"uniqueIndex;size:128"`
 	// PasswordHash is a bcrypt hash and is never serialised to clients.
 	PasswordHash string `json:"-" gorm:"size:255"`
+	// PasswordScheme records which input form PasswordHash was made over. Empty is this
+	// server's own: the password as typed. PasswordSchemeSynapse means a hash imported
+	// from a Synapse, which hashes NFKC(password) plus a pepper - so comparing it against
+	// the typed password fails even when the password is right. The first successful login
+	// clears it, which is what lets a deployment stop carrying that pepper.
+	PasswordScheme string `json:"-" gorm:"size:32"`
 	// Admin marks server administrators.
 	Admin bool `json:"admin"`
 	// Deactivated is set when the account was deactivated by its owner.
@@ -31,6 +37,23 @@ type User struct {
 }
 
 // UserRepo is the contract for user storage access.
+// PasswordSchemeSynapse is the value of User.PasswordScheme for a hash that came from a
+// Synapse: bcrypt over NFKC(password) plus the server's pepper. It is the only scheme
+// besides Lattice's own that Lattice knows how to verify, and a hash of any other kind
+// (argon2, legacy pbkdf2) is reported by the importer as needing a password reset rather
+// than attempted.
+const PasswordSchemeSynapse = "synapse"
+
+// PasswordSchemeNFKC is what an imported account carries after its first successful
+// sign-in: the hash is made here, over the NFKC-normalised password, which is the rule the
+// Synapse it came from applied. It stays a marker rather than reverting to the empty value
+// because dropping it would make the account's password spelling-sensitive the moment it was
+// migrated - the person whose accents are stored one way on the old server would find half
+// of their keyboards locked out weeks later, with no log line to say why.
+//
+// Accounts created by this server keep the empty scheme and the behaviour they always had.
+const PasswordSchemeNFKC = "nfkc"
+
 type UserRepo interface {
 	Create(user *User) error
 	GetByID(id string) (*User, error)

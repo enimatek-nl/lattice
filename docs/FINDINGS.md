@@ -2372,3 +2372,33 @@ and that is **correct**. The Client-Server API versions endpoints individually, 
 `/rooms/{id}/threads`, the registration-token validity check, admin) belong there, which is how `routes.go`
 registers them. Synapse's willingness to answer both is its own tolerance, not a requirement, so there is
 no aliasing work to do.
+
+## Findings of 2026-12-04 — copying a password hash is not the same as copying a password
+
+`import-synapse` can carry a Synapse password over, and four things had to be true for that to mean the
+person can sign in afterwards. They are recorded here because each one fails quietly.
+
+- **Synapse hashes `NFKC(password) + pepper`, truncated to 72 bytes** (`synapse/handlers/auth.py`,
+  read 2026-12-04), Lattice the bytes it was given. A `bcrypt.CompareHashAndPassword` of an imported
+  hash against the typed password therefore fails for every account whose server configured a pepper,
+  and for any account whose password contains a character that is not NFKC-stable even when the pepper
+  is empty. The stored string does not say which form it is: `persist.User.PasswordScheme` does.
+- **`$2b$12$…` carries its work factor in the string**, and Go's bcrypt writes `$2a$` while Python's
+  writes `$2b$`; verification accepts both. So the prefix is not worth asserting and the cost is:
+  Lattice's `bcrypt.DefaultCost` is 10, current Synapse installs store 12, and a rewrite that fell
+  back to the default would halve every migrated account's work factor while looking like a migration.
+- **Normalising on the way out is not optional.** Rewriting an imported hash over the raw bytes of one
+  login makes the account's password spelling-sensitive from the day it was migrated — Synapse has
+  always compared the normalised form, so both spellings worked there and one of them stops working
+  weeks later with nothing in the log. A rewritten imported account therefore keeps a scheme marker
+  (`nfkc`) and the rule travels with it. Native accounts keep the empty scheme; a test pins that the
+  NFKC rule does not widen what authenticates them, because that would be a silent change to what a
+  password is on this server.
+- **An account with no hash is a correct refusal, not an error.** `bcrypt` answers an empty hash with
+  "hashed secret too short", which reached the client as a 500; `-password lock` and a Synapse account
+  without a password now both get `M_FORBIDDEN`.
+
+The pepper is a **migration setting, not a deployment one**: each imported account rewrites its own
+hash on its first successful sign-in, so once no account carries the `synapse` scheme,
+`-synapse-pepper` / `LATTICE_SYNAPSE_PEPPER` can be removed. `-verify` is planned to report how many
+are left.

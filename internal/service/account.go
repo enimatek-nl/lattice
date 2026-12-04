@@ -229,6 +229,18 @@ func (s *Service) localUser(identifier string) (*persist.User, error) {
 
 // verifyPassword compares a candidate password with the stored hash.
 func (s *Service) verifyPassword(account *persist.User, password string) error {
+	switch account.PasswordScheme {
+	case persist.PasswordSchemeSynapse:
+		return s.verifyImportedPassword(account, password)
+	case persist.PasswordSchemeNFKC:
+		return s.verifyNormalisedPassword(account, password)
+	}
+	if account.PasswordHash == "" {
+		// An account with no password - imported with -password lock, or one whose Synapse
+		// never had one - signs in another way or not at all. bcrypt answers this comparison
+		// with "hash too short", which would be a 500 about a correct refusal.
+		return matrix.ErrForbidden("invalid credentials")
+	}
 	if err := bcrypt.CompareHashAndPassword([]byte(account.PasswordHash), []byte(password)); err != nil {
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 			return matrix.ErrForbidden("invalid credentials")

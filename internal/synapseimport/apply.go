@@ -1,0 +1,335 @@
+package synapseimport
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/enimatek-nl/lattice/internal/matrix"
+	"github.com/enimatek-nl/lattice/internal/persist"
+)
+
+// The writing half of an import: what the source says about an account, turned into rows on
+// this homeserver. docs/IMPORT-PLAN.md numbers the steps; this file covers M2 (the account
+// and its profile) and M3 (the password they already type), and the sections after that are
+// not here yet - which is reported as such rather than left as a silent gap.
+
+// PasswordMode is what an import does with an account's password.
+type PasswordMode int
+
+const (
+	// PasswordVerbatim carries the stored hash over and marks it as a Synapse hash, so the
+	// login path checks it the way the server that made it did. This is the default: it is
+	// the difference between "moving" and "everyone chooses a new password on a new server".
+	PasswordVerbatim PasswordMode = iota
+	// PasswordReset sets a given password in this server's own form, for an operator who
+	// would rather not carry the source's pepper in a server's environment at all.
+	PasswordReset
+	// PasswordLock imports everything except a usable password, and tells the person so.
+	// Better than a login that fails forever with a message blaming them.
+	PasswordLock
+)
+
+// ParsePasswordMode reads the -password flag: verbatim, reset:<password>, or lock.
+func ParsePasswordMode(value string) (PasswordMode, string, error) {
+	switch {
+	case value == "" || value == "verbatim":
+		return PasswordVerbatim, "", nil
+	case value == "lock":
+		return PasswordLock, "", nil
+	case strings.HasPrefix(value, "reset:"):
+		password := strings.TrimPrefix(value, "reset:")
+		if strings.TrimSpace(password) == "" {
+			return PasswordVerbatim, "", errors.New("-password reset: needs a password after the colon")
+		}
+		return PasswordReset, password, nil
+	default:
+		return PasswordVerbatim, "", fmt.Errorf("-password wants verbatim, lock, or reset:<password>, got %q", value)
+	}
+}
+
+// String names the mode for a report.
+func (m PasswordMode) String() string {
+	switch m {
+	case PasswordReset:
+		return "reset"
+	case PasswordLock:
+		return "lock"
+	default:
+		return "verbatim"
+	}
+}
+
+// AccountRow is one account as its own row holds it, profile included. The password hash is
+// here because the password section needs it; nothing below prints it.
+type AccountRow struct {
+	MXID         string
+	Localpart    string
+	Admin        bool
+	Deactivated  bool
+	Guest        bool
+	CreatedMS    int64
+	DisplayName  string
+	AvatarURL    string
+	PasswordHash string
+	PasswordKind string
+	// Erased is the guard that runs before anything else about an account: someone in
+	// erased_users asked the old server to forget them, and carrying that account over would
+	// undo the one thing they asked for.
+	Erased bool
+}
+
+// AccountRow reads one account's own row and its profile.
+func (s *Source) AccountRow(mxid string) (AccountRow, error) {
+	row := AccountRow{MXID: mxid}
+	_, after, _ := strings.Cut(mxid, ":")
+	row.Localpart = strings.TrimPrefix(strings.TrimSuffix(mxid, ":"+after), "@")
+
+	columns, err := s.Columns("users")
+	if err != nil {
+		return row, err
+	}
+	selected := []string{"name", "password_hash"}
+	for _, optional := range []string{"admin", "deactivated", "is_guest", "creation_ts"} {
+		if hasString(columns, optional) {
+			selected = append(selected, optional)
+		} else {
+			selected = append(selected, "null as "+optional)
+		}
+	}
+	var (
+		admin, deactivated, guest, created sql.NullInt64
+		hash                               string
+	)
+	err = s.db.QueryRow(`select `+strings.Join(selected, ", ")+` from users where name = ?`, mxid).
+		Scan(&row.MXID, &hash, &admin, &deactivated, &guest, &created)
+	if err != nil {
+		return row, fmt.Errorf("reading the account %s from %s: %w", mxid, s.path, explainOpen(err))
+	}
+	row.PasswordHash = hash
+	row.PasswordKind = PasswordKind(hash)
+	row.Admin, row.Deactivated, row.Guest = admin.Int64 != 0, deactivated.Int64 != 0, guest.Int64 != 0
+	row.CreatedMS = created.Int64 * 1000 // users.creation_ts counts seconds, everything else here counts milliseconds
+
+	if err := s.db.QueryRow(`select displayname, avatar_url from profiles where user_id = ?`, mxid).
+		Scan(&row.DisplayName, &row.AvatarURL); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return row, fmt.Errorf("reading the profile of %s: %w", mxid, explainOpen(err))
+	}
+
+	if ok, err := s.TableExists("erased_users"); err != nil {
+		return row, err
+	} else if ok {
+		var erased int
+		if err := s.db.QueryRow(`select count(*) from erased_users where user_id = ?`, mxid).Scan(&erased); err != nil {
+			return row, fmt.Errorf("asking %s whether %s was erased: %w", s.path, mxid, explainOpen(err))
+		}
+		row.Erased = erased > 0
+	}
+	return row, nil
+}
+
+// Target is the homeserver an import writes to, and the choices the operator made about it.
+type Target struct {
+	DB         *persist.Database
+	ServerName string
+	// Sections are the sections this run writes. A section the operator asked for that this
+	// build cannot write is reported, not ignored: a run that quietly skipped the key
+	// material would be the migration lying the plan exists to prevent.
+	Sections []string
+	Password PasswordMode
+	// ResetPassword is the password to set when Password is PasswordReset.
+	ResetPassword string
+	// Force lets a run update an account this server already holds. Without it an existing
+	// account is left alone, because whose keys win is not a question a tool should answer
+	// by default.
+	Force bool
+	// ServerNameMatchesSource is set by the caller; writing is refused when it is not, since
+	// the identity of an account is its MXID and a takeover is the only case where the
+	// source's rows are the same identity as this server's.
+	ServerNameMatchesSource bool
+}
+
+// AccountResult is what happened to one account.
+type AccountResult struct {
+	MXID      string   `json:"mxid"`
+	Localpart string   `json:"localpart"`
+	Written   []string `json:"written,omitempty"`
+	Skipped   []string `json:"skipped,omitempty"`
+	// Created distinguishes a new account from an existing one touched by -force.
+	Created bool `json:"created"`
+}
+
+// Apply writes the selected sections for each account. It returns one result per account and
+// an error only for the whole run - a per-account problem is a skipped section with a
+// reason, because an operator migrating six accounts should get five migrated and a clear
+// sentence about the sixth, not a rollback and a guess.
+func (t *Target) Apply(rows []AccountRow) ([]AccountResult, error) {
+	if !t.ServerNameMatchesSource {
+		return nil, errors.New("this server does not serve the source's domain: an import writes accounts under this server's own name, so the takeover has to be decided before anything is written")
+	}
+	var results []AccountResult
+	for _, row := range rows {
+		result, err := t.applyOne(row)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+// applyOne writes one account, honouring the selected sections.
+func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
+	result := AccountResult{MXID: row.MXID, Localpart: row.Localpart}
+	localpart := strings.ToLower(row.Localpart)
+
+	if row.Erased {
+		result.Skipped = append(result.Skipped,
+			"everything: the source lists this account in erased_users, and importing it would undo that request")
+		return result, nil
+	}
+	if !matrix.ValidLocalpart(localpart) {
+		result.Skipped = append(result.Skipped,
+			"everything: the name is not one this server can hold (lower case letters, numbers, dot, dash, underscore, equals, slash)")
+		return result, nil
+	}
+	if !t.writes("identity") && !t.writes("password") {
+		result.Skipped = append(result.Skipped, "everything: neither identity nor password is in the selected sections")
+		return result, nil
+	}
+
+	existing, err := t.DB.UserRepo.GetByLocalpart(localpart)
+	if err != nil && !persist.IsNotFound(err) {
+		return result, fmt.Errorf("looking for @%s on this server: %w", localpart, err)
+	}
+	created := persist.IsNotFound(err)
+
+	if !created && !t.Force {
+		result.Skipped = append(result.Skipped,
+			"everything: this server already holds @"+localpart+" and -force was not given (whose values win is not a default)")
+		return result, nil
+	}
+
+	user := existing
+	if created {
+		user = &persist.User{
+			ID:        matrix.UserMxid(localpart, t.ServerName),
+			Localpart: localpart,
+		}
+		if row.CreatedMS > 0 {
+			user.Model.CreatedAt = time.UnixMilli(row.CreatedMS)
+		}
+	}
+
+	if t.writes("identity") {
+		user.Admin = row.Admin
+		user.Deactivated = row.Deactivated
+		user.Guest = row.Guest
+		result.Written = append(result.Written, "identity")
+	}
+
+	if t.writes("password") {
+		switch t.Password {
+		case PasswordLock:
+			user.PasswordHash, user.PasswordScheme = "", ""
+			result.Written = append(result.Written, "password (locked: no usable password, the person has to reset it)")
+		case PasswordReset:
+			hash, err := bcrypt.GenerateFromPassword([]byte(t.ResetPassword), bcrypt.DefaultCost)
+			if err != nil {
+				return result, fmt.Errorf("hashing the replacement password for @%s: %w", localpart, err)
+			}
+			user.PasswordHash, user.PasswordScheme = string(hash), ""
+			result.Written = append(result.Written, "password (replaced with the -password reset value)")
+		default:
+			if !strings.HasPrefix(row.PasswordKind, "bcrypt") {
+				result.Skipped = append(result.Skipped,
+					"password: the source stores "+row.PasswordKind+" and Lattice verifies bcrypt, so this account needs -password reset:<new>")
+			} else if row.PasswordHash == "" {
+				result.Skipped = append(result.Skipped, "password: the source stores none")
+			} else {
+				user.PasswordHash = row.PasswordHash
+				// The marker is what lets the login path check a hash made over
+				// NFKC(password) plus a pepper, and it is cleared on the first successful
+				// login so the pepper can leave the deployment.
+				user.PasswordScheme = persist.PasswordSchemeSynapse
+				result.Written = append(result.Written, "password (verbatim as "+row.PasswordKind+", rewritten on first sign-in)")
+			}
+		}
+	}
+
+	if created {
+		if err := t.DB.UserRepo.Create(user); err != nil {
+			return result, fmt.Errorf("creating @%s: %w", localpart, err)
+		}
+		result.Created = true
+	} else if err := t.DB.UserRepo.Save(user); err != nil {
+		return result, fmt.Errorf("updating @%s: %w", localpart, err)
+	}
+
+	if t.writes("identity") {
+		profile, err := t.applyProfile(user.ID, row)
+		if err != nil {
+			return result, err
+		}
+		if profile != "" {
+			result.Written = append(result.Written, "profile ("+profile+")")
+		}
+	}
+	for _, section := range t.unbuiltSections() {
+		result.Skipped = append(result.Skipped, section+": this build has not written that section yet (docs/IMPORT-PLAN.md numbers them)")
+	}
+	return result, nil
+}
+
+// applyProfile writes the display name and avatar the source holds, skipping whichever are
+// empty rather than erasing what this server may already have.
+func (t *Target) applyProfile(userID string, row AccountRow) (string, error) {
+	var written []string
+	if row.DisplayName != "" {
+		if err := t.DB.ProfileRepo.Set(userID, "displayname", row.DisplayName); err != nil {
+			return "", fmt.Errorf("storing the display name of %s: %w", userID, err)
+		}
+		written = append(written, "display name")
+	}
+	if row.AvatarURL != "" {
+		if err := t.DB.ProfileRepo.Set(userID, "avatar_url", row.AvatarURL); err != nil {
+			return "", fmt.Errorf("storing the avatar of %s: %w", userID, err)
+		}
+		written = append(written, "avatar")
+	}
+	return strings.Join(written, ", "), nil
+}
+
+// writes reports whether a section is selected.
+func (t *Target) writes(section string) bool {
+	for _, selected := range t.Sections {
+		if selected == section {
+			return true
+		}
+	}
+	return false
+}
+
+// builtSections are the ones this build can write; the plan numbers the rest.
+var builtSections = map[string]bool{"identity": true, "password": true}
+
+// PendingSections lists the selected sections this build cannot write yet, in the order the
+// operator asked for them. It is exported because the command says it to the operator after
+// a run, and a section silently missing from that sentence is exactly how a migration ends
+// up looking finished.
+func PendingSections(selected []string) []string {
+	var pending []string
+	for _, section := range selected {
+		if !builtSections[section] {
+			pending = append(pending, section)
+		}
+	}
+	return pending
+}
+
+// unbuiltSections is the target's own view of the same list.
+func (t *Target) unbuiltSections() []string { return PendingSections(t.Sections) }

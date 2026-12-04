@@ -91,6 +91,8 @@ func main() {
 			"comma separated server=URL pairs that pin where a peer is reached, bypassing well-known delegation; for tunnels and tests")
 		federationAdvertise = flag.String("federation-advertise", "",
 			"host:port published under /.well-known/matrix/server as where peers reach this server, including for its signing key; empty means the server name, which means port 8448")
+		synapsePepper = flag.String("synapse-pepper", "",
+			"the pepper the imported Synapse password hashes were made with; needed until every imported account has signed in once")
 		keyPerspectives = flag.String("key-perspectives", "matrix.org",
 			"comma separated key servers asked for the signing keys of a peer that cannot publish its own, which is how a room holding events from a homeserver that has since been renamed or deleted can still be verified; empty refuses such rooms")
 		tlsCert = flag.String("tls-cert", "",
@@ -164,6 +166,7 @@ func main() {
 		service.WithRegistrationSecrets(splitList(*registrationSecrets)...),
 		service.WithPublicBaseURL(*publicBaseURL),
 		service.WithFederation(*federationOn),
+		service.WithSynapsePasswordPepper(*synapsePepper),
 	)
 	if err != nil {
 		log.Fatalf("starting service: %v", err)

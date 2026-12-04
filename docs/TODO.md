@@ -138,20 +138,24 @@ the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto 
 identity there (signed material cannot cross, and the feature is password + profile + push + filters +
 unsigned account data).
 
-**M1 of the import plan is built, on branch `import-synapse`.** `lattice import-synapse -source
-<copy of homeserver.db> -all -dry-run` reports a Synapse's accounts and writes nothing: read-only
-handle enforced by SQLite, a catalog probe instead of a remembered schema, a per-account table of
-section counts, the secret-storage types each account holds, the positions the source published
-(device-list 1211 here), and a drop report that names what will not arrive with its reason. Run
-against a consistent copy of the real Synapse on genius: six accounts, source byte-identical
-afterwards, target path left uncreated. New code lives in `internal/synapseimport` (reading) and
-`internal/cli/import_synapse.go` (the command), the fixture builder in `tests/fixtures/synapse.go`
-takes `OmitTables` so "a source missing tables" is a tested case rather than an assumption, and the
-tests are in `tests/unit/synapseimport_test.go` and `tests/compat/import_synapse_test.go`. Two real
-schema findings came out of the run and are pinned by tests: `stream_positions` names its value
-`stream_id` (the importer tries `stream_id`, `id`, `pos`, `value`), and `user_filters` stores the
-localpart in older rows and the full id in newer ones — counting by MXID alone reported zero filters
-to a user who has 8. M2 (the account and its profile) is next on that branch.
+**The import plan is three steps in, on branch `import-synapse`: M1 (the report), M2 (the account and
+its profile) and M3 (the password).** `lattice import-synapse -source <copy> -user|-all [-dry-run]
+[-password verbatim|reset:<pw>|lock] [-force] [-yes]` reports a Synapse's accounts and then, in a
+takeover, writes the ready sections: identity flags, creation timestamp, display name and avatar, and
+the password hash marked as a Synapse hash so the login path checks it in the form Synapse made it
+(`NFKC(password) + pepper`, rewritten on first sign-in at the *source's* bcrypt cost). Two markers on
+`persist.User.PasswordScheme` do the work — `synapse` while a pepper is needed, `nfkc` afterwards so a
+migrated password does not become spelling-sensitive — and a test pins that the NFKC rule does not
+widen what authenticates an account Lattice created itself. Writes need a takeover
+(`-server-name` = the source's domain); an existing account is skipped unless `-force`; an account in
+`erased_users` is skipped before anything else about it; a fresh `-db` path is created, which is the
+setup path. Rehearsed against the real Synapse into a **throwaway** database (production untouched,
+copy and throwaway deleted afterwards): `@tokbot:matrix.enimatek.nl created: identity, password
+(verbatim as bcrypt cost 12, rewritten on first sign-in)`. Next is M4: devices, device keys,
+cross-signing keys with their signatures merged into the key JSON, and the stream positions —
+including making this server's outbound device-list position start above the **1211** that source
+published, which is the failure mode where the import is locally complete and invisible to peers.
+
 
 **How to work here** (unchanged, and `docs/FINDINGS.md` has the long version): one commit per coherent
 thing with a message that says *why*; tests in `tests/compat`, `tests/federation`, `tests/unit` — never

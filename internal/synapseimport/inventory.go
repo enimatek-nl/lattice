@@ -25,8 +25,8 @@ type Section struct {
 
 // Sections lists the parts of an account, in the order an operator reads them.
 var Sections = []Section{
-	{Name: "identity", Summary: "the account itself, its flags and its profile"},
-	{Name: "password", Summary: "the stored hash, verified against the source's form"},
+	{Name: "identity", Summary: "the account itself, its flags and its profile", Ready: true},
+	{Name: "password", Summary: "the stored hash, verified against the source's form", Ready: true},
 	{Name: "devices", Summary: "device ids, display names and last activity"},
 	{Name: "keys", Summary: "device keys, one-time keys, fallback keys, cross-signing keys and signatures"},
 	{Name: "backup", Summary: "server-side key backup versions and their stored sessions"},
@@ -114,6 +114,10 @@ type Inventory struct {
 		Name   string `json:"name"`
 		Exists bool   `json:"exists"`
 	} `json:"target"`
+
+	// DryRun marks a run that reported and wrote nothing, which is what -dry-run promises
+	// and what an operator rerunning a command needs to see before anything else.
+	DryRun bool `json:"dry_run"`
 
 	Tables      []TableState     `json:"tables"`
 	Accounts    []AccountDetails `json:"accounts"`
@@ -516,8 +520,8 @@ func (i *Inventory) WriteText(out io.Writer) {
 	} else {
 		sayText(out, "         accounts of more than one domain, or none\n")
 	}
-	if !i.BuildWrites {
-		sayText(out, "\n         REPORT ONLY: this build reads the source and writes nothing.\n")
+	if i.DryRun {
+		sayText(out, "\n         DRY RUN: this run reports and writes nothing.\n")
 	}
 
 	say(out, "\nsections   %d accounts\n", len(i.Accounts))
@@ -528,9 +532,7 @@ func (i *Inventory) WriteText(out io.Writer) {
 		}
 		say(out, "  %s %-9s %s\n", marker, section.Name, section.Summary)
 	}
-	if !i.BuildWrites {
-		sayText(out, "  (w marks a section this build writes; none do yet)\n")
-	}
+	sayText(out, "  (w marks a section this build writes; the rest are reported, not written)\n")
 
 	if len(i.Accounts) > 0 {
 		sayText(out, "\nper account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok\n")

@@ -182,6 +182,10 @@ func (s *Service) ChangePassword(ctx context.Context, userID, deviceID, oldPassw
 		return matrix.ErrInternal(err)
 	}
 	user.PasswordHash = string(hash)
+	// A reset password is hashed here, so it is no longer a Synapse hash: leaving the scheme
+	// set would have the login path apply a pepper to a hash that never had one, and the
+	// account could not sign in with the password it had just chosen.
+	user.PasswordScheme = ""
 	if err := s.db.UserRepo.Save(user); err != nil {
 		return matrix.ErrInternal(err)
 	}

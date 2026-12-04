@@ -44,6 +44,9 @@ type Service struct {
 	// to https:// plus the server name, which is wrong whenever clients reach
 	// the server through a proxy or a tunnel.
 	publicBaseURL string
+	// synapsePepper is the pepper of the Synapse an imported password hash was made with;
+	// internal/service/password.go explains why a hash needs to know that.
+	synapsePepper string
 	// uiaMu guards the in-memory User-Interactive Auth sessions, which remember
 	// the stages a client has already completed.
 	uiaMu       sync.Mutex
