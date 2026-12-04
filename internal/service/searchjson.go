@@ -261,7 +261,7 @@ func (s *Service) searchContext(ctx context.Context, params SearchSpecParams, ev
 		if limit == 0 {
 			return []matrix.Object{}, nil
 		}
-		rows, err := s.db.EventRepo.History(event.RoomID, event.StreamPos, dir, limit, 0)
+		rows, err := s.db.EventRepo.History(event.RoomID, event.StreamPos, dir, limit, 0, false)
 		if err != nil {
 			return nil, matrix.ErrInternal(err)
 		}

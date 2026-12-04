@@ -2266,3 +2266,45 @@ What is worth keeping from the experiment is the part that cost nothing: the run
 that had been waiting weeks for a container engine, corrected one claim in the other direction, and
 turned up a federation name we had not measured in two weeks. A suite does not have to run on every
 commit to have been worth running.
+
+## Findings of 2026-12-04 — a token names an event, and the two directions read it differently
+
+`/messages` had a rule it had never written down, and the two open items about it — `TestLeftRoomFixture`
+being "one check away" and "token inclusivity is worth a pass" — turned out to be the same rule. The
+sentence now pinned in code and tests: **a token names an event; a backward walk starts at that event,
+a forward walk starts past it.**
+
+The reason is the token a client actually holds. A `/sync` `next_batch` sits on the newest event the
+client has been given, and `dir=b&from=that` asks what happened around here. Treating the token as
+already read starts the answer one event too old, so the room replies "anything but here" — which is
+exactly what Complement's departed member catches: their page of three is their own leave event plus
+the two messages before it, and their own leave is the newest thing they are entitled to see. Forward
+from the same token is the mirror: past it, into events that `joined` history visibility then hides
+from them, so the page is empty.
+
+Writing the rule exposed a second bug, on the minting side rather than the reading side. A forward
+`end` had been issued as *position of the last event + 1* — a cut, not an event — and a cut and an
+event are the same number whenever an event sits there. Two messages in one room written back to back
+do sit there, and the next page walked past them: a six-message room, paged forward two at a time,
+returned four of six, with every token in the walk looking continuous. `TestForwardPagesLeaveNoHole`
+counts it now.
+
+The asymmetry in what a page hands out follows from the rule and is the part worth remembering. A
+backward page names **the event just beyond its oldest** — which the walk already read, since it fetches
+one row more than the page can carry to know whether the room has ended — because walking on from that
+token lands on it. A forward page names **its own last event**, because walking forward from a token
+means past it. The two cursors are deliberately different shapes, and each is what its own direction
+needs to continue without repeating or losing an event. `/context`'s `start` and `end` were doing the
+same arithmetic as the forward page and are fixed the same way, with the older block now also fetching
+the one row beyond so its `start` names something real.
+
+Two tests moved with the semantics rather than being loosened. `TestMessagesWindow` had pinned
+"`from` is exclusive and `to` inclusive in both directions" — the `from` half of that claim was the bug,
+so the window between a page's own two tokens now carries the event at `from` as well, and nothing
+older than `to`. Both reasons sit above the assertions.
+
+Nothing about the graph walk changed: tokens still name stream positions, the cut is still taken at the
+event's graph position, and `notBefore` (the far bound) stays inclusive because it names the event a
+window was asked to stop at. The repository method grew one honest parameter — `includeFrom`, honoured
+only where it can mean something — rather than a second query or a convention about `+1` that the next
+caller would have to rediscover.

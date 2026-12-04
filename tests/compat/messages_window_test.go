@@ -10,8 +10,12 @@ import (
 // window; a page that ignores the far end hands the client the rest of the room as well, and a
 // client that asked for one stretch of history to render is given the room instead.
 //
-// The far bound pairs with the cursor the page itself reports: a page's `end` names the boundary it
-// consumed, so asking for a window up to that boundary yields that page and nothing beyond it.
+// Both ends of the window are inclusive, which is what the two tokens are for: `from` names the
+// event the walk starts at — a `/sync` token sits on the newest event the client holds, and a
+// backward page that skipped it would answer "anything but here" — and `to` names the event it
+// stops at. The cursor that pairs with the far bound is the event just past the page, so asking for
+// the window between the page's own two tokens yields the page, the event at `from`, and nothing
+// older than `to`.
 func TestMessagesWindow(t *testing.T) {
 	server := NewServer(t)
 	alice := server.Register("alice", "wonderland")
@@ -42,13 +46,18 @@ func TestMessagesWindow(t *testing.T) {
 		"/_matrix/client/v3/rooms/"+roomID+"/messages?dir=b&from="+next+"&to="+window.End+"&limit=50",
 		alice.Token, nil, http.StatusOK)
 	ids := chunkIDs(string(same.Raw))
-	for _, want := range []string{first, second} {
+	for _, want := range []string{first, second, third} {
 		if !containsID(ids, want) {
 			t.Errorf("the window %s..%s is missing %s: %s", window.Start, window.End, want, same.Raw)
 		}
 	}
-	if containsID(ids, third) {
-		t.Errorf("the window ran past its far bound and returned %s: %s", third, same.Raw)
+	// The third of the three is the event the token names, and it is inside the window now. The
+	// check this replaces pinned the opposite reading — that `from` had already been read — and that
+	// reading is what left a client paging from its sync position unable to see the newest event of
+	// the answer. See TestBackwardPageStartsAtTheEventItsTokenNames.
+	if len(ids) != 3 {
+		t.Errorf("the window %s..%s carried %d events, want the three of the room and none of the state below it: %s",
+			window.Start, window.End, len(ids), same.Raw)
 	}
 
 	// Without the far bound the same walk keeps going past it.

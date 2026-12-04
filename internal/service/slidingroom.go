@@ -249,7 +249,7 @@ func (s *Service) slidingWindow(ctx context.Context, roomID, userID string, limi
 	if whole {
 		// The whole window is what the client widened to, so whether it reaches back to the
 		// beginning is a question about the room, which the caller already knows the answer to.
-		rows, err := s.db.EventRepo.History(roomID, 0, "b", limit, 0)
+		rows, err := s.db.EventRepo.History(roomID, 0, "b", limit, 0, false)
 		if err != nil {
 			return nil, false, matrix.ErrInternal(err)
 		}
@@ -259,7 +259,7 @@ func (s *Service) slidingWindow(ctx context.Context, roomID, userID string, limi
 	// Read the newest events before the horizon and keep the ones that came after it: the
 	// window has to be capped, and capping it from the wrong end would send the oldest news
 	// of a busy room and drop the newest.
-	rows, err := s.db.EventRepo.History(roomID, 0, "b", limit+slidingReadAhead, 0)
+	rows, err := s.db.EventRepo.History(roomID, 0, "b", limit+slidingReadAhead, 0, false)
 	if err != nil {
 		return nil, false, matrix.ErrInternal(err)
 	}
@@ -485,7 +485,7 @@ func (s *Service) slidingStateEvent(row *persist.RoomState) (matrix.Event, error
 // look at the room's recent events of its own: a client that asked for no timeline still has to
 // be told that state it holds is gone.
 func (s *Service) slidingRedactions(roomID string, from uint64) (map[string]bool, error) {
-	rows, err := s.db.EventRepo.History(roomID, 0, "b", slidingReadAhead, 0)
+	rows, err := s.db.EventRepo.History(roomID, 0, "b", slidingReadAhead, 0, false)
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}

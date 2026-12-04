@@ -251,7 +251,12 @@ type EventRepo interface {
 	// is the exclusive stream position of the event to start at; the walk itself
 	// goes through the graph, so an event that arrived late but sits early in the
 	// room is walked early.
-	History(roomID string, from uint64, dir string, limit int, notBefore uint64) ([]*Event, error)
+	// History walks a room's graph from a stream position, oldest-side or newest-side first.
+	// includeFrom decides what the position the token names is: when it is set, that event is the
+	// first row of a backward page (a /messages, whose token is the newest thing the client holds);
+	// when it is not, the page starts on the far side of it (a neighbour block, asked *around* an
+	// event it already has). A forward page starts past the token either way.
+	History(roomID string, from uint64, dir string, limit int, notBefore uint64, includeFrom bool) ([]*Event, error)
 	// TopoPositionsOf lists the graph positions held for these events, skipping
 	// the ones this server does not hold. A caller counting where a new event
 	// belongs asks its predecessors that question.
@@ -439,18 +444,32 @@ func hiddenFromTimeline(q *gorm.DB) *gorm.DB {
 // A token that names no event of this room - a sync token, or the `end` of a room this server
 // knows nothing newer about - has no graph position to speak of, and then the arrival bound is
 // all there is and does the right thing: the newest events of the room, newest first.
-func (r *EventRepoImpl) History(roomID string, from uint64, dir string, limit int, notBefore uint64) ([]*Event, error) {
+//
+// includeFrom moves that cut by one event, and only in the direction that can ask for it. A
+// backward page whose token names the newest event the reader holds has to start *at* it - a
+// client paging from a `/sync` position is asking what happened around here, and dropping the
+// event at the token answers "anything but here". A forward walk ignores the flag: forward from a
+// token means past it. `notBefore`, the far bound, is inclusive either way: it names the event a
+// window was asked to stop at, and a window that loses its far edge leaves a hole in the room.
+func (r *EventRepoImpl) History(roomID string, from uint64, dir string, limit int, notBefore uint64, includeFrom bool) ([]*Event, error) {
 	var events []*Event
 	q := hiddenFromTimeline(r.db.Where("room_id = ?", roomID))
 	if from > 0 {
+		// Which way the page runs chooses the comparison; includeFrom chooses whether the event the
+		// token names falls on this side of the cut or the other. A forward walk is never inclusive:
+		// a reader with a token holds that event already, and asking forward means what is next.
+		comparison := " < "
+		if dir == "f" {
+			comparison = " > "
+		} else if includeFrom {
+			comparison = " <= "
+		}
 		if anchor, ok := r.topoOfStreamPos(roomID, from); ok {
-			if dir == "f" {
-				q = q.Where("topo_pos > ?", anchor)
-			} else {
-				q = q.Where("topo_pos < ?", anchor)
-			}
+			q = q.Where("topo_pos"+comparison+"?", anchor)
 		} else if dir == "f" {
 			q = q.Where("stream_pos > ?", from)
+		} else if includeFrom {
+			q = q.Where("stream_pos <= ?", from)
 		} else {
 			q = q.Where("stream_pos < ?", from)
 		}

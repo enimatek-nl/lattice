@@ -46,9 +46,15 @@ type HistoryResult struct {
 
 // History returns a page of room events around a pagination token.
 //
-// Tokens are stream positions; "b" walks backwards from the token and "f"
-// forwards. The end token always refers to the boundary that was consumed, so
-// clients can page without skipping or repeating events.
+// A token names an event, and the two directions read that name differently: "b" starts *at* the
+// event the token names and walks older, "f" starts past it and walks newer. The reading matters
+// most for the token a client actually has, a `/sync` position, which sits on the newest event the
+// client holds: a backward page that treated it as already read would begin one event too old and
+// never show the event the question was about.
+//
+// Each direction then hands back the cursor its own rule needs, which is what keeps a walk from
+// repeating or losing an event: a backward page names the event just beyond its oldest (walking on
+// from it lands on it), a forward page names its own newest (walking on from it starts after).
 func (s *Service) History(ctx context.Context, params HistoryParams) (*HistoryResult, error) {
 	if err := s.RequireReadable(ctx, params.RoomID, params.UserID); err != nil {
 		return nil, err
@@ -76,12 +82,19 @@ func (s *Service) History(ctx context.Context, params HistoryParams) (*HistoryRe
 	// The walk asks for one event more than the page can carry. That extra row is never shown;
 	// it is how the answer knows whether anything lies beyond the page, which is the difference
 	// between a token to page on with and a page that has run out of room.
-	events, err := s.db.EventRepo.History(params.RoomID, from, dir, limit+1, notBefore)
+	events, err := s.db.EventRepo.History(params.RoomID, from, dir, limit+1, notBefore, dir == "b")
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}
 	hasMore := len(events) > limit
+	// `beyond` is the event the walk touched to learn the page was full, and did not show. It is the
+	// event on the far side of the page, which makes it exactly the cursor a backward walk hands out:
+	// walking on from it lands on it, so the next page begins where this one stopped, neither earlier
+	// (a repeated event) nor later (a skipped one). A forward page cannot hand it out - walking
+	// forward from a token means past it - so that direction names its own last event instead.
+	var beyond *persist.Event
 	if hasMore {
+		beyond = events[limit]
 		events = events[:limit]
 	}
 	// MSC2675: which events of the window the user may see depends on when they were in the
@@ -169,12 +182,12 @@ func (s *Service) History(ctx context.Context, params HistoryParams) (*HistoryRe
 	if dir == "b" {
 		result.Start = s.Token(events[0].StreamPos)
 		if hasMore {
-			result.End = s.Token(events[len(events)-1].StreamPos)
+			result.End = s.Token(beyond.StreamPos)
 		}
 	} else {
 		result.Start = s.Token(events[0].StreamPos)
 		if hasMore {
-			result.End = s.Token(events[len(events)-1].StreamPos + 1)
+			result.End = s.Token(events[len(events)-1].StreamPos)
 		}
 	}
 
@@ -310,11 +323,18 @@ func (s *Service) EventContext(ctx context.Context, roomID, eventID, userID stri
 	if limit <= 0 || limit > 100 {
 		limit = 10
 	}
-	before, err := s.db.EventRepo.History(roomID, center.StreamPos, "b", limit, 0)
+	// The neighbourhood asks for one event more than it shows in the older direction, for the same
+	// reason /messages does: the event just past the block is the cursor to hand out, and naming
+	// anything else either repeats an event or loses one.
+	beforeRows, err := s.db.EventRepo.History(roomID, center.StreamPos, "b", limit+1, 0, false)
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}
-	after, err := s.db.EventRepo.History(roomID, center.StreamPos, "f", limit, 0)
+	var beforeBeyond *persist.Event
+	if len(beforeRows) > limit {
+		beforeBeyond, beforeRows = beforeRows[limit], beforeRows[:limit]
+	}
+	after, err := s.db.EventRepo.History(roomID, center.StreamPos, "f", limit, 0, false)
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}
@@ -326,6 +346,7 @@ func (s *Service) EventContext(ctx context.Context, roomID, eventID, userID stri
 	if err != nil {
 		return nil, err
 	}
+	before := beforeRows
 	// The neighbour blocks are history and follow the room's decision about when it opened.
 	before, _ = gate.keepReadable(before)
 	after, _ = gate.keepReadable(after)
@@ -357,15 +378,19 @@ func (s *Service) EventContext(ctx context.Context, roomID, eventID, userID stri
 	if err := s.annotateThreads(roomID, userID, result.EventsAfter); err != nil {
 		return nil, err
 	}
-	if len(before) > 0 {
+	if beforeBeyond != nil {
+		result.Start = s.Token(beforeBeyond.StreamPos)
+	} else if len(before) > 0 {
 		result.Start = s.Token(before[len(before)-1].StreamPos)
 	} else {
 		result.Start = s.Token(center.StreamPos)
 	}
 	if len(after) > 0 {
-		result.End = s.Token(after[len(after)-1].StreamPos + 1)
+		// Forward from a token means past it, so the cursor is the newest event the block carries -
+		// naming the one after it instead walked straight past that event.
+		result.End = s.Token(after[len(after)-1].StreamPos)
 	} else {
-		result.End = s.Token(center.StreamPos + 1)
+		result.End = s.Token(center.StreamPos)
 	}
 	return result, nil
 }

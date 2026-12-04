@@ -521,7 +521,7 @@ func (s *Service) holeEdges(ctx context.Context, roomID string) []string {
 	if ctx.Err() != nil {
 		return nil
 	}
-	rows, err := s.db.EventRepo.History(roomID, 0, "b", gapFillScan, 0)
+	rows, err := s.db.EventRepo.History(roomID, 0, "b", gapFillScan, 0, false)
 	if err != nil {
 		return nil
 	}
