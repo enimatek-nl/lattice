@@ -462,6 +462,82 @@ func TestAPeerCanReadTheGraphBehindAnEvent(t *testing.T) {
 	}
 }
 
+// TestAPeerReadsOneEventByID pins the answer of GET /_matrix/federation/v1/event/{eventID}
+// to the fields the specification names. They are all Required, and a peer needs every one:
+// it is the read that completes an auth chain or a graph it was handed pieces of, so an
+// answer a strict reader cannot parse costs the peer the judgement it was building, and it
+// costs it on the side of the sender - the event it was sent stays refused.
+func TestAPeerReadsOneEventByID(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "wonderland")
+	bob := two.register("bob", "wonderland")
+	roomID := one.createRoom(alice, map[string]any{"preset": "public_chat"})
+	if got := joinVia(two, bob, roomID, one.name); got.Status != http.StatusOK {
+		t.Fatalf("%s could not join %s: %d %s", bob.UserID, roomID, got.Status, got.Raw)
+	}
+	message := one.send(alice, roomID, "one event, asked by name")
+
+	got := federationGET(t, two, one, "/_matrix/federation/v1/event/"+message)
+	if got.Status != http.StatusOK {
+		t.Fatalf("%s asking %s for %s: %d %s", two.name, one.name, message, got.Status, got.Raw)
+	}
+	if got.stringField("origin") != one.name {
+		t.Errorf("the answer names %q as its origin, want the answering server %s",
+			got.stringField("origin"), one.name)
+	}
+	// The moment of the answer, Required beside the event. It is this server's clock and
+	// so cannot be predicted, but an answer dated before the room, or a thousand years
+	// after it, is the field being filled in without being meant.
+	if ts := answerTimestamp(t, got); ts < 1_000_000_000_000 || ts > 4_000_000_000_000 {
+		t.Errorf("the answer is dated %d, which is not a moment this server could mean", ts)
+	}
+
+	pdus := got.arrayField("pdus")
+	if len(pdus) != 1 {
+		t.Fatalf("one event was asked for and %d came back: %s", len(pdus), got.Raw)
+	}
+	pdu, ok := pdus[0].(matrix.Object)
+	if !ok {
+		t.Fatalf("the PDU served for %s is not an object: %s", message, got.Raw)
+	}
+	// Room version 11 leaves the id out of the event: the id *is* the reference hash, so
+	// what a peer checks is that the event hashes to the name it asked for. An answer
+	// which hashes to another event is not the answer to this question.
+	named, err := eventcrypto.EventID(pdu, "11")
+	if err != nil {
+		t.Fatalf("the served event has no derivable id: %v", err)
+	}
+	if named != message {
+		t.Errorf("%s was asked for and an event hashing to %s came back", message, named)
+	}
+	if pdu["room_id"] != roomID {
+		t.Errorf("the event served for %s names the room %v, not %s", message, pdu["room_id"], roomID)
+	}
+	// The served form is the form a peer runs its own checks on, and it is the form the
+	// origin signed: reading an event back out of columns is where a signature stops
+	// matching the bytes it was made over. See TestServedEventsVerifyAgainstThePublishedKey.
+	if err := eventcrypto.PDUCheck(pdu, "11"); err != nil {
+		t.Errorf("the served event fails the shape check a peer runs on it: %v", err)
+	}
+	if err := eventcrypto.VerifyContentHash(pdu, "11"); err != nil {
+		t.Errorf("the served event does not match its own content hash: %v", err)
+	}
+	// A server that is in the room reads the content of a message of it.
+	if content, _ := pdu["content"].(matrix.Object); content["body"] != "one event, asked by name" {
+		t.Errorf("%s reads the body %v of an event of a room it is in", two.name, content["body"])
+	}
+
+	// An id this server does not hold is a miss. The id is a well-formed reference hash,
+	// so the answer cannot be a complaint about its shape.
+	absent := "$" + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	missing := federationGET(t, two, one, "/_matrix/federation/v1/event/"+absent)
+	if missing.Status != http.StatusNotFound || missing.errCode() != "M_NOT_FOUND" {
+		t.Errorf("an event %s does not hold is answered %d %s, want 404 M_NOT_FOUND",
+			absent, missing.Status, missing.Raw)
+	}
+}
+
 // TestTheGraphOfARoomIsNotPublishedToStrangers covers the other half of the reads above.
 // A server that shares no membership with a room has no claim on its state, its authority
 // chains or its history, and an event id is only a string to a stranger - so a stranger can
@@ -485,6 +561,9 @@ func TestTheGraphOfARoomIsNotPublishedToStrangers(t *testing.T) {
 		// that shares no membership has no claim on the room's past, and an event id it
 		// guessed is only a string.
 		"/_matrix/federation/v1/backfill/" + roomID + "?limit=10",
+		// One event by id is the same read at its smallest, and the read a stranger
+		// reaches for first: it has an id, and an id is all a guessed string is.
+		"/_matrix/federation/v1/event/" + message,
 	} {
 		got := federationGET(t, stranger, one, target)
 		if got.Status != http.StatusForbidden {

@@ -1998,3 +1998,41 @@ was not in the reading of the timeline; it was in the set a new event attaches t
   fault of its own.** It is the gap fill refusing to let a peer's snapshot overwrite a key this
   server already holds. As long as a room has two live leaves the two views can differ; the line is
   worth reading as a fork counter, and closing the fork is state resolution, still unwritten.
+
+## Findings of 2026-12-04 — an event read that named no moment, and a claim that did not reproduce
+
+`docs/TODO.md` said `GET /_matrix/federation/v1/event/{eventID}` was not registered and that a
+peer asking for one event by id fell through to a message offering `PUT`. It is registered, in
+both directions, and has been for months: the route since `03e50ea`, the outbound fetch
+(`Service.fetchEventFromPeer`) since `d0a2d8d`, where three gap paths already use it. Checked
+the cheap way first, which is worth keeping as a habit on any federated path:
+
+- **An unsigned `GET` against a registered `a.federated(...)` route answers `401 M_UNAUTHORIZED
+  "the authorization scheme is \"\", not X-Matrix"`.** Only a route that exists can say that —
+  signature middleware runs behind the mux. That one curl settles "is it registered" without
+  keys, a cluster, or a running second server.
+- **`handleUnknownEndpoint` restores the 405 that a catch-all pattern takes away from net/http**,
+  and words it as `no handler for PUT /…; this endpoint accepts GET`. Read from a log a month
+  later, that is indistinguishable from "a stub that answers PUT". With `-federation` off the
+  same handler answers every federation path with the configuration message. A stale report of
+  this shape is a reason to re-run the probe, not to re-implement the endpoint.
+
+What the endpoint did owe was one field. The specification names `origin`,
+`origin_server_ts` **and** `pdus` as Required on this answer; Lattice served two of them, so the
+strictest readers had an answer they could not parse — the `device_display_name` class of
+2026-11-24 moved to the server-server side, where the cost is not a settings screen but an event
+that stays refused and a complaint aimed at its sender. The rule for the transaction-shaped
+answers, then, is one line: `/event/{eventId}`, `/get_missing_events/{roomId}` and
+`/backfill/{roomId}` all carry `origin` **and** `origin_server_ts`, and only `/send/{txnId}` is
+asked to carry them *beside* a body of its own. `TestAPeerReadsOneEventByID` now checks all
+three fields on the answer.
+
+**A room version 11 PDU carries no `event_id`, and an assertion that reads the field fails on the
+correct answer.** Room version 11 (and 12) left the id out of the event: "The event ID is the
+reference hash of the event encoded using a variation of Unpadded Base64" (`rooms/v11`, v1.11) —
+the PDU structure lists no `event_id`. So a peer checking that it got what it asked for derives
+the name from the bytes (`eventcrypto.EventID`) rather than reading it, and `withEventID` in
+`fedapply.go` exists for the same reason. The first version of the new test asserted
+`pdu["event_id"] == asked` and failed on a correct answer, which is the kind of failure worth
+keeping in a commit message: it is the test learning the shape from the server instead of from
+the wish.

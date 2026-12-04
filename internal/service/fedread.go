@@ -54,9 +54,15 @@ func (s *Service) FederatedEvent(ctx context.Context, eventID, peer string) (mat
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}
+	// Three fields are Required on this answer, and the moment of the answer is one of
+	// them: a reader that has to parse the transaction refuses it without a timestamp
+	// rather than reading the field as unset. It names when this server answered, not
+	// when the event was made - the event carries its own `origin_server_ts`, inside the
+	// PDU - which is why it is this clock and not the row's.
 	return matrix.Object{
-		"origin": s.ServerName(),
-		"pdus":   []any{pdu},
+		"origin":           s.ServerName(),
+		"origin_server_ts": s.NowMS(),
+		"pdus":             []any{pdu},
 	}, nil
 }
 

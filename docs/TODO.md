@@ -31,7 +31,7 @@ because it said nothing these steps do not.
 | Measure | Now |
 |---|---|
 | `make build vet` | clean, `make lint` **0 issues** (2026-11-28, golangci-lint 2.x — the seven quickfix-style findings of the 2026-11-20 note were closed since). For a session started from a service unit: `golangci-lint` lives in `~/go/bin`, which is not on that PATH, so `export PATH=$PATH:$HOME/go/bin` before `make lint` or it fails its own preflight |
-| this repository's own tests | **395** counted here — 223 client-API compatibility, 90 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-11-28: compat 112 s, federation 50 s; the compatibility count is counted again on 2026-11-28 and 4 names higher than the 219 recorded on 2026-11-27). `internal/matrix` adds its own test functions, which this tally has never counted |
+| this repository's own tests | **402** counted here — 225 client-API compatibility, 95 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 115 s, federation 55 s, unit 0.4 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names that no tally recorded, and this step added the seventh — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
 | Complement `tests/csapi` | **84 green of 106**, 2 skipped, in 345 s on v0.2.18 (2026-11-25; 338 s on v0.2.17, 340 s on v0.2.16). Two names less red than the 2026-11-20 tally: `TestPushSync` passes since the push rule set travels as `m.push_rules` account data, and `TestSearch` passes since `/search` speaks the specification's body and answer. The other 20 names are the same list, so the red list is stable rather than lucky. It could not be run to completion before 2026-11-18, see [COMPLEMENT.md](COMPLEMENT.md) |
 | Complement server-server (`tests`, not `tests/federation`) | **78 green of 91**, 13 red — re-measured 2026-11-20 for the first time since 2026-11-04, and the 13 are name for name the names recorded then, so the number was stale but honest. 338 s of own time; run beside the client-API suite it costs nothing extra, see `make complement-both` |
 | the author of smaltino's core lab tests | **72 of 89** on v0.2.27 (measured 2026-11-27 in that lab: own build of the tag, fresh database. One of the 17 that fail is a verification test that fails only inside the full round and passes 3 of 3 on its own — seen three rounds running, on v0.2.25, v0.2.26 and v0.2.27, and counted by its author as load rather than as a bug, which makes **73 of 89** the honest number. The run before it: 61 of 82 on v0.2.18, 62 on v0.2.19, 52 on v0.2.20 — the release that made a rule set readable and every notification silent, 64 on v0.2.21, 70 of 88 on v0.2.22 after three CarPlay read-aloud tests were added, 70 on v0.2.23, 71 on v0.2.24 for `kind: null` deleting, 72 of 89 on v0.2.25 for the sync loop, where the lab added an idle control of its own: a minute after a restart must be quiet, and it was three times out of three against 2.845 room-list requests on v0.2.23, and the browser page after a reload was quiet against 4.383 — with the extension connection making two requests, the floor a 30 s timeout sets; 71 on v0.2.26 for the invite knock, which is that 72 minus `pausing_in_the_middle_of_syncing_loses_nothing`, and 72 of 89 — 73 counting that flake — on v0.2.27 for the delivery fix, where the pause test passed three times on one database, each round in 22 s, and the idle control stayed green, so the sleep held). It is a client suite for web, Android and iOS written against a homeserver contract, so a feature counts only when an app can use it — which is how a pusher that was stored and never contacted hid from every measure above. Nothing in this repository produces this number, and its 17 failures name other subjects (room settings, spaces, threads, upgrades, devices, verification) — the four of this week are closed: delivery to a gateway, the invite knock, the sync loop that never slept, and delivery after a cancelled long poll |
@@ -221,13 +221,43 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       own failures, this server could see only its own, and the messages that had in fact arrived
       turned the diagnosis around twice. At least one line per accepted transaction, naming the room
       and how many PDUs it carried, at `info` with the sender at `debug`.
-- [ ] `Lattice never asks another server for events by ID.` `GET /_matrix/federation/v1/event/{eventId}`
-      is not registered: `PUT` on the path reaches a stub that only answers `m.room.redaction`, and
-      `GET` falls through to a message that offers `PUT`. Every peer that wants to fill a gap hits
-      it. Complement never notices because Synapse answers a `GET` on the path with `400 M_NOT_FOUND`
-      and the suite reads exactly that. It is also the read `backfill` would be built from, so the
-      line above about a late joiner's history waits on it. (measured 2026-11-28 on
-      `lattice.cybertim.net`, from a second Lattice pointed at it)
+- [x] **`Lattice never asks another server for events by ID.`** Closed 2026-12-04 — and the
+      measurement this line was written from did not reproduce, so it is corrected here rather
+      than quietly closed. **Both directions already worked.** Serving: the route has been
+      registered since `03e50ea` and answers `origin`/`pdus` through
+      `internal/service/fedread.go`; asking: `Service.fetchEventFromPeer` has existed since
+      `d0a2d8d` and is the read that closes an incomplete auth chain
+      (`internal/service/fedapply.go:220`), a state chain named by `state_ids`
+      (`internal/service/fedgap.go:446`) and a graph whose parents were named but never given
+      (`internal/service/fedgap.go:482`, `closeNamedHoles`) — and
+      `TestAServerAsksForTheHistoryItWasNeverSent` proves that last one lands events this
+      server was never pushed. On the live server the path answers `401 M_UNAUTHORIZED "the
+      authorization scheme is \"\", not X-Matrix"` to an unsigned `GET` today, which is what
+      only a *registered* federated route can say. The two symptoms the line describes are two
+      readings of `handleUnknownEndpoint`: a known path asked the wrong method gets `405
+      M_UNRECOGNIZED` naming the methods it accepts, and with `-federation` off every
+      federation path answers the configuration message — neither is a stub, and there is no
+      `PUT` handler on the path at all.
+
+      What the endpoint actually owed was a field and a test. The specification names three
+      **Required** fields on this answer and Lattice served two: `origin_server_ts` was never
+      in it, so the strictest reader of the response had an answer it could not parse — the
+      `device_display_name` class of 2026-11-24, on the server-server side, where the cost of
+      an unparseable answer is a refused event blamed on its sender. Added (`fedread.go`), and
+      `TestAPeerReadsOneEventByID` pins the rest: the answering server's name, a moment on the
+      answer, exactly one PDU, that PDU *hashing to* the id asked for (room version 11 leaves
+      `event_id` out of the event, so a peer checks the derivation and not a field — the first
+      version of this test asserted a field that must not be there and failed on the real
+      shape, which is the measurement worth keeping), the peer's own shape check and content
+      hash over the served form, the content reaching a server that is in the room, and `404
+      M_NOT_FOUND` for an id this server does not hold. `GET /event/{eventId}` is now also in
+      `TestTheGraphOfARoomIsNotPublishedToStrangers`: a stranger holding a guessed id was the
+      one read of a room's history that had never been refused in a test.
+
+      What this does **not** close is the thing the line was reaching for: reading a late
+      joiner's history into the room it joined after (`TestMessagesOverFederation`, its own
+      line above). The read by id exists; nothing asks a peer for *the room's past* — that is
+      backfill, one floor down in queue C.
 - [x] `/messages` says when the walk is over: `end` is omitted once there is nothing further — at
       the beginning of the room and at a `to` bound — instead of repeating `from` for as long as the
       client is willing to ask. A conforming client stops on the absence, so an always-present `end`
