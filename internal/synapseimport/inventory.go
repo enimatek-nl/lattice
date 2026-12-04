@@ -86,6 +86,9 @@ var expectedTables = []struct {
 	{Name: "stream_positions", Role: "where each Synapse stream generator stands"},
 	{Name: "access_tokens", Role: "live sessions"},
 	{Name: "receipts_linearized", Role: "read receipts"},
+	{Name: "user_ips", Role: "login history"},
+	{Name: "deleted_pushers", Role: "pushers that were removed"},
+	{Name: "push_rules_stream", Role: "push-rule change stream"},
 	{Name: "ignored_users", Role: "ignored users, derived from account data"},
 	{Name: "dehydrated_devices", Role: "dehydrated (MSC3202) devices"},
 }
@@ -215,7 +218,7 @@ func (s *Source) Inventory(accounts []Account) (*Inventory, error) {
 
 	for _, account := range accounts {
 		details := AccountDetails{Account: account}
-		if details.Counts, err = s.counts(account.MXID); err != nil {
+		if details.Counts, err = s.counts(account); err != nil {
 			return nil, err
 		}
 		if details.Secrets, err = s.secretTypesHeld(account.MXID); err != nil {
@@ -231,7 +234,8 @@ func (s *Source) Inventory(accounts []Account) (*Inventory, error) {
 
 // counts asks for one account's rows per section. Tables the source does not have yield
 // zero, which is the same answer they yield in a Synapse that never had that feature.
-func (s *Source) counts(mxid string) (AccountCounts, error) {
+func (s *Source) counts(account Account) (AccountCounts, error) {
+	mxid := account.MXID
 	var counts AccountCounts
 	ask := func(table, predicate string, into *int64) error {
 		count, err := s.CountWhere(table, predicate, mxid)
@@ -291,7 +295,10 @@ func (s *Source) counts(mxid string) (AccountCounts, error) {
 	if err := ask("access_tokens", "user_id = ?", &counts.AccessTokens); err != nil {
 		return counts, err
 	}
-	if err := ask("user_filters", "user_id = ?", &counts.Filters); err != nil {
+	// Synapse has keyed its saved filters by localpart and, later, by full user id - the
+	// table carries both columns for exactly that reason - so a count that asks one column
+	// for one spelling reports no filters at all to somebody who has eight.
+	if counts.Filters, err = s.filterCount(account); err != nil {
 		return counts, err
 	}
 	if err := ask("receipts_linearized", "user_id = ?", &counts.Receipts); err != nil {
@@ -303,6 +310,29 @@ func (s *Source) counts(mxid string) (AccountCounts, error) {
 	}
 	counts.Pushers = pushers
 	return counts, nil
+}
+
+// filterCount counts an account's saved filters under whichever user column the source
+// uses, matching the localpart as well as the full id because Synapse has stored both.
+func (s *Source) filterCount(account Account) (int64, error) {
+	columns, err := s.Columns("user_filters")
+	if err != nil || len(columns) == 0 {
+		return 0, err
+	}
+	var predicate []string
+	var args []any
+	if hasString(columns, "user_id") {
+		predicate = append(predicate, `"user_id" = ?`, `"user_id" = ?`)
+		args = append(args, account.Localpart, account.MXID)
+	}
+	if hasString(columns, "full_user_id") {
+		predicate = append(predicate, `"full_user_id" = ?`)
+		args = append(args, account.MXID)
+	}
+	if len(predicate) == 0 {
+		return 0, nil
+	}
+	return s.CountWhere("user_filters", strings.Join(predicate, " or "), args...)
 }
 
 // secretTypesHeld names which of the identity-carrying account-data types an account has.
@@ -471,42 +501,42 @@ func (i *Inventory) WriteJSON(out io.Writer) error {
 // -dry-run: what the source is, what it holds, one line per account, and then the list of
 // what stays behind.
 func (i *Inventory) WriteText(out io.Writer) {
-	fmt.Fprintf(out, "source   %s\n", i.Source.Path)
+	say(out, "source   %s\n", i.Source.Path)
 	if i.Source.SchemaVersion > 0 {
 		upgraded := "not marked upgraded"
 		if i.Source.SchemaUpgraded {
 			upgraded = "upgraded"
 		}
-		fmt.Fprintf(out, "         Synapse schema version %d (%s)\n", i.Source.SchemaVersion, upgraded)
+		say(out, "         Synapse schema version %d (%s)\n", i.Source.SchemaVersion, upgraded)
 	} else {
-		fmt.Fprint(out, "         no schema_version table, so the Synapse version is unknown\n")
+		sayText(out, "         no schema_version table, so the Synapse version is unknown\n")
 	}
 	if i.Source.Domain != "" {
-		fmt.Fprintf(out, "         accounts of %s\n", i.Source.Domain)
+		say(out, "         accounts of %s\n", i.Source.Domain)
 	} else {
-		fmt.Fprint(out, "         accounts of more than one domain, or none\n")
+		sayText(out, "         accounts of more than one domain, or none\n")
 	}
 	if !i.BuildWrites {
-		fmt.Fprint(out, "\n         REPORT ONLY: this build reads the source and writes nothing.\n")
+		sayText(out, "\n         REPORT ONLY: this build reads the source and writes nothing.\n")
 	}
 
-	fmt.Fprintf(out, "\nsections   %d accounts\n", len(i.Accounts))
+	say(out, "\nsections   %d accounts\n", len(i.Accounts))
 	for _, section := range Sections {
 		marker := " "
 		if section.Ready {
 			marker = "w"
 		}
-		fmt.Fprintf(out, "  %s %-9s %s\n", marker, section.Name, section.Summary)
+		say(out, "  %s %-9s %s\n", marker, section.Name, section.Summary)
 	}
 	if !i.BuildWrites {
-		fmt.Fprint(out, "  (w marks a section this build writes; none do yet)\n")
+		sayText(out, "  (w marks a section this build writes; none do yet)\n")
 	}
 
 	if len(i.Accounts) > 0 {
-		fmt.Fprint(out, "\nper account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok\n")
+		sayText(out, "\nper account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok\n")
 		for _, account := range i.Accounts {
 			counts := account.Counts
-			fmt.Fprintf(out, "  %-16s %s %s %s %s %s %s %s %s %s %s %s %s %s  %s\n",
+			say(out, "  %-16s %s %s %s %s %s %s %s %s %s %s %s %s %s  %s\n",
 				account.Localpart,
 				column(counts.Devices, 4), column(counts.DeviceKeys, 5), column(counts.OneTimeKeys, 4),
 				column(counts.FallbackKeys, 4), column(counts.CrossSigningKeys, 4), column(counts.CrossSigningSignedBy, 5),
@@ -517,51 +547,51 @@ func (i *Inventory) WriteText(out io.Writer) {
 		}
 		for _, account := range i.Accounts {
 			if len(account.Secrets) > 0 {
-				fmt.Fprintf(out, "  %-16s secrets: %s\n", account.Localpart, strings.Join(account.Secrets, ", "))
+				say(out, "  %-16s secrets: %s\n", account.Localpart, strings.Join(account.Secrets, ", "))
 			}
 			for _, note := range account.Concerns {
-				fmt.Fprintf(out, "  %-16s note: %s\n", account.Localpart, note)
+				say(out, "  %-16s note: %s\n", account.Localpart, note)
 			}
 		}
 	}
 
-	fmt.Fprint(out, "\ntarget     ")
+	sayText(out, "\ntarget     ")
 	if i.Target.Exists {
-		fmt.Fprintf(out, "%s serving %s\n", i.Target.Path, i.Target.Name)
+		say(out, "%s serving %s\n", i.Target.Path, i.Target.Name)
 	} else {
-		fmt.Fprintf(out, "%s does not exist yet - a homeserver to be, serving %s\n", i.Target.Path, i.Target.Name)
+		say(out, "%s does not exist yet - a homeserver to be, serving %s\n", i.Target.Path, i.Target.Name)
 	}
 
-	fmt.Fprint(out, "\nstream positions the source published (an importer has to start above these):\n")
+	sayText(out, "\nstream positions the source published (an importer has to start above these):\n")
 	if i.Streams.DeviceListStreamKnown {
-		fmt.Fprintf(out, "  device-list position  %d\n", i.Streams.DeviceListStream)
+		say(out, "  device-list position  %d\n", i.Streams.DeviceListStream)
 	} else {
-		fmt.Fprint(out, "  device-list position  none published\n")
+		sayText(out, "  device-list position  none published\n")
 	}
 	if i.Streams.AccountDataKnown {
-		fmt.Fprintf(out, "  account-data position %d\n", i.Streams.AccountData)
+		say(out, "  account-data position %d\n", i.Streams.AccountData)
 	} else {
-		fmt.Fprint(out, "  account-data position none published\n")
+		sayText(out, "  account-data position none published\n")
 	}
 
-	fmt.Fprint(out, "\ntables\n")
+	sayText(out, "\ntables\n")
 	for _, state := range i.Tables {
 		if !state.Found {
-			fmt.Fprintf(out, "  %-31s absent%s\n", state.Name, suffixed(state.Note))
+			say(out, "  %-31s absent%s\n", state.Name, suffixed(state.Note))
 			continue
 		}
-		fmt.Fprintf(out, "  %-31s %-9s %d\n", state.Name, state.Role, state.Rows)
+		say(out, "  %-31s %-9s %d\n", state.Name, state.Role, state.Rows)
 	}
 
 	if len(i.Drops) > 0 {
-		fmt.Fprint(out, "\nwhat stays behind\n")
+		sayText(out, "\nwhat stays behind\n")
 		for _, drop := range i.Drops {
-			fmt.Fprintf(out, "  %-52s %s%s\n", drop.What, drop.Reason, suffixed(countNote(drop.Rows)))
+			say(out, "  %-52s %s%s\n", drop.What, drop.Reason, suffixed(countNote(drop.Rows)))
 		}
 	}
 
 	if missing := missingRequired(i.Tables); len(missing) > 0 {
-		fmt.Fprintf(out, "\nthis source cannot be imported from: %s\n", strings.Join(missing, ", "))
+		say(out, "\nthis source cannot be imported from: %s\n", strings.Join(missing, ", "))
 	}
 }
 
@@ -580,6 +610,19 @@ func missingRequired(tables []TableState) []string {
 func tableFound(tables []TableState, name string) bool {
 	state, found := tableState(tables, name)
 	return found && state.Found
+}
+
+// say writes a line of the report. The error is dropped on purpose: a report whose output
+// stream fails - a pipe closed by `| head`, a terminal that went away - changes nothing
+// about what was read from the source, and internal/cli/cli.go spells out the same rule
+// for the same reason. The run's outcome is reported by its exit status, not by this.
+func say(out io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(out, format, args...)
+}
+
+// sayText writes report text without formatting it.
+func sayText(out io.Writer, text string) {
+	_, _ = fmt.Fprint(out, text)
 }
 
 // column right-justifies a count in a column of the given width.

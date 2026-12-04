@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	sqlitedriver "github.com/ncruces/go-sqlite3/driver"
 )
@@ -31,6 +32,11 @@ type Synapse struct {
 	// publishes; the importer has to start above them.
 	DeviceListStream  int64
 	AccountDataStream int64
+	// StreamPositionColumn is the name the source gives the position value in
+	// stream_positions. Synapse has used stream_id and id; the fixture can say either, so
+	// the importer is tested against both spellings rather than against the one that is in
+	// fashion today. Empty means stream_id.
+	StreamPositionColumn string
 }
 
 // SynapseUser is one account, described by the rows around it.
@@ -85,12 +91,17 @@ func (s Synapse) Build(path string) error {
 	for _, table := range s.OmitTables {
 		skip[table] = true
 	}
+	positionColumn := s.StreamPositionColumn
+	if positionColumn == "" {
+		positionColumn = "stream_id"
+	}
 	for _, statement := range synapseSchema {
 		name := statement.table
 		if skip[name] {
 			continue
 		}
-		if _, err := db.Exec(statement.sql); err != nil {
+		sql := strings.ReplaceAll(statement.sql, "%COLUMN%", positionColumn)
+		if _, err := db.Exec(sql); err != nil {
 			return fmt.Errorf("creating %s: %w", name, err)
 		}
 	}
@@ -105,7 +116,7 @@ func (s Synapse) Build(path string) error {
 			"account_data":        s.AccountDataStream,
 		} {
 			if position > 0 {
-				if _, err := db.Exec(`insert into stream_positions (stream_name, instance_name, id) values (?, 'master', ?)`, name, position); err != nil {
+				if _, err := db.Exec(`insert into stream_positions (stream_name, instance_name, "`+positionColumn+`") values (?, 'master', ?)`, name, position); err != nil {
 					return err
 				}
 			}
@@ -260,7 +271,7 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 	for _, dataType := range user.RoomAccount {
 		if err := insert("room_account_data",
 			`insert into room_account_data (user_id, room_id, account_data_type, stream_id, content)
-			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("!room:domain"), dataType, stream, "{}"); err != nil {
+			 values (?, ?, ?, ?, ?)`, mxid, fmt.Sprintf("!room-%s:example.org", user.Localpart), dataType, stream, "{}"); err != nil {
 			return err
 		}
 		stream++
@@ -311,9 +322,14 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 		}
 	}
 	for index := 0; index < user.Filters; index++ {
+		userColumn, fullColumn := mxid, mxid
+		if index%4 == 3 {
+			// The old spelling: a localpart where the MXID would go, and no full_user_id.
+			userColumn, fullColumn = user.Localpart, ""
+		}
 		if err := insert("user_filters",
 			`insert into user_filters (user_id, filter_id, filter_json, full_user_id) values (?, ?, ?, ?)`,
-			mxid, fmt.Sprintf("%d", index), `{"room":{"timeline":{"limit":5}}}`, mxid); err != nil {
+			userColumn, fmt.Sprintf("%d", index), `{"room":{"timeline":{"limit":5}}}`, fullColumn); err != nil {
 			return err
 		}
 	}
@@ -360,7 +376,7 @@ var synapseSchema = []statement{
 		deactivated smallint default 0, is_guest smallint default 0, user_type text, appservice_id text,
 		consent_version text, shadow_banned boolean)`},
 	{"schema_version", `create table schema_version (version bigint, upgraded boolean)`},
-	{"stream_positions", `create table stream_positions (stream_name text, instance_name text, id bigint)`},
+	{"stream_positions", `create table stream_positions (stream_name text, instance_name text, %COLUMN% bigint)`},
 	{"profiles", `create table profiles (user_id text primary key, displayname text, avatar_url text)`},
 	{"devices", `create table devices (
 		user_id text, device_id text, display_name text, last_seen bigint, ip text, user_agent text,
@@ -402,6 +418,10 @@ var synapseSchema = []statement{
 		user_is_pending_delete smallint, account_disabled smallint, primary key (id))`},
 	{"push_rules_enable", `create table push_rules_enable (
 		id bigint, user_name text, kind text, enabled smallint, primary key (id, user_name, kind))`},
+	// Synapse's user_filters carries both the old localpart column and the newer
+	// full_user_id, and its real rows disagree about which one names the account. The
+	// fixture reproduces that: every fourth filter is written the way an upgraded
+	// installation left it, with only the localpart filled in.
 	{"user_filters", `create table user_filters (
 		user_id text, filter_id text, filter_json text, full_user_id text,
 		primary key (user_id, filter_id))`},

@@ -265,6 +265,11 @@ func (s *Source) MaxInt64(table, column string) (int64, bool, error) {
 	return value.Int64, true, nil
 }
 
+// positionColumns are the names Synapse has used for the value of a stream generator.
+// Current ones say stream_id; older schemas and the docs say id. Asking which of them the
+// source has is cheaper than a version-number table that is wrong the week it is written.
+var positionColumns = []string{"stream_id", "id", "pos", "value"}
+
 // GeneratorPosition returns the position a Synapse stream generator has reached. Synapse
 // persists those in stream_positions rather than in a table per stream, which is why this
 // asks for a row by name. found is false when neither the table nor the row is there,
@@ -274,8 +279,19 @@ func (s *Source) GeneratorPosition(stream string) (int64, bool, error) {
 	if err != nil || !hasString(columns, "instance_name") {
 		return 0, false, err
 	}
+	position := ""
+	for _, candidate := range positionColumns {
+		if hasString(columns, candidate) {
+			position = candidate
+			break
+		}
+	}
+	if position == "" {
+		return 0, false, nil
+	}
 	var value sql.NullInt64
-	err = s.db.QueryRow(`select id from stream_positions where stream_name = ? and instance_name = 'master'`, stream).Scan(&value)
+	err = s.db.QueryRow(`select "`+position+`" from stream_positions
+	                      where stream_name = ? and instance_name = 'master'`, stream).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}

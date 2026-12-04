@@ -156,7 +156,7 @@ func TestSynapseInventoryCountsWhatEachAccountHolds(t *testing.T) {
 				RoomAccount: []string{"m.fully_read"},
 				Pushers:     2,
 				PushRules:   3,
-				Filters:     1,
+				Filters:     8,
 				Tokens:      2,
 				Threepids:   []string{"alice@example.org"},
 			},
@@ -187,7 +187,7 @@ func TestSynapseInventoryCountsWhatEachAccountHolds(t *testing.T) {
 		"room account data":   {alice.RoomAccountData, 1},
 		"push rules":          {alice.PushRules, 3},
 		"pushers":             {alice.Pushers, 2},
-		"filters":             {alice.Filters, 1},
+		"filters":             {alice.Filters, 8},
 		"access tokens":       {alice.AccessTokens, 2},
 		"contact addresses":   {alice.Threepids, 1},
 		"profile":             {alice.Profile, 1},
@@ -239,6 +239,41 @@ func TestSynapseInventoryCountsWhatEachAccountHolds(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report does not mention %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestSynapseReadsBothSpellingsOfAGeneratorPosition(t *testing.T) {
+	// Synapse has called the position column both id and stream_id. The history table can
+	// be absent from a source entirely, so these runs pin the generator reading alone: if
+	// the position comes back, it came from whichever column the source has.
+	for _, column := range []string{"stream_id", "id"} {
+		t.Run(column, func(t *testing.T) {
+			source := synapseSource(t, fixtures.Synapse{
+				Domain:               "matrix.example.org",
+				SchemaVersion:        80,
+				StreamPositionColumn: column,
+				DeviceListStream:     4242,
+				AccountDataStream:    99,
+				OmitTables:           []string{"device_lists_stream"},
+				Accounts:             []fixtures.SynapseUser{{Localpart: "alice", PasswordHash: bcryptCost12}},
+			})
+			accounts, err := source.LocalAccounts()
+			if err != nil {
+				t.Fatalf("listing accounts: %v", err)
+			}
+			inventory, err := source.Inventory(accounts)
+			if err != nil {
+				t.Fatalf("reading the inventory: %v", err)
+			}
+			if !inventory.Streams.DeviceListStreamKnown || inventory.Streams.DeviceListStream != 4242 {
+				t.Errorf("device-list position %d (known=%v) read from a %s column, want 4242",
+					inventory.Streams.DeviceListStream, inventory.Streams.DeviceListStreamKnown, column)
+			}
+			if !inventory.Streams.AccountDataKnown || inventory.Streams.AccountData != 99 {
+				t.Errorf("account-data position %d (known=%v), want 99",
+					inventory.Streams.AccountData, inventory.Streams.AccountDataKnown)
+			}
+		})
 	}
 }
 
