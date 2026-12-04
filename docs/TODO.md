@@ -11,6 +11,7 @@ this stays readable.
 | [COMPLEMENT.md](COMPLEMENT.md) | how the two upstream Complement packages are run, what a run can hide, and the per-group failure record |
 | [FINDINGS.md](FINDINGS.md) | verified facts and gotchas (layout, GORM/SQLite, federation ground facts, the harness), what needs a human or a network, what is deferred on purpose, the commands, the house rules |
 | [RTC-PLAN.md](RTC-PLAN.md) | the MatrixRTC / LiveKit plan, with its own L-numbered steps |
+| [IMPORT-PLAN.md](IMPORT-PLAN.md) | the plan for `lattice import-synapse`: moving an account (password, devices, keys, secrets, backup, push) out of a Synapse database, with M-numbered steps |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
 ## Handover of 2026-12-04 — what a fresh session picks up
@@ -106,6 +107,24 @@ Also unconfirmed and cheap to check while there: `TestThreadedReceipts` (Complem
 subject was answered) and `TestNetworkPartitionOrdering` (red once; see `docs/COMPLEMENT.md`) both need a
 hand-run of the upstream suite, which means a machine with a container engine —
 `make complement COMPLEMENT_RUN='TestThreadedReceipts'`, or the dispatched CI job.
+
+**New plan of 2026-12-04, wanted by the operator, nothing built yet**: [IMPORT-PLAN.md](IMPORT-PLAN.md) —
+`lattice import-synapse`, importing one account out of a Synapse database (password hash, devices, device
+and cross-signing keys, SSSS account data, key backup, push rules and pushers) as an operator command next
+to `add-user`. It is written out to M1..M8 with exit criteria, a Synapse-table-to-Lattice-model mapping
+read from Synapse's own schema, and the two places it goes quietly wrong: a Synapse bcrypt hash is made
+over `NFKC(password) + pepper` at cost 12 while Lattice hashes the raw password at cost 10 (so a verbatim
+import needs a scheme marker and a login path that rewrites on first success), and a peer that has cached
+this domain's device list will not re-query a *lower* stream position (so positions are always Lattice's
+own and the outbound device-list position starts above what the source published). Six decisions there are
+the operator's, listed under "Open, needing the operator" — sources, driver vs separate binary, password
+default, `-force`, receipts depth, per-account vs `-all`.
+
+Two harness facts from the same day, both in `docs/FINDINGS.md`: the host that serves
+`lattice.cybertim.net` is reachable from this jail as `enimatek@vaulteq.com` and podman works *there*
+(`ssh -F /dev/null` is required, the system ssh config has an untrusted file), and deploying a release
+means `podman pull` *then* restart, because `lattice.service` is a quadlet unit pointing at `:latest` and
+no restart pulls.
 
 **How to work here** (unchanged, and `docs/FINDINGS.md` has the long version): one commit per coherent
 thing with a message that says *why*; tests in `tests/compat`, `tests/federation`, `tests/unit` — never
@@ -1073,6 +1092,11 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 - [x] Room version 12 understood in both directions — hashed room ids, `additional_creators`, creators-privileged rules, state resolution v2.1, stripped state as full events (step 21). Choosing v12 as the *default* is a decision, not a piece of work.
 
 ### F. Operations and quality
+- [ ] `lattice import-synapse`: move an account off Synapse instead of asking its owner to start over —
+      the password they already type, the device ids and key material they already have, the secrets and
+      backup and push configuration already stored. Planned in full in [IMPORT-PLAN.md](IMPORT-PLAN.md)
+      (mapping, safety rules, M1..M8, what it deliberately does not do); starts at M1, a command that reads
+      a Synapse database and writes nothing.
 
 - [ ] MSC4508 remembers scope, Lattice does not. A room that (re-)enters a list's range owes the client its **current**
       typing state, and a room that drops out owes nothing further - which needs the connection to remember what it has
