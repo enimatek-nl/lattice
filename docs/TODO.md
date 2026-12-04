@@ -31,7 +31,7 @@ because it said nothing these steps do not.
 | Measure | Now |
 |---|---|
 | `make build vet` | clean, `make lint` **0 issues** (2026-11-28, golangci-lint 2.x — the seven quickfix-style findings of the 2026-11-20 note were closed since). For a session started from a service unit: `golangci-lint` lives in `~/go/bin`, which is not on that PATH, so `export PATH=$PATH:$HOME/go/bin` before `make lint` or it fails its own preflight |
-| this repository's own tests | **405** counted here — 228 client-API compatibility, 95 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 118 s, federation 54 s, unit 0.4 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the steps since then added ten more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
+| this repository's own tests | **409** counted here — 230 client-API compatibility, 96 two-server federation, 83 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 118 s, federation 55 s, unit 0.5 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the steps since then added fourteen more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
 | Complement `tests/csapi` | **84 green of 106**, 2 skipped, in 345 s on v0.2.18 (2026-11-25; 338 s on v0.2.17, 340 s on v0.2.16). Two names less red than the 2026-11-20 tally: `TestPushSync` passes since the push rule set travels as `m.push_rules` account data, and `TestSearch` passes since `/search` speaks the specification's body and answer. The other 20 names are the same list, so the red list is stable rather than lucky. It could not be run to completion before 2026-11-18, see [COMPLEMENT.md](COMPLEMENT.md) |
 | Complement server-server (`tests`, not `tests/federation`) | **78 green of 91**, 13 red — re-measured 2026-11-20 for the first time since 2026-11-04, and the 13 are name for name the names recorded then, so the number was stale but honest. 338 s of own time; run beside the client-API suite it costs nothing extra, see `make complement-both` |
 | the author of smaltino's core lab tests | **72 of 89** on v0.2.27 (measured 2026-11-27 in that lab: own build of the tag, fresh database. One of the 17 that fail is a verification test that fails only inside the full round and passes 3 of 3 on its own — seen three rounds running, on v0.2.25, v0.2.26 and v0.2.27, and counted by its author as load rather than as a bug, which makes **73 of 89** the honest number. The run before it: 61 of 82 on v0.2.18, 62 on v0.2.19, 52 on v0.2.20 — the release that made a rule set readable and every notification silent, 64 on v0.2.21, 70 of 88 on v0.2.22 after three CarPlay read-aloud tests were added, 70 on v0.2.23, 71 on v0.2.24 for `kind: null` deleting, 72 of 89 on v0.2.25 for the sync loop, where the lab added an idle control of its own: a minute after a restart must be quiet, and it was three times out of three against 2.845 room-list requests on v0.2.23, and the browser page after a reload was quiet against 4.383 — with the extension connection making two requests, the floor a 30 s timeout sets; 71 on v0.2.26 for the invite knock, which is that 72 minus `pausing_in_the_middle_of_syncing_loses_nothing`, and 72 of 89 — 73 counting that flake — on v0.2.27 for the delivery fix, where the pause test passed three times on one database, each round in 22 s, and the idle control stayed green, so the sleep held). It is a client suite for web, Android and iOS written against a homeserver contract, so a feature counts only when an app can use it — which is how a pusher that was stored and never contacted hid from every measure above. Nothing in this repository produces this number, and its 17 failures name other subjects (room settings, spaces, threads, upgrades, devices, verification) — the four of this week are closed: delivery to a gateway, the invite knock, the sync loop that never slept, and delivery after a cancelled long poll |
@@ -76,7 +76,7 @@ were labelled "not triaged" were each run **alone** and read on 2026-11-20 (the 
 | `TestPushRuleRoomUpgrade` | no global `account_data` section in `/sync` either, so the case never gets past reading the rules before the upgrade — the carry-over it is about is unexercised (triaged 2026-11-20) |
 | `TestSyncTimelineGap` | **its subtests pass**; the `limited` flag this name stood for is closed. The parent is red because the mock federation server (`UnexpectedRequestsAreErrors=true`) is asked `GET /federation/v2/state/{roomId}/{eventId}`, then `v1/state/…`, then the `v3/state/{roomId}?event_id=` form (`internal/service/fedgap.go:415`) — after a join that already carried the state (triaged 2026-11-20) |
 | `TestThreadsEndpoint` | `/threads` answers the roots in the right order but bundles nothing: no `unsigned."m.relations"."m.thread".latest_event` (MSC3856). The comparison is on that pair, so ordering is not the problem (triaged 2026-11-20) |
-| `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | no longer the push rule probe (closed 2026-11-20, see the queue): each now fails on its own subject. `TestThreadedReceipts` wants **MSC3771 thread unread counts** — its own unthreaded numbers already arrive exactly as asked (`{"notification_count":6,"highlight_count":2}`, measured on the response it checks), what never arrives is `unread_thread_notifications` per thread. `TestThreadReceiptsInSyncMSC4102` wants an unthreaded and a threaded read receipt **side by side** for one event; our `/sync` carries only the threaded one, because a receipt is stored per (user, event) and the threaded write replaced the unthreaded one — the suite's own comment calls out this exact failure mode ("Non-compliant servers will typically send the last one only") |
+| `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | no longer the push rule probe (closed 2026-11-20, see the queue): each now fails on its own subject. **The MSC4102 half was answered on 2026-12-04** — an unthreaded and a threaded read receipt for one event are stored and sent side by side (`TestThreadedAndUnthreadedReceiptsCoexist`, `TestReceiptsOfTwoThreadsTravelApart`), so what is left of that name is the suite's own claim about a shape this server now keeps; no Complement run has confirmed it, so the name stays listed. `TestThreadedReceipts` still wants **MSC3771 thread unread counts** — its own unthreaded numbers already arrive exactly as asked (`{"notification_count":6,"highlight_count":2}`, measured on the response it checks), what never arrives is `unread_thread_notifications` per thread |
 
 Server-server, the `tests` package (**13 red of 91** measured alone, 14 when it runs beside
 the client-API suite — `docs/COMPLEMENT.md` has the two names that move with the load; this
@@ -311,16 +311,53 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       cross-signing signatures today. Do it with `TestADeviceKeyUploadIsRefusedWithoutWhatTheSpecificationRequires`
       beside it, whose helper says in plain words that the signatures it sends are placeholders.
 - [ ] `/threads` carries no MSC3856 bundle: the roots come back in the right order without `unsigned."m.relations"."m.thread".latest_event` (and so without the per-thread `count` that comes with it).
-- [ ] A read receipt is stored per (user, event), so a threaded `m.read` **replaces** the unthreaded
-      one instead of joining it: `/sync` then reports one where the spec keeps both (MSC2456 receipts
-      are keyed by `thread_id`, `"main"` naming the unthreaded one). Measured 2026-11-20 on
-      `TestThreadReceiptsInSyncMSC4102`, whose ephemeral `m.receipt` carries only the entry with a
-      `thread_id`. Fixing the key is what that name and MSC3771 below both wait on.
+- [x] **A threaded read receipt no longer erases the unthreaded one.** Closed 2026-12-04. A
+      receipt was stored per (user, room, receipt type), so posting an `m.read` for a thread
+      updated the row that spoke for the room, and `/sync` reported one where the specification
+      keeps both. "Each `user_id`, `receipt_type`, and categorisation (unthreaded, or `thread_id`)
+      tuple must be associated with only a single `event_id`", which is four parts and not three:
+      `persist.Receipt.ThreadID` joins the unique scope, with `RepairReceiptScope` rebuilding the
+      index on a database that predates the column (AutoMigrate never rewrites an index that
+      exists) and normalising the NULLs that a column added over old rows leaves behind — NULL is
+      distinct from every other NULL to SQLite, so an index over it would happily hold any number
+      of unthreaded receipts while the query for "the unthreaded receipt" found none of them
+      (`TestReceiptScopeOfAnOldDatabaseRepairs` writes such a database and opens it).
+
+      Storage was only half of it. The content of an `m.receipt` addresses a receipt as event then
+      type then user, so there is exactly **one slot** per (event, type, user) and two scopes want
+      it; writing the second deletes the first. The specification settles this where it can —
+      "receipts SHOULD be batched into one event per room **and thread**" — and a sync now emits
+      one ephemeral `m.receipt` per scope, unthreaded first, with `thread_id` inside the receipt
+      object as the Receipt table says. That also settles the federation side: the outbox keys an
+      entry by its edge, so the two receipts travel on two edges instead of overwriting each other
+      before delivery (`TestReceiptsOfTwoThreadsTravelApart`, which reads them back on the peer and
+      out of a client's sync there). MSC4102, the proposal the blocked case is named after, exists
+      only because the shape cannot say both inside one object; splitting by thread means this
+      server never has to choose.
+
+      Two places have one field per room and cannot split, and both take MSC4102's stated
+      precedence — the unthreaded claim wins: `GET /rooms/{roomId}/receipts` (which now also puts
+      `thread_id` in the receipt object, so a thread-only receipt can be recognised) and the
+      receipts section of a sliding sync, which used to read `list[0]` and would otherwise have
+      dropped every thread. Both are written beside the code with the rule they follow.
+
+      The body's `thread_id` is checked rather than swallowed, mirroring what the specification
+      asks the endpoint to reject with `M_INVALID_PARAM`: not a string or empty, a thread on an
+      `m.fully_read` marker, and an event that is neither the thread root nor in that thread —
+      a receipt is an "up to" marker, so filing one under the wrong thread quietly closes a
+      conversation nobody read. `"main"` names the main timeline, which is a *threaded* receipt
+      that leaves the room's own receipt where it was. The wider net the specification sketches —
+      an event recursively related to a thread member — is written as the limit of what this server
+      accepts instead of being quietly missing.
 - [ ] MSC3771 thread unread counts: `/sync`'s `unread_thread_notifications` (a map from thread id to
       the same two counts, present only when the filter asks) is not computed. The unthreaded side is
       — with MSC3771's filter on, the numbers `TestThreadedReceipts` asks for arrive correctly, which is
       how the missing half was pinned down (2026-11-20). The wire type is right now (a map, so an empty
-      one is genuinely absent); the counting is what is left.
+      one is genuinely absent); the counting is what is left. **What it waited on landed 2026-12-04**:
+      receipts are keyed by thread, so a per-thread "read up to" position exists to count against.
+      The counting itself needs the notification counts partitioned per thread — including which
+      events belong to which thread, which is the relationship walk the receipt check above kept
+      deliberately shallow.
 
 ### B. Structural gaps — what other software needs in order to attach
 

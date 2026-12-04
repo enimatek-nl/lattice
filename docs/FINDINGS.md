@@ -2103,3 +2103,52 @@ The measurement that makes a shape claim real here: emit the old shape again and
 assertions fire. Reading a Go struct cannot show a field that went out under a different parent —
 that is what makes it the wrong parent — so `TestSyncRoomSummary` decodes the response bytes and
 checks both that `summary` holds the three fields and that nothing of them is left loose.
+
+## Findings of 2026-12-04 — a receipt is keyed by four parts, and its address has one slot
+
+A receipt was stored per (user, room, receipt type). MSC2456/MSC3771 receipts add a fourth part and
+say so out loud: *"Each `user_id`, `receipt_type`, and categorisation (unthreaded, or `thread_id`)
+tuple must be associated with only a single `event_id`."* Three parts meant a threaded `m.read` was
+an update of the row that spoke for the room, and the suite named the symptom exactly — "Non-compliant
+servers will typically send the last one only".
+
+**Fixing the key was half the fix.** The content of an `m.receipt` addresses a receipt as
+event → receipt type → user id, so there is exactly **one slot** per (event, type, user): even with
+both rows stored, the second one written into the content object erases the first. A storage fix that
+stops at storage delivers a `/sync` that is still wrong. The specification settles it one line later —
+*"receipts SHOULD be batched into one event per room **and thread**"* — so a sync now sends one
+ephemeral `m.receipt` per scope and never has to choose between two claims. MSC4102, the proposal the
+blocked case is named for, exists only because the shape cannot express both inside one object; a
+server that splits by thread is outside the problem rather than cleverer inside it.
+
+The same one-slot shape reappears wherever a room gets **one field** instead of an array, and there
+splitting is not available. Both places take MSC4102's stated precedence — the unthreaded claim, the
+one that speaks for the room — and say so in the code: the receipt listing endpoint (which now also
+carries `thread_id` inside the receipt object, so a thread-only receipt is recognisable) and the
+receipts section of a sliding sync, which had been reading `list[0]` and would have quietly dropped
+every thread the moment `/sync` started splitting. **Grep for the readers of a value you widen into a
+list**; `list[0]` compiled before and compiles after, and only a test that counts notices.
+
+**A column added over existing rows is NULL, and NULL is not the empty string.** SQLite treats each
+NULL as distinct from every other, so a unique index that includes a newly added column silently
+stops being unique for the old rows, while `WHERE thread_id = ''` finds none of them: the repair that
+rebuilds the index has to normalise the values too (`RepairReceiptScope`, weighed by
+`TestReceiptScopeOfAnOldDatabaseRepairs`, which writes a database of the old shape and opens it the
+way the server finds one). The same trap had already been documented here for pushers — a fourth
+column in a scope is always two changes, the index and the existing rows' silence about it.
+
+Federation broke twice over, in a way only a two-server test can show. The outbox keys an entry by its
+**edge**, so two receipts for one event sharing an edge overwrote each other in the queue before
+either was delivered; and the peer folded the incoming EDU into the same three-part key. Receipts of
+two threads now travel on two edges. Worth remembering that the EDU's odd shape (room → type → user →
+`{"event_ids": […], "data": {…}}`) is not a lattice invention: it is what Synapse's
+`on_receipt_edu` parses, and the spec's own sketch of the EDU omits the event id altogether — which
+is issue #1727. Match the implementation you have to talk to, and keep the spec's `/sync` shape for
+clients.
+
+Finally, a receipt body that names a thread is checked rather than swallowed, because a receipt is an
+"up to" marker and one filed under the wrong thread quietly closes a conversation nobody read: the
+specification's three rejections (not a string or empty, a thread on a fully-read marker, an event
+unrelated to the thread) are all `M_INVALID_PARAM`, and `"main"` — the main timeline, a *threaded*
+receipt that leaves the room's own receipt where it was — trips people up enough to be tested both
+ways.

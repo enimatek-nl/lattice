@@ -370,8 +370,8 @@ func (s *Service) queueTypingForPeers(ctx context.Context, roomID, userID string
 }
 
 // queueReceiptForPeers tells the servers in a room that one of this server's users read
-// an event.
-func (s *Service) queueReceiptForPeers(ctx context.Context, roomID, userID, receiptType, eventID string, ts int64, data matrix.Object) {
+// an event, in the thread the receipt speaks for.
+func (s *Service) queueReceiptForPeers(ctx context.Context, roomID, userID, receiptType, eventID string, ts int64, threadID string) {
 	if !s.outboxWanted() || receiptType != ReceiptRead {
 		// Only read receipts travel over federation in this server's vocabulary;
 		// read markers and the newer receipt types have no EDU of their own yet.
@@ -382,14 +382,17 @@ func (s *Service) queueReceiptForPeers(ctx context.Context, roomID, userID, rece
 		return
 	}
 	reader := matrix.Object{"ts": ts}
-	if threadID, _ := data["thread_id"].(string); threadID != "" {
+	if threadID != "" {
 		reader["thread_id"] = threadID
 	}
-	// The edge carries the thread, because a receipt moved within a thread is a
-	// different statement from the same receipt unthreaded.
+	// The edge carries the thread, because a receipt moved within a thread is a different
+	// statement from the same receipt unthreaded. Two receipts for one event therefore need
+	// two edges: on a shared edge the second would overwrite the first in the outbox before
+	// it ever reached a peer, and a server that missed the unthreaded receipt cannot put it
+	// back the way it was.
 	edge := eventID
-	if thread, _ := data["thread_id"].(string); thread != "" {
-		edge = eventID + ":" + thread
+	if threadID != "" {
+		edge = eventID + ":" + threadID
 	}
 	s.queueEDUForDestinations(destinations, "m.receipt", edge, matrix.Object{
 		roomID: matrix.Object{

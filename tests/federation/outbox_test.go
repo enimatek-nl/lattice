@@ -2,6 +2,7 @@ package federation
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -192,13 +193,13 @@ func TestTypingAndReceiptsTravel(t *testing.T) {
 		t.Errorf("%s does not know that %s is typing: %v", two.name, alice.UserID, typing)
 	}
 
-	receipt, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read")
+	receipt, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", "")
 	if err != nil || receipt.EventID != message {
 		t.Errorf("%s did not record the receipt for %s: %v, %v", two.name, message, receipt, err)
 	}
 	// A receipt says when a person read something. The clock of the server that relayed
 	// it is not when they did, so the sending server's timestamp travels with it.
-	local, err := one.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read")
+	local, err := one.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", "")
 	if err != nil {
 		t.Fatalf("reading the receipt on %s: %v", one.name, err)
 	}
@@ -229,9 +230,103 @@ func TestTypingAndReceiptsTravel(t *testing.T) {
 		"/_matrix/client/v3/rooms/"+roomID+"/receipt/m.read/"+newest, alice.Token,
 		matrix.Object{"ts": int64(1700000009000)})
 	flush(t, one)
-	if receipt, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read"); err != nil || receipt.EventID != newest {
+	if receipt, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", ""); err != nil || receipt.EventID != newest {
 		t.Errorf("%s kept the old receipt after a newer one arrived: %v, %v", two.name, receipt, err)
 	}
+}
+
+// TestReceiptsOfTwoThreadsTravelApart checks that the room's own receipt and a thread's receipt
+// for one event both reach a peer server, and both reach a client of that peer.
+//
+// Federation is where this can go wrong twice. The outbox keys an entry by its edge, so two
+// receipts sharing one edge would overwrite each other before either was delivered; and the
+// incoming EDU is folded into storage keyed by (room, user, type, thread), so a peer that kept
+// one receipt per (user, event) would collapse the pair again on the way in. The suite weighs the
+// same property from the receiving side and names the failure outright: "Non-compliant servers
+// will typically send the last one only".
+func TestReceiptsOfTwoThreadsTravelApart(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "wonderland")
+	bob := two.register("bob", "rubberduck")
+	roomID := shareRoomByJoin(t, one, two, alice, bob)
+
+	root := one.send(alice, roomID, "the thread opens here")
+	reply := one.mustDo(http.StatusOK, http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/send/m.room.message/th-1", alice.Token, matrix.Object{
+			"msgtype": "m.text",
+			"body":    "inside the thread",
+			"m.relates_to": matrix.Object{
+				"rel_type": matrix.RelThread,
+				"event_id": root,
+			},
+		}).stringField("event_id")
+
+	one.mustDo(http.StatusOK, http.MethodPost,
+		"/_matrix/client/v3/rooms/"+roomID+"/receipt/m.read/"+reply, alice.Token, matrix.Object{})
+	one.mustDo(http.StatusOK, http.MethodPost,
+		"/_matrix/client/v3/rooms/"+roomID+"/receipt/m.read/"+reply, alice.Token,
+		matrix.Object{"thread_id": root})
+	flush(t, one)
+
+	// Both statements arrived, and neither replaced the other.
+	unthreaded, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", "")
+	if err != nil || unthreaded.EventID != reply {
+		t.Errorf("%s lost the receipt of %s that speaks for the room: %v, %v",
+			two.name, alice.UserID, unthreaded, err)
+	}
+	threaded, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", root)
+	if err != nil || threaded.EventID != reply {
+		t.Errorf("%s lost the receipt of %s for thread %s: %v, %v",
+			two.name, alice.UserID, root, threaded, err)
+	}
+	// The sending server keeps them apart too - a peer that cannot see the difference is usually
+	// the local server's own doing.
+	if local, err := one.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", root); err != nil ||
+		local.EventID != reply {
+		t.Errorf("%s lost its own thread receipt: %v, %v", one.name, local, err)
+	}
+
+	// And a client of the receiving server is told about both, in events that can be told apart.
+	// Only the claim that speaks for the room is checked by name: it is the one a server loses.
+	synced := two.mustDo(http.StatusOK, http.MethodGet, "/_matrix/client/v3/sync?timeout=0", bob.Token, nil)
+	var parsed matrix.SyncResponse
+	if err := json.Unmarshal(synced.Raw, &parsed); err != nil {
+		t.Fatalf("decoding the sync of %s on %s: %v", bob.UserID, two.name, err)
+	}
+	statements := receiptThreadsOf(t, parsed.Rooms.Join[roomID], reply, alice.UserID)
+	if !statements[""] {
+		t.Errorf("%s tells %s about the thread's receipt only, the unthreaded one is gone: %v, %s",
+			two.name, bob.UserID, statements, synced.Raw)
+	}
+	if !statements[root] {
+		t.Errorf("%s never told %s about the receipt of thread %s: %v", two.name, bob.UserID, root, statements)
+	}
+}
+
+// receiptThreadsOf lists the threads the ephemeral receipts of a room speak for, for one
+// (event, user) pair. The empty string is the receipt that speaks for the room.
+func receiptThreadsOf(t *testing.T, room *matrix.JoinedRoom, eventID, userID string) map[string]bool {
+	t.Helper()
+	found := map[string]bool{}
+	if room == nil || room.Ephemeral == nil {
+		return found
+	}
+	for _, event := range room.Ephemeral.Events {
+		if event.Type != matrix.TypeReceipt {
+			continue
+		}
+		content := matrix.MustParseObject([]byte(event.Content))
+		perEvent, _ := content[eventID].(map[string]any)
+		byType, _ := perEvent["m.read"].(map[string]any)
+		receipt, _ := byType[userID].(map[string]any)
+		if receipt == nil {
+			continue
+		}
+		thread, _ := receipt["thread_id"].(string)
+		found[thread] = true
+	}
+	return found
 }
 
 // TestLocalEventsTravelToThePeersOfARoom checks that a message sent here is delivered

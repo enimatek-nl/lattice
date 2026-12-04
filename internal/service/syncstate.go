@@ -648,20 +648,35 @@ func accountDataWire(rows []*persist.AccountData) []matrix.Event {
 // of their devices - and nobody else's. Hiding it is a property of what a viewer may see rather
 // than of what the room holds, which is why the reader is a parameter here and not a filter on
 // the stored row: the same row is somebody's own business and a privacy breach at the same time.
+//
+// A room gets one event per thread rather than one event per room, which is what the
+// specification asks for - "receipts SHOULD be batched into one event per room and thread" - and
+// what its content shape forces anyway. A receipt is addressed content[event][type][user], so
+// there is exactly one slot per (event, type, user) in a content object: an unthreaded receipt
+// and a threaded receipt for the same event cannot both live in there, and whichever is written
+// last silently deletes the other. That is the failure this server had, and it is the one the
+// suite calls out in words - "Non-compliant servers will typically send the last one only".
+// Splitting by thread makes the clash impossible by construction instead of choosing a winner.
 func (s *Service) receiptEventsForRooms(roomIDs []string, since uint64, viewer string) (map[string][]matrix.Event, error) {
 	rows, err := s.db.ReceiptRepo.ListForRooms(roomIDs, since)
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}
-	byRoom := map[string]matrix.Object{}
+	// A room maps to its thread scopes, and the empty scope is the unthreaded one.
+	byRoom := map[string]map[string]matrix.Object{}
 	for _, row := range rows {
 		if row.ReceiptType == ReceiptReadPrivate && row.UserID != viewer {
 			continue
 		}
-		content, ok := byRoom[row.RoomID]
+		scopes, ok := byRoom[row.RoomID]
+		if !ok {
+			scopes = map[string]matrix.Object{}
+			byRoom[row.RoomID] = scopes
+		}
+		content, ok := scopes[row.ThreadID]
 		if !ok {
 			content = matrix.Object{}
-			byRoom[row.RoomID] = content
+			scopes[row.ThreadID] = content
 		}
 		eventBody, ok := content[row.EventID].(matrix.Object)
 		if !ok {
@@ -676,17 +691,79 @@ func (s *Service) receiptEventsForRooms(roomIDs []string, since uint64, viewer s
 				}
 			}
 		}
+		// The column decides, whatever a row written before the scope existed kept in its
+		// extras: an unthreaded receipt must not arrive with a thread_id on it.
+		delete(reader, "thread_id")
+		if row.ThreadID != "" {
+			reader["thread_id"] = row.ThreadID
+		}
 		eventBody[row.ReceiptType] = matrix.Object{row.UserID: reader}
 	}
 	out := make(map[string][]matrix.Event, len(byRoom))
-	for roomID, content := range byRoom {
-		out[roomID] = []matrix.Event{{
-			// As with typing: the room is where the event sits, not a field of it.
-			Type:    matrix.TypeReceipt,
-			Content: matrix.Encode(content),
-		}}
+	for roomID, scopes := range byRoom {
+		// The unthreaded event first, then the threads in name order: the list is a delta a
+		// client folds into what it has, and a stable order keeps two syncs of the same
+		// receipts comparable.
+		threads := make([]string, 0, len(scopes))
+		for threadID := range scopes {
+			threads = append(threads, threadID)
+		}
+		slices.Sort(threads)
+		events := make([]matrix.Event, 0, len(threads))
+		for _, threadID := range threads {
+			events = append(events, matrix.Event{
+				// As with typing: the room is where the event sits, not a field of it.
+				Type:    matrix.TypeReceipt,
+				Content: matrix.Encode(scopes[threadID]),
+			})
+		}
+		out[roomID] = events
 	}
 	return out, nil
+}
+
+// mergeReceiptEvents folds the m.receipt events of one room into a single content object, for the
+// places that can carry one value per room - the receipts section of a sliding sync is one.
+//
+// The rooms come out of [Service.receiptEventsForRooms] unthreaded first, so keeping the first
+// claim on a slot is keeping the unthreaded receipt when the two clash on the same event, which is
+// what MSC4102 says a server should do when it cannot say both. Losing the threaded statement is
+// the price of a section that has one field per room, not of the storage: the row is untouched and
+// an ordinary /sync still delivers it.
+func mergeReceiptEvents(events []matrix.Event) (matrix.Object, bool) {
+	merged := matrix.Object{}
+	for _, event := range events {
+		content := matrix.MustParseObject([]byte(event.Content))
+		for eventID, receiptsAny := range content {
+			receipts, ok := asObject(receiptsAny)
+			if !ok {
+				continue
+			}
+			target, ok := merged[eventID].(matrix.Object)
+			if !ok {
+				target = matrix.Object{}
+				merged[eventID] = target
+			}
+			for receiptType, usersAny := range receipts {
+				users, ok := asObject(usersAny)
+				if !ok {
+					continue
+				}
+				holder, ok := target[receiptType].(matrix.Object)
+				if !ok {
+					holder = matrix.Object{}
+					target[receiptType] = holder
+				}
+				for userID, receipt := range users {
+					if _, seen := holder[userID]; seen {
+						continue
+					}
+					holder[userID] = receipt
+				}
+			}
+		}
+	}
+	return merged, len(merged) > 0
 }
 
 // syncHeroCount is how many member ids the sync room summary names.

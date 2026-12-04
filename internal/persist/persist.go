@@ -159,6 +159,9 @@ func NewDatabase(path string) (*Database, error) {
 	if err := RepairPusherScope(gdb); err != nil {
 		return nil, fmt.Errorf("restore the pusher scope: %w", err)
 	}
+	if err := RepairReceiptScope(gdb); err != nil {
+		return nil, fmt.Errorf("restore the receipt scope: %w", err)
+	}
 	if err := sweepUnsignedOneTimeKeys(gdb); err != nil {
 		return nil, fmt.Errorf("drop unverifiable one-time keys: %w", err)
 	}

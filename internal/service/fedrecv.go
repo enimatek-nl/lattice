@@ -521,7 +521,20 @@ func (s *Service) applyReceiptEDU(peer string, content matrix.Object) error {
 					record.EventID, _ = eventIDs[0].(string)
 				}
 				if threadID, _ := data["thread_id"].(string); threadID != "" {
-					record.Data = string(mustCanonical(matrix.Object{"thread_id": threadID}))
+					// The thread is a scope, not an extra: it decides which receipt this
+					// one replaces, and a receipt that only mentions its thread in a side
+					// object leaves the unthreaded receipt of the same event standing in the
+					// way of the next sync.
+					record.ThreadID = threadID
+					rest := matrix.Object{}
+					for key, value := range data {
+						if key != "thread_id" {
+							rest[key] = value
+						}
+					}
+					if len(rest) > 0 {
+						record.Data = string(mustCanonical(rest))
+					}
 				}
 				if ts, err := number(data["ts"]); err == nil {
 					record.SentTS = ts

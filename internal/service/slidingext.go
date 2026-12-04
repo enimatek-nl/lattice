@@ -371,10 +371,16 @@ func (s *Service) slidingReceiptsExtension(userID string, rooms []string, from u
 	}
 	byRoom := map[string]any{}
 	for roomID, list := range events {
-		if len(list) == 0 {
+		// The section has one field per room, while a sync has an array: the thread scopes are
+		// folded here rather than dropped on the floor, which is what reading list[0] did.
+		merged, ok := mergeReceiptEvents(list)
+		if !ok {
 			continue
 		}
-		byRoom[roomID] = slidingEphemeralRoomValue(list[0], legacyEndpoint)
+		byRoom[roomID] = slidingEphemeralRoomValue(matrix.Event{
+			Type:    matrix.TypeReceipt,
+			Content: matrix.Encode(merged),
+		}, legacyEndpoint)
 	}
 	if len(byRoom) == 0 {
 		return map[string]any{}, nil

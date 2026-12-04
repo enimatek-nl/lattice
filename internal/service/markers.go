@@ -16,6 +16,11 @@ const (
 	ReceiptFullyRead   = "m.fully_read"
 )
 
+// ReceiptThreadMain is the thread id that names the main timeline: the events of a room that are
+// not part of a thread. It is a threaded receipt, not an unthreaded one - a client that marks the
+// main timeline as read has said something narrower than "I have read this room".
+const ReceiptThreadMain = "main"
+
 // PostReceipt records a read receipt for an event.
 func (s *Service) PostReceipt(ctx context.Context, roomID, userID, receiptType, eventID string, data matrix.Object) error {
 	switch receiptType {
@@ -30,15 +35,30 @@ func (s *Service) PostReceipt(ctx context.Context, roomID, userID, receiptType, 
 		}
 		return matrix.ErrInternal(err)
 	}
+	threadID, err := receiptThread(data, receiptType, eventID, event)
+	if err != nil {
+		return err
+	}
 	if err := s.RequireJoined(ctx, roomID, userID); err != nil {
 		return err
 	}
+	// The body travels to peers and to the receipt listing as the extras of a receipt, and
+	// its thread is not among them: the scope is a column now, and a receipt that carries
+	// its thread twice is a receipt whose two answers can disagree.
+	extras := matrix.Object{}
+	for key, value := range data {
+		if key == "thread_id" {
+			continue
+		}
+		extras[key] = value
+	}
 	ts := s.NowMS()
 	fresh := true
-	if existing, err := s.db.ReceiptRepo.LatestForUser(userID, roomID, receiptType); err == nil &&
+	if existing, err := s.db.ReceiptRepo.LatestForUser(userID, roomID, receiptType, threadID); err == nil &&
 		existing.StreamPos > event.StreamPos {
-		// A receipt never moves backwards: the newer position and its timestamp
-		// are kept as they are.
+		// A receipt never moves backwards within the scope it speaks for: the newer position
+		// and its timestamp are kept as they are. Scoped is what makes that rule safe - a
+		// receipt posted for a thread says nothing about where the room's own receipt stands.
 		ts, fresh = existing.SentTS, false
 	}
 	pos := s.nextStreamPos()
@@ -47,10 +67,11 @@ func (s *Service) PostReceipt(ctx context.Context, roomID, userID, receiptType, 
 			RoomID:      roomID,
 			UserID:      userID,
 			ReceiptType: receiptType,
+			ThreadID:    threadID,
 			EventID:     eventID,
 			StreamPos:   pos,
 			SentTS:      ts,
-			Data:        string(matrix.Encode(data)),
+			Data:        string(matrix.Encode(extras)),
 		}); err != nil {
 			return matrix.ErrInternal(err)
 		}
@@ -62,9 +83,46 @@ func (s *Service) PostReceipt(ctx context.Context, roomID, userID, receiptType, 
 	}
 	// A read receipt is only worth recording if it also travels: the person whose
 	// message was read is usually on another server.
-	s.queueReceiptForPeers(ctx, roomID, userID, receiptType, eventID, ts, data)
+	s.queueReceiptForPeers(ctx, roomID, userID, receiptType, eventID, ts, threadID)
 	s.Notify()
 	return nil
+}
+
+// receiptThread reads the thread a receipt body scopes the receipt to and checks it against the
+// event the receipt is posted on.
+//
+// The check is there so a client cannot file a receipt under a thread its event is not part of:
+// receipts are "up to" markers, and a marker in the wrong thread silently marks a conversation
+// read that nobody read. An event belongs to a thread when it is the thread root or when it
+// carries an m.thread relation pointing at it, which is what a client - and the suite - posts.
+// The specification sketches a wider net, where an event recursively related to a member of the
+// thread qualifies too; the direct relation is the part clients exercise, so the wider walk is
+// written as the limit here instead of being quietly missing.
+func receiptThread(data matrix.Object, receiptType, eventID string, event *persist.Event) (string, error) {
+	value, ok := data["thread_id"]
+	if !ok {
+		// No thread at all: the unthreaded receipt, which speaks for the room as a whole.
+		return "", nil
+	}
+	threadID, _ := value.(string)
+	if threadID == "" {
+		// A null, a number, an empty string: the specification asks for a non-empty string
+		// and says nothing else about it.
+		return "", matrix.ErrInvalidParam("thread_id field must be a non-empty string")
+	}
+	if receiptType == ReceiptFullyRead {
+		return "", matrix.ErrInvalidParam("thread_id is not compatible with %s receipts", ReceiptFullyRead)
+	}
+	if threadID == ReceiptThreadMain {
+		if event.RelType == matrix.RelThread {
+			return "", matrix.ErrInvalidParam("event_id %s is not related to thread %s", eventID, threadID)
+		}
+		return threadID, nil
+	}
+	if eventID == threadID || (event.RelType == matrix.RelThread && event.RelatesTo == threadID) {
+		return threadID, nil
+	}
+	return "", matrix.ErrInvalidParam("event_id %s is not related to thread %s", eventID, threadID)
 }
 
 // SetReadMarker writes the fully read marker and optionally the read receipt of
@@ -132,6 +190,12 @@ func (s *Service) RoomReceipts(ctx context.Context, idOrAlias, userID string) (m
 		return nil, matrix.ErrInternal(err)
 	}
 	byEvent := matrix.Object{}
+	// A slot of this listing is addressed the way a receipt is - event, type, user - so an
+	// unthreaded receipt and a threaded one for the same event want the same slot here too. The
+	// listing has no thread level to put them both in and this server does not invent one; it
+	// applies the rule MSC4102 draws for the shape instead, which is that the unthreaded receipt
+	// wins. A thread's receipt is not lost: it is what the sync of the same room carries.
+	unthreaded := map[string]bool{}
 	for _, row := range rows {
 		switch row.ReceiptType {
 		case ReceiptRead, ReceiptReadPrivate:
@@ -146,6 +210,16 @@ func (s *Service) RoomReceipts(ctx context.Context, idOrAlias, userID string) (m
 		if _, ok := data["ts"]; !ok {
 			data["ts"] = row.SentTS
 		}
+		if row.ThreadID != "" {
+			// The thread is part of the receipt, not of the listing: it says which
+			// conversation this marker closes. Without it a threaded receipt and an
+			// unthreaded one for the same event arrive as two entries nobody can tell apart.
+			data["thread_id"] = row.ThreadID
+		}
+		slot := row.EventID + "\x00" + row.ReceiptType + "\x00" + row.UserID
+		if unthreaded[slot] && row.ThreadID != "" {
+			continue
+		}
 		perEvent, ok := byEvent[row.EventID].(matrix.Object)
 		if !ok {
 			perEvent = matrix.Object{}
@@ -157,6 +231,7 @@ func (s *Service) RoomReceipts(ctx context.Context, idOrAlias, userID string) (m
 			perEvent[row.ReceiptType] = perType
 		}
 		perType[row.UserID] = matrix.Object{"data": data}
+		unthreaded[slot] = row.ThreadID == ""
 	}
 	return matrix.Object{room.ID: byEvent}, nil
 }
@@ -360,7 +435,10 @@ func (s *Service) readPositions(ctx context.Context, userID string, roomIDs []st
 		}
 		seen[roomID] = true
 		for _, receiptType := range []string{ReceiptRead, ReceiptReadPrivate} {
-			if receipt, err := s.db.ReceiptRepo.LatestForUser(userID, roomID, receiptType); err == nil &&
+			// The unthreaded receipt is the one that speaks for the room. The receipts of a
+			// thread do not: MSC3771 partitions the notification counts per thread instead,
+			// which is the queue item this server has not taken yet.
+			if receipt, err := s.db.ReceiptRepo.LatestForUser(userID, roomID, receiptType, ""); err == nil &&
 				receipt.EventID != "" {
 				anchors[roomID] = append(anchors[roomID], receipt.EventID)
 			}
