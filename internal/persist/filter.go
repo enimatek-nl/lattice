@@ -18,6 +18,9 @@ type Filter struct {
 // FilterRepo is the contract for sync filter storage access.
 type FilterRepo interface {
 	Create(filter *Filter) error
+	// Set stores a filter under an id that may already be taken. A migration hands back the ids
+	// the source's clients already hold, and Create would answer that the id exists.
+	Set(filter *Filter) error
 	Get(userID, filterID string) (*Filter, error)
 	NextFilterID() (string, error)
 }
@@ -48,6 +51,11 @@ func (r *FilterRepoImpl) Get(userID, filterID string) (*Filter, error) {
 // issued (a real Synapse was found using "0" through "3"), and those ids are its clients' memory.
 // A counter that reads row ids alone would happily issue "1" to the next visitor, and the person
 // who migrated would find their saved filter replaced by somebody else's.
+// Set implements [FilterRepo].
+func (r *FilterRepoImpl) Set(filter *Filter) error {
+	return r.db.Save(filter).Error
+}
+
 func (r *FilterRepoImpl) NextFilterID() (string, error) {
 	var next int64
 	err := r.db.Raw(`select coalesce(max(candidate), 0) + 1 from (

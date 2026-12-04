@@ -577,20 +577,35 @@ while an invented string gets 401.
 
 ### M8. `-verify`, the runbook, and the honest limits
 
-- [ ] `lattice import-synapse -verify -user …`: read both sides and diff. Key objects by hash, backup
-      session ids and counts, account data types, pusher pushkeys, device ids, plus the count of hashes
-      still on the `synapse` scheme. Exit non-zero on any difference, so a migration script can gate on it.
-- [ ] `docs/MIGRATE.md`: the runbook. Restore-a-copy instructions for Postgres and SQLite, one account
-      first, `-dry-run` first, the pepper handling and how long it has to stay, the cutover order (stop
-      the old server *before* the import that notifies peers — one domain is served by one homeserver at
-      a time, and a peer that can reach both will believe whichever answers last), rollback (the target
-      rows this command wrote are identifiable: record the run and its user list in the report).
-- [ ] The limits, in the docs and not only in this file: history does not come with the user; media ids
-      change; the private Olm account and the private cross-signing keys are not in any database and no
-      tool can move them; email addresses are dropped; a peer that refuses `m.device_list_update` keeps
+- [x] `lattice import-synapse -verify -user …` reads both sides and asks twelve questions per account:
+      the account and its flags, a hash that still authenticates (with the `synapse`-scheme pepper note),
+      every real device, device keys with their self-signatures verified, the *current* cross-signing key
+      per usage, the one-time and fallback pools, account data byte for byte, backup versions with their
+      `auth_data` and every stored session, push rules and switches, pusher gateway data, saved filters,
+      and access tokens. It exits non-zero on any difference and `-json` answers in one document, so a
+      migration script can gate on it (`internal/synapseimport/verify.go`).
+      What the plan sketched as "diff the rows" turned out to need one more thing to be true: the
+      exclusions are not re-derived here but read from the same predicates the writer uses
+      (`classifyPushRule`, `tokenImportable`, the hidden-device set, the current-key-per-usage split,
+      `Deleted` versions). A verifier that decided for itself would report a hole wherever the import
+      made a judgement, and an operator gating a cutover on it would learn to distrust the exit code.
+      Two differences are notes rather than failures: a pool that shrank (the person's own devices
+      consume keys, so failing on that is right for a day) and rows this server has because the account
+      is being *used*. A target holding **more** than the source is always a difference.
+- [x] [MIGRATE.md](MIGRATE.md): the runbook — the copy (`sqlite3.Connection.backup` over a `mode=ro`
+      connection, never `cp` of a live WAL database), `-dry-run` first, one account first, `-verify`, the
+      cutover order (stop the Synapse before the run that moves keys, start Lattice after the import so
+      its counter begins above the imported positions), the pepper and when it can leave, rollback, and
+      the limits. Written against the live server rather than as an intention: the rehearsal of section 4
+      is the real six accounts.
+- [x] The limits, in the runbook and not only here: history does not come with the user; media ids name
+      the old server; the private Olm account and the private cross-signing keys are in no database and
+      no tool moves them; third-party IDs are dropped; a peer that refuses `m.device_list_update` keeps
       its stale cache until it decides otherwise.
 - [ ] Exit criteria: a second operator follows `docs/MIGRATE.md` against a lab Synapse without asking
-      questions that are not answered in it, and `-verify` is clean.
+      questions that are not answered in it. (The rehearsal on the live server ends with six accounts
+      matching and exit 0, and with a deleted device key naming itself and exit 1; that is this command
+      proving itself, not a second pair of hands.)
 
 ### M9. Stretch: the whole server, twice
 
@@ -643,7 +658,12 @@ so SQLite is the only source and no new dependency enters; and with no new depen
 a separate binary, so the command ships in `internal/cli` with the other operator commands. What is left, in
 the order that unblocks work:
 
-1. **Domain: takeover or new identity?** The source serves `matrix.enimatek.nl`, this Lattice serves
+1. **Domain: takeover or new identity?** — **answered by the operator on 2026-12-04: takeover**, and the
+   feature is built generic over any Synapse SQLite database rather than over this one, usable as
+   setup-time initialisation (a `-db` path that does not exist yet is created). The text below is kept
+   because it is the reason the crypto sections are gated on a domain match in code.
+
+   The source serves `matrix.enimatek.nl`, this Lattice serves
    `lattice.cybertim.net`, and the two answers order the steps differently. *Takeover* means Lattice runs
    with `-server-name matrix.enimatek.nl`, the Synapse stops, the delegation for that domain is repointed,
    MXIDs stay as they are — and then M4 (device and cross-signing keys) and the crypto half of M5 (SSSS

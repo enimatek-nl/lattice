@@ -3,7 +3,6 @@ package synapseimport
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/enimatek-nl/lattice/internal/persist"
@@ -128,68 +127,64 @@ func (t *Target) writePushRules(userID string, rules []PushRuleRow, tally *pushT
 	}
 
 	for _, row := range rules {
-		if row.Scope != "" && row.Scope != "global" {
+		// One classifier for both sides of this feature. The verify side asks the same questions
+		// as this one, and a verifier that decided for itself which rules count would report a
+		// hole wherever this code made a judgement.
+		existing, there := held[row.Kind][row.RuleID]
+		switch verdict := classifyPushRule(row, there); verdict {
+		case ruleOtherScope:
 			tally.scopes[row.Scope]++
 			continue
-		}
-		if row.Kind == "" || !slices.Contains(push.Kinds, row.Kind) {
+		case ruleUnknownKind:
 			tally.unknown = append(tally.unknown, describeRule(row))
 			continue
-		}
-		// Neither an empty column nor an empty JSON list is a definition. A real Synapse writes
-		// `[]` into both columns of a rule it only switched, and taking that as the person's own
-		// definition of `.m.rule.message` gives the account an underride rule with no conditions -
-		// which matches every event - and no actions, which notifies nothing. Everything standing
-		// behind it in the kind goes quiet with it.
-		defined := hasEntries(row.Actions) || hasEntries(row.Conditions)
-
-		existing, there := held[row.Kind][row.RuleID]
-		switch {
-		case there:
-			changed := false
-			if existing.Enabled != row.Enabled {
-				existing.Enabled = row.Enabled
-				changed = true
-				tally.switches++
-			}
-			if defined && (row.Actions != existing.Actions || row.Conditions != existing.Conditions) {
-				existing.Actions = orEmptyList(row.Actions)
-				existing.Conditions = orEmptyList(row.Conditions)
-				changed = true
-				tally.redefined = append(tally.redefined, describeRule(row))
-			}
-			if !changed {
-				// A row that names a rule this server also defines, and says nothing beyond the
-				// switch it is already in, is a no-op. It is counted rather than left out of the
-				// report: a source with 13 rules and a server that wrote 11 should not leave the
-				// operator looking for the two that are missing.
-				tally.unchanged++
-				continue
-			}
-			if err := t.DB.PushRuleRepo.Set(&existing); err != nil {
-				return fmt.Errorf("applying what the source says about %s: %w", describeRule(row), err)
-			}
-			tally.rules++
-		case !defined:
+		case ruleEmpty:
 			// A rule that names no match and gives no action cannot be told apart from a column
 			// nobody filled in - and in Lattice, as in Synapse, an override rule without
 			// conditions matches everything, so writing one could silence every rule behind it.
 			// It takes no part in the ordering either: it is not on this server.
 			tally.empty = append(tally.empty, describeRule(row))
 			continue
-		default:
-			rule := persist.PushRule{
-				UserID: userID, Kind: row.Kind, RuleID: row.RuleID, Enabled: row.Enabled,
-				Actions: orEmptyList(row.Actions), Conditions: orEmptyList(row.Conditions),
-				Positions: int64(t.nextPos()),
+		default: // ruleWrite, or ruleSwitchOnly on a rule this server also defines
+			if there {
+				changed := false
+				if existing.Enabled != row.Enabled {
+					existing.Enabled = row.Enabled
+					changed = true
+					tally.switches++
+				}
+				if verdict == ruleWrite && (row.Actions != existing.Actions || row.Conditions != existing.Conditions) {
+					existing.Actions = orEmptyList(row.Actions)
+					existing.Conditions = orEmptyList(row.Conditions)
+					changed = true
+					tally.redefined = append(tally.redefined, describeRule(row))
+				}
+				if !changed {
+					// A row that names a rule this server also defines, and says nothing beyond the
+					// switch it is already in, is a no-op. It is counted rather than left out of the
+					// report: a source with 13 rules and a server that wrote 11 should not leave the
+					// operator looking for the two that are missing.
+					tally.unchanged++
+					continue
+				}
+				if err := t.DB.PushRuleRepo.Set(&existing); err != nil {
+					return fmt.Errorf("applying what the source says about %s: %w", describeRule(row), err)
+				}
+				tally.rules++
+			} else {
+				rule := persist.PushRule{
+					UserID: userID, Kind: row.Kind, RuleID: row.RuleID, Enabled: row.Enabled,
+					Actions: orEmptyList(row.Actions), Conditions: orEmptyList(row.Conditions),
+					Positions: int64(t.nextPos()),
+				}
+				if err := t.DB.PushRuleRepo.Set(&rule); err != nil {
+					return fmt.Errorf("storing the push rule %s: %w", describeRule(row), err)
+				}
+				tally.rules++
 			}
-			if err := t.DB.PushRuleRepo.Set(&rule); err != nil {
-				return fmt.Errorf("storing the push rule %s: %w", describeRule(row), err)
+			if !hasString(tally.order[row.Kind], row.RuleID) {
+				tally.order[row.Kind] = append(tally.order[row.Kind], row.RuleID)
 			}
-			tally.rules++
-		}
-		if !hasString(tally.order[row.Kind], row.RuleID) {
-			tally.order[row.Kind] = append(tally.order[row.Kind], row.RuleID)
 		}
 	}
 

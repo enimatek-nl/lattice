@@ -2574,3 +2574,66 @@ not: saved sync filters, and the access tokens that keep people signed in.
 - **None of the source's 27 tokens had an expiry**, which is the same reading Lattice uses for
   `ValidUntilTS = 0`. Carrying "no expiry" as 0 is a match, not a coincidence; inventing a lifetime
   would have logged people out at a date they were never told about.
+
+## Findings of 2026-12-04 — verifying a migration means agreeing with the import about what is missing
+
+M8 built `lattice import-synapse -verify` and `docs/MIGRATE.md`. The plan expected a diff tool to be the
+easy last step. It was where three things about the earlier seven came back, and one number about the
+live server was wrong until the second of them was fixed.
+
+- **A verifier that re-decides becomes an accusation.** The first draft asked each side independently
+  "how many push rules are there" and found differences wherever the import had *chosen* to leave
+  something behind: a Synapse rule whose `actions` and `conditions` are both `[]`, a token that
+  `puppets_user_id` marks as an administrator acting as somebody else, a device marked hidden, a
+  cross-signing row a rotation superseded, a backup version the person deleted. Every one of those is a
+  judgement `internal/synapseimport` already makes and reports with its reason. A tool whose exit code
+  gates a cutover cannot disagree with the code it is checking, so the decisions moved into shared
+  predicates — `classifyPushRule(row, known)` and `tokenImportable(row, now)` — that the writer and the
+  verifier call. The writer's behaviour is unchanged and its tests did not move; what changed is that
+  the two sides can no longer mean different things by "importable". Giving the classifier the
+  `known` argument (does this server define this rule?) also caught a case neither side had: a
+  specification rule the person only switched is `ruleSwitchOnly`, and its switch is now compared too.
+- **`OneTimeKeyRepo.Count` counts fallback keys.** Its name and its doc comment are about the pool
+  ("how many keys a device still has available"), and Lattice keeps a device's one-time keys and its
+  fallback keys in one table under one index, so the answer includes both. Adding it to a fallback
+  count measured from `Available(…, fallback=true)` made a fresh import read *bigger* than its source:
+  the real run reported "628 pool keys against the source's 621: keys appeared from nowhere" for an
+  account whose import was correct. The repo is not wrong — the caller wanted a pool and asked a
+  question about a table. `verifyKeyPools` now takes the pool as `total − fallback`, and the runbook
+  keeps the direction as the rule worth remembering: a target holding more than the source is always a
+  difference, because keys cannot appear from nowhere.
+- **The counts that meant "what matched".** Reporting `here` as `len(rows)` while listing a difference
+  made a check read `source 11, here 0` when one key of eleven was missing — true of nothing. `target`
+  is now incremented per object that is present, byte-equal and self-verifying, so `here 10` means ten
+  keys a peer can use.
+- **A `-json` run owes one document.** `-verify -json` printed the `-sessions` warning, then the
+  inventory, then the verdict: three documents on one stream, unparseable. A script asked for JSON gets
+  JSON; the prose warnings and the inventory report are for the text form, where the eye wants the
+  source picture above the verdict. The safety warning was not deleted, it moved: the per-account note
+  about tokens becoming live sessions is in the JSON report itself.
+- **A schema version lives in a table, not in the pragma.** `PRAGMA user_version` is 0 on the live
+  Synapse (schema 95) because Synapse keeps its version in `schema_version`, whose only row is
+  `('X', 95, 1)` — a `Lock` column first, `version` second, `upgraded` third, the `Lock` constrained to
+  `'X'` so a second row cannot appear. `Source.probe` reads that table by name, so it got 95 while a
+  probe of the pragma got 0 and made me file a bug that was not there. Worth writing down because the
+  easy way to read a SQLite file's version is the wrong one here.
+- **The source moved while the feature was being built.** The Synapse to export from is now container
+  `synapse`, database `/data/db/homeserver.db`, `server_name: "matrix.enimatek.nl"` — it was
+  `synapse-server` and `/data/homeserver.db` when M1 measured it eight hours earlier. Nothing in the
+  importer names either, which is the point of probing a source instead of remembering it; and
+  `docs/MIGRATE.md` writes the container name as `<synapse>` for the same reason. Two container-engine
+  habits changed with it: `podman cp` into that container began failing with a stale pause-process
+  error, and `podman exec` no longer forwards a heredoc unless asked with `-i`.
+- **Measured, what the six accounts of `matrix.enimatek.nl` have to lose**: 26 real devices plus 33
+  dehydrated sessions, 21 device keys, 18 current cross-signing keys with 15 superseded rows behind
+  them, **1054** one-time keys and 20 fallback keys of which 13 fit (the rest share a key id with a
+  pool key still on offer), 100 account-data rows of which 19 live in rooms this server has never
+  seen, 3 backup versions holding **3075** sessions, 11 room mutes and 7 pushers, 9 saved filters, and
+  24 tokens of which 22 are sessions someone holds. `-verify` reads all of it and says every account
+  matches; with one device key deleted it names the device and exits 1.
+- **Notes are the part of a report a person reads twice.** The two differences a migration always has —
+  a pool the person's own devices have been consuming since the import, and rows this server has
+  because somebody is using it — would make `-verify` correct for the hour after a cutover and useless
+  after a week if they failed it. They are said as notes, and the note names the reason
+  ("consumed by the person's own devices since the import, which is what a pool is for") rather than
+  the number alone.

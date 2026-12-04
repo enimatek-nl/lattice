@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,8 @@ func runImportSynapse(inv Invocation) error {
 	sessions := fs.Bool("sessions", false,
 		"import access tokens too: every one of them becomes a live session on this server for whoever "+
 			"holds the string, with no password, which is what keeps an open client signed in")
+	verify := fs.Bool("verify", false,
+		"compare this server with the source, account by account, and exit non-zero on any difference; writes nothing")
 	yes := fs.Bool("yes", false, "do not ask for confirmation before writing")
 	var accounts stringList
 	fs.Var(&accounts, "user", "an account to look at, MXID or localpart; repeatable")
@@ -69,7 +72,10 @@ func runImportSynapse(inv Invocation) error {
 	}
 	// The token warning belongs next to the writing, not in a flag's usage text: an operator who
 	// typed -sessions knows what it is, and an operator who did not will not have this in their run.
-	if containsString(sections, "sessions") && !*dryRun {
+	// The warning is prose for a person reading a terminal. With -json the answer goes to a
+	// script, and the same fact is in the report: every account line carries the note about the
+	// tokens it made live. Mixing a sentence into a JSON document would make both harder to use.
+	if containsString(sections, "sessions") && !*dryRun && !*asJSON {
 		warning := "-sessions is on: the access tokens of these accounts become live sessions on this " +
 			"server, usable by whoever holds the string and without a password. That is what keeps a " +
 			"person's open client signed in - and it is why the copy of the source database is a set " +
@@ -113,6 +119,10 @@ func runImportSynapse(inv Invocation) error {
 	// operator who is still deciding must not find the decision made by a side effect. A run
 	// that writes opens it for real, which is also the setup path - this command can fill the
 	// database a homeserver is about to start on for the first time.
+	if *verify && !inventory.Target.Exists {
+		return fmt.Errorf("verifying needs a server that has been imported into: %s is not there", s.dbPath)
+	}
+
 	var db *persist.Database
 	if inventory.Target.Exists || !*dryRun {
 		// A setup run points -db at a directory that is not there yet, because the container
@@ -132,11 +142,13 @@ func runImportSynapse(inv Invocation) error {
 		markExisting(db, inventory)
 	}
 
-	if *asJSON {
+	if *asJSON && !*verify {
 		if err := inventory.WriteJSON(inv.out); err != nil {
 			return err
 		}
-	} else {
+	} else if !*verify || !*asJSON {
+		// A script that asked for -verify wants one document: the comparison. The inventory is
+		// still printed for a person, whose eye needs the source picture above the verdict.
 		inventory.WriteText(inv.out)
 		// The domain verdict is the first thing an operator needs from a report and the last
 		// thing they will think to ask, so it is said out loud rather than left to the plan.
@@ -148,6 +160,12 @@ func runImportSynapse(inv Invocation) error {
 	}
 	if *dryRun {
 		return nil
+	}
+	if *verify {
+		// Comparing is not writing, so it does not go through the takeover refusal or the
+		// confirmation: an operator who is checking a migration they did halfway must be able to
+		// ask the question, and the answer must be the exit code.
+		return runVerify(inv, db, source, s.serverName, picked, sections, *asJSON)
 	}
 
 	// Writing is a takeover or nothing. An account's identity is its MXID, so copying a
@@ -292,7 +310,12 @@ func usageImportSynapse(out io.Writer) {
 	say(out, "                      account has signed in once - each one rewrites its own hash.\n")
 	say(out, "  -force              update an account this server already holds.\n")
 	say(out, "  -yes                write without asking; in a terminal the domain has to be typed.\n")
+	say(out, "  -sessions           carry the source's access tokens too, so a client that is open stays signed in.\n")
+	say(out, "                      Off by default: every token becomes a live session here for whoever holds\n")
+	say(out, "                      the string, with no password.\n")
 	say(out, "  -only / -skip       comma lists over %s.\n", strings.Join(synapseimport.SectionNames(), "|"))
+	say(out, "  -verify             read both sides and report every difference, writing nothing; exits non-zero\n")
+	say(out, "                      when something is missing or changed, so a script can gate on it.\n")
 	say(out, "  -json               the report as JSON.\n")
 	say(out, "  -db / -server-name  this homeserver's database and name, as the server takes them.\n")
 	say(out, "\nThe source should be a consistent copy, not a cp of a live database: a write-ahead log can\n")
@@ -519,4 +542,115 @@ func anyKeys(results []synapseimport.AccountResult) bool {
 		}
 	}
 	return false
+}
+
+// runVerify is the migration's exit code: the same questions the import's tests ask, asked of the
+// operator's two real databases. It writes nothing, and it fails loudly, because the point of the
+// command is to be the thing a cutover script gates on (docs/IMPORT-PLAN.md#m8, docs/MIGRATE.md).
+func runVerify(inv Invocation, db *persist.Database, source *synapseimport.Source, serverName string,
+	accounts []synapseimport.Account, sections []string, asJSON bool) error {
+	rows := make([]synapseimport.AccountRow, 0, len(accounts))
+	for _, account := range accounts {
+		row, err := source.AccountRow(account.MXID)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, row)
+	}
+	target := &synapseimport.Target{
+		DB: db, Source: source, ServerName: serverName, Sections: sections,
+		// The domain question was already answered by choosing these accounts; verifying an
+		// account of another domain would compare a name this server never wrote.
+		ServerNameMatchesSource: true,
+	}
+	results, err := target.Verify(rows)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return writeVerifyJSON(inv.out, serverName, results)
+	}
+	sayVerifyText(inv.out, serverName, results)
+	if synapseimport.Failed(results) {
+		failed := 0
+		for _, result := range results {
+			if !result.OK {
+				failed++
+			}
+		}
+		return fmt.Errorf("%s differs from the source. Fix the differences above, or import the section again; "+
+			"the run that writes reports what it left behind and why", describeAccounts(len(accounts), failed))
+	}
+	return nil
+}
+
+// sayVerifyText prints the comparison. A difference is put under the question it answers rather
+// than in a list of its own, because "keys: 3 differences" is not actionable and "device GHTHMB
+// has no key here" is.
+func sayVerifyText(out io.Writer, serverName string, results []synapseimport.VerifyResult) {
+	sayLine(out, "")
+	say(out, "comparing this server (%s) with the source\n", serverName)
+	if len(results) == 0 {
+		sayLine(out, "nothing was compared: none of the chosen accounts belongs to this server's domain.")
+		return
+	}
+	for _, result := range results {
+		sayLine(out, "")
+		say(out, "%s %s\n", mark(result.OK), result.MXID)
+		for _, check := range result.Checks {
+			say(out, "  %-8s %-58s source %d, here %d  %s\n",
+				check.Section, truncate(check.Question, 58), check.Source, check.Target, mark(check.OK))
+			for _, difference := range check.Differences {
+				say(out, "             - %s\n", difference)
+			}
+			for _, note := range check.Notes {
+				say(out, "       note: %s\n", note)
+			}
+		}
+		if result.OK {
+			continue
+		}
+		say(out, "  %s does not match the source.\n", result.MXID)
+	}
+}
+
+// writeVerifyJSON is the machine-readable form of the same answer, so that a runbook step can be a
+// script rather than a person reading a table.
+func writeVerifyJSON(out io.Writer, serverName string, results []synapseimport.VerifyResult) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(struct {
+		ServerName string                       `json:"server_name"`
+		Accounts   []synapseimport.VerifyResult `json:"accounts"`
+		OK         bool                         `json:"ok"`
+	}{ServerName: serverName, Accounts: results, OK: !synapseimport.Failed(results)})
+}
+
+// mark is the yes/no a report reads as a word rather than a boolean.
+func mark(ok bool) string {
+	if ok {
+		return "ok  "
+	}
+	return "DIFF"
+}
+
+// truncate keeps a report column straight without cutting a name in a way that hides it.
+func truncate(text string, width int) string {
+	if len(text) <= width {
+		return text
+	}
+	return text[:width-1] + "…"
+}
+
+// describeAccounts words a failure count for an error message, in the shape a person reading a log
+// line wants: one name when there is one account, a count when there are several.
+func describeAccounts(total, failed int) string {
+	switch {
+	case failed == 0:
+		return "nothing"
+	case total == 1:
+		return "this account"
+	default:
+		return fmt.Sprintf("%d of %d accounts", failed, total)
+	}
 }

@@ -1639,3 +1639,207 @@ func TestImportSynapseCarriesTheSessionsAndTheyWork(t *testing.T) {
 		t.Errorf("the source's expired token was imported (it answers %d)", status)
 	}
 }
+
+// everythingFixture is a Synapse with one account that has all of it: sessions, keys, secrets,
+// backup, notifications, filters and tokens. The verify test needs a source where every question
+// has an answer, because a check with nothing to compare proves nothing.
+func everythingFixture(t *testing.T) (string, *fixtures.KeyRing) {
+	t.Helper()
+	ring := fixtures.NewKeyRing("@alice:" + synapseDomain)
+	ring.AddDevice("LAPTOP", "Alice's laptop")
+	// A rotation, so the source holds a superseded master key the way a real account does, and a
+	// backup signed by the key that stands.
+	ring.Rotate()
+	user := fixtures.SynapseUser{
+		Localpart: "alice", PasswordHash: synapseHash(t, takenOverPassword, ""),
+		DisplayName: "Alice Ajoulade", Keys: ring, Devices: 1, HiddenDevices: 1,
+		AccountData: []string{"m.direct", "m.ignored_user_list", "m.secret_storage.default_key",
+			"m.megolm_backup.v1", "m.cross_signing.master"},
+		RoomAccount: []string{"im.vector.flagged"},
+		// Three versions with the lowest one deleted, as in the backup's own test: the questions
+		// about what counts as live need a source that has both kinds.
+		BackupVersions: 3, BackupSessions: 7, BackupDeleted: true,
+		OneTimeKeys: 4, FallbackKeys: 2, FallbackUsed: 1,
+		Pushers: 2, PushRules: 4, Filters: 2, Tokens: 3,
+	}
+	path := filepath.Join(t.TempDir(), "homeserver-copy.db")
+	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95,
+		DeviceListStream: 1211, AccountDataStream: 41431,
+		Accounts: []fixtures.SynapseUser{user}}
+	if err := source.Build(path); err != nil {
+		t.Fatalf("building the fixture Synapse: %v", err)
+	}
+	return path, ring
+}
+
+// TestImportSynapseVerifyIsTheMigrationSExitCode is docs/IMPORT-PLAN.md#m8 at the level of the
+// command: a run that can be the last thing a cutover script does, whose exit code means
+// something, and whose differences name the thing rather than a count.
+func TestImportSynapseVerifyIsTheMigrationSExitCode(t *testing.T) {
+	source, _ := everythingFixture(t)
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	alice := "@alice:" + synapseDomain
+	verifyArgs := []string{"-source", source, "-user", "alice", "-db", database,
+		"-server-name", synapseDomain, "-verify", "-sessions"}
+
+	// Asking about a server that was never written is not a migration failure, it is a mistake,
+	// and the sentence says so instead of reporting every account as missing.
+	if got := operatorFails(t, cli.ImportSynapse, verifyArgs...); !strings.Contains(got, "imported into") {
+		t.Errorf("verifying a server with no database said %q, want that it was never imported into", got)
+	}
+
+	// The database exists now, and holds nothing: the account is the difference, said once
+	// rather than as fourteen holes.
+	db := openTarget(t, database)
+	out, err := operatorOn(t, "w1nter-snow\n", cli.ImportSynapse, verifyArgs...)
+	if err == nil {
+		t.Fatalf("verifying an empty server was expected to fail, said:\n%s", out)
+	}
+	if !strings.Contains(out, alice) || !strings.Contains(out, "the account is on this server") {
+		t.Errorf("the report did not name the missing account:\n%s", out)
+	}
+	// One difference, not a page of them: every other question would only repeat that the account
+	// is not here.
+	verdict := out[strings.Index(out, "comparing this server"):]
+	for _, section := range []string{"devices ", "keys ", "backup ", "push ", "filters ", "sessions "} {
+		if strings.Contains(verdict, section) {
+			t.Errorf("verifying a server with no account went on to ask about %q:\n%s", section, verdict)
+		}
+	}
+
+	// The import, then the same question: the two sides agree, in both output forms.
+	operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes", "-sessions",
+		"-db", database, "-server-name", synapseDomain)
+	out = operator(t, cli.ImportSynapse, verifyArgs...)
+	if !strings.Contains(out, "comparing this server ("+synapseDomain+")") {
+		t.Errorf("the report did not say what it compared:\n%s", out)
+	}
+	if strings.Contains(out, "DIFF") {
+		t.Errorf("a freshly imported account should match its source, differences:\n%s", out)
+	}
+	// The things that are allowed to differ are said as notes, so that a person can see the
+	// report is not silent about them.
+	for _, want := range []string{"note:", "dehydrated", "superseded"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the report said nothing about %q, which this source has:\n%s", want, out)
+		}
+	}
+	jsonOut := operator(t, cli.ImportSynapse, append(verifyArgs, "-json")...)
+	var report struct {
+		OK       bool `json:"ok"`
+		Accounts []struct {
+			MXID   string `json:"mxid"`
+			OK     bool   `json:"ok"`
+			Checks []struct {
+				Section string `json:"section"`
+				OK      bool   `json:"ok"`
+			} `json:"checks"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal([]byte(jsonOut), &report); err != nil {
+		t.Fatalf("the verify report is not the JSON a script can gate on: %v\n%s", err, jsonOut)
+	}
+	if !report.OK || len(report.Accounts) != 1 || !report.Accounts[0].OK ||
+		report.Accounts[0].MXID != alice || len(report.Accounts[0].Checks) < 10 {
+		t.Errorf("the JSON says %s, want one matching account with every question answered: %s",
+			report.Accounts[0].MXID, jsonOut)
+	}
+
+	// A run asked about one section asks one section's questions. Narrowing is what makes the
+	// command usable after a `-only` import, where the rest was deliberately left alone.
+	out = operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-db", database,
+		"-server-name", synapseDomain, "-verify", "-only", "identity")
+	verdict = out[strings.Index(out, "comparing this server"):]
+	if strings.Contains(verdict, "sessions ") || strings.Contains(verdict, "push ") {
+		t.Errorf("verifying one section asked about others too:\n%s", out)
+	}
+
+	// A pool that grew here is a difference, although nothing was lost: keys cannot appear from
+	// nowhere. This is also where double counting shows up - Lattice keeps a device's one-time
+	// keys and its fallback keys in one table, so counting a fallback key as both makes a fresh
+	// import read bigger than the source it came from.
+	// Five, which is more than this source holds per device: the check compares the account's
+	// totals, and the point to pin is the direction, not the arithmetic of one fixture.
+	var invented []*persist.OneTimeKey
+	for index := 0; index < 5; index++ {
+		invented = append(invented, &persist.OneTimeKey{
+			UserID: alice, DeviceID: "LAPTOP", Algorithm: "signed_curve25519",
+			KeyID:   fmt.Sprintf("signed_curve25519:invented%d", index),
+			KeyJSON: fmt.Sprintf(`{"key":"invented%d","signatures":{}}`, index), StoredTS: 1,
+		})
+	}
+	if err := db.OneTimeKeyRepo.Add(invented); err != nil {
+		t.Fatalf("adding keys nobody uploaded: %v", err)
+	}
+	out, err = operatorOn(t, "w1nter-snow\n", cli.ImportSynapse, verifyArgs...)
+	if err == nil || !strings.Contains(out, "appeared from nowhere") {
+		t.Errorf("a pool bigger than the source was not reported as a difference (err %v):\n%s", err, out)
+	}
+
+	// A pool that shrank is the other story and is not a migration error: the person's own devices
+	// hand out one-time keys with every encrypted message, and a tool that failed for that would
+	// be right for a day and useless after it.
+	if err := db.OneTimeKeyRepo.Delete(alice, "LAPTOP"); err != nil {
+		t.Fatalf("taking a device's one-time keys away: %v", err)
+	}
+	out = operator(t, cli.ImportSynapse, verifyArgs...)
+	if strings.Contains(out, "DIFF") {
+		t.Errorf("consumed one-time keys were reported as a difference:\n%s", out)
+	}
+	if !strings.Contains(out, "consumed by") {
+		t.Errorf("a smaller pool went unexplained:\n%s", out)
+	}
+
+	// Now the failures, one per section, each named by the thing that is gone or changed.
+	if err := db.DeviceKeyRepo.Delete(alice, "LAPTOP"); err != nil {
+		t.Fatalf("deleting a device key: %v", err)
+	}
+	if err := db.AccountDataRepo.Set(alice, "", "m.direct", `{"changed":true}`, 1); err != nil {
+		t.Fatalf("changing account data: %v", err)
+	}
+	if _, err := db.KeyBackupRepo.DeleteKeys(alice, 2, "", ""); err != nil {
+		t.Fatalf("deleting a backup's sessions: %v", err)
+	}
+	pushers, err := db.PusherRepo.List(alice)
+	if err != nil || len(pushers) == 0 {
+		t.Fatalf("the imported pushers are missing: %v", err)
+	}
+	if err := db.PusherRepo.Delete(alice, pushers[0].PushKey, pushers[0].AppID); err != nil {
+		t.Fatalf("deleting a pusher: %v", err)
+	}
+	filter, err := db.FilterRepo.Get(alice, "0")
+	if err != nil {
+		t.Fatalf("the imported filter is missing: %v", err)
+	}
+	filter.Body = `{"changed":true}`
+	if err := db.FilterRepo.Set(filter); err != nil {
+		t.Fatalf("changing a filter: %v", err)
+	}
+	// A token this server holds and the source never had is the one extra row that is a
+	// difference: nobody migrated it, so nobody knows what it signs in to.
+	if err := db.SessionRepo.Create(&persist.Session{
+		UserID: alice, Token: "s_invented_on_this_server", DeviceID: "LAPTOP",
+	}); err != nil {
+		t.Fatalf("creating a session out of nothing: %v", err)
+	}
+
+	out, err = operatorOn(t, "w1nter-snow\n", cli.ImportSynapse, verifyArgs...)
+	if err == nil {
+		t.Fatalf("verifying a server with six holes was expected to fail, said:\n%s", out)
+	}
+	for _, want := range []string{
+		"device LAPTOP has no key here",
+		"m.direct differs in its bytes",
+		"keys", "account", "backup", "push", "filters", "sessions",
+		"were not migrated",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the report did not name %q:\n%s", want, out)
+		}
+	}
+	// The account line says it failed, and the exit sentence says what to do next.
+	if !strings.Contains(out, alice+" does not match the source") ||
+		!strings.Contains(err.Error(), "Fix the differences") {
+		t.Errorf("the report did not close with what it means: %v\n%s", err, out)
+	}
+}
