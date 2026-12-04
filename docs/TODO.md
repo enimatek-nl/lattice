@@ -13,6 +13,79 @@ this stays readable.
 | [RTC-PLAN.md](RTC-PLAN.md) | the MatrixRTC / LiveKit plan, with its own L-numbered steps |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
+## Handover of 2026-12-04 — what a fresh session picks up
+
+Read this first, then the queue below. Nothing here is a guess: every number was rerun today and every
+claim names the file it lives in.
+
+**Where the tree is.** `main`, pushed; local suites green: `go build ./...`, `go vet ./...`,
+`gofmt -s -l` empty, `golangci-lint run ./...` 0 issues, **416 test names passing** (239 client-API
+compatibility, 96 two-server federation, 83 offline unit — of which **2 are skipped on purpose**, see
+the open item). CI is `.github/workflows/ci.yml`: `vet`, `gofmt`, lint and `go test ./tests/...` on
+every push and pull request, ~100 s, and it has been green on every commit since it landed.
+`image.yml` publishes only on a tag.
+
+**Where the live server is.** `lattice.cybertim.net` answers `Lattice/0.2.29`. **Twenty-six commits on
+`main` are not released** — images publish on a tag and the standing instruction is to bundle the work
+into one release at the end. Cutting `v0.2.30` means: set `LatticeVersion` in
+`internal/service/capabilities.go` to match the tag, commit, tag `v0.2.30`, wait for `.github/workflows/image.yml`
+(it refuses a tag whose number differs from `LatticeVersion`), then reload the container.
+
+**What today added**, newest first, each its own commit:
+
+| Commit | What it settled |
+|---|---|
+| `aa0252e` | federation `GET /event/{id}` carries `origin_server_ts` |
+| `262e1f5` | `/keys/upload` refuses an incomplete or impersonating device key; `/keys/query` answers a deviceless local user as `{}` |
+| `b7403f0` | `/sync`'s room summary nests in the `summary` block; lazy state carries the heroes' memberships |
+| `be496d2` | receipts keyed by (room, user, type, thread); `/sync` sends one `m.receipt` per room **and** thread |
+| `96d3bb3` | MSC3771 `unread_thread_notifications`, and unread measured from what was read rather than from the cursor |
+| `0018d96`…`9c25d96` | Complement in CI for a day: three names confirmed and promoted, `TestThreadedReceipts` still red, `TestNetworkPartitionOrdering` found red; CI now runs only this repository's own tests, upstream suite on `workflow_dispatch` (`docs/COMPLEMENT.md`) |
+| `03a9057` | the `/messages` token rule: a token names an event, a backward walk starts at it, a forward walk starts past it — and the forward `+1` cursor that lost a message every other page |
+
+### Next: MSC3023 wherever history is read (the item that is written, not started)
+
+`m.ignored_user_list` is applied in `/sync`'s timeline and to invites. It is **not** applied to
+`/messages`, `/context`, `/search`, `/relations`, sliding sync, or the thread digest, so a reader who
+blocked somebody reads their words again through five other doors. The expectations are already a test:
+**`tests/compat/ignored_reads_test.go`, skipped, every assertion seen red against today's server**. Drop
+the two `t.Skip` calls and it is the work list.
+
+The specification (`v1.12`, *Ignoring Users*) says:
+
+- "the client will no longer receive events sent by that user, **with the exception of state events**";
+- "**Servers must still send state events sent by ignored users to clients**" — state events as such,
+  not merely the ignored user's own membership;
+- "Servers must not send room invites from ignored users to clients." (done);
+- and for MSC3856 threads: the `count` "does not include events sent by ignored users", with
+  annotations worded the same way.
+
+That makes the current rule in `internal/service/sync.go:284` (`ignored[event.Sender] && event.Type !=
+matrix.TypeMember`) both incomplete *and* too strict: it hides an ignored user's non-membership state,
+which the specification forbids hiding. The fix is one shared filter, then the places that read:
+
+| Place | What to do |
+|---|---|
+| `internal/service/userdata.go:154` (`ignoredUsers`) | grow the map into a named type with `allows(event *persist.Event) bool` = `!ignored[sender] \|\| event.IsState`, plus `keep(events)`; one rule, one home |
+| `internal/service/sync.go:284` | use it — this is the half that becomes *less* strict |
+| `internal/service/history.go` `History` | after `gate.keepReadable`, before the `HistoryBound` cap; pagination cursors stay the window's own, as the MSC2675 comment there already insists |
+| `internal/service/history.go` `EventContext` | the `before` and `after` blocks; the centre event is named by id and stays, or the read turns into a 404 |
+| `internal/service/history.go` `Relations` (~430) | filter after the `next` cursor is taken, for the same reason |
+| `internal/service/search.go` (~155) and `searchjson.go` `SearchSpec` | add to the existing MSC2675 `kept` loop — a hit *is* the event |
+| `internal/service/slidingroom.go` `slidingEvents` (~296) | sliding sync is a sync: "the sync API for all clients" |
+| `internal/service/sync.go:456` `annotateThreads` | excluded from `num_events`, from `latest_event`, and from `current_user_participated`; it needs a `ctx` (seven call sites) |
+
+Also unconfirmed and cheap to check while there: `TestThreadedReceipts` (Complement, still red after its
+subject was answered) and `TestNetworkPartitionOrdering` (red once; see `docs/COMPLEMENT.md`) both need a
+hand-run of the upstream suite, which means a machine with a container engine —
+`make complement COMPLEMENT_RUN='TestThreadedReceipts'`, or the dispatched CI job.
+
+**How to work here** (unchanged, and `docs/FINDINGS.md` has the long version): one commit per coherent
+thing with a message that says *why*; tests in `tests/compat`, `tests/federation`, `tests/unit` — never
+next to the code; amend a test that pinned old behaviour rather than loosening it, and write the reason
+above the assertion; docs updated in the same commit; never run Complement from this jail (podman cannot
+make a namespace), and `systemd-run --user` is the documented escape when a run is really needed.
+
 ## The idea, and the way of working
 
 The goal has not changed since the first commit: a drop-in implementation of
@@ -265,10 +338,11 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       was a loop, and an expensive one: it pinned the suite for 40 minutes (2026-11-18).
 - [x] The federation state handshake in both directions: this server now serves the v3 query form (`GET /_matrix/federation/v3/state/{roomId}?event_id=`) as well as the v1/v2 path forms, and asks peers v2 → v1 → v3 before falling back to `state_ids` plus a fetch per event. Asking only the query form was answered with nothing by a server that has the state and not that route (step 11's machinery, closed 2026-11-04).
 - [ ] `TestJumpToDateEndpoint`: `timestamp_to_event` should walk the graph, not stream positions (step 26).
+- [x] A power level of **0** that a room wrote for one event type is honoured: `power.EventRequired` now answers whether the `events` map named the type, and `requireLevel` falls back to the default only when it did not. Reading a written 0 as "nothing was said" answered an ordinary member with `need 50` for a type the room had lowered to anybody (`TestAnEventTypeNamedAtZeroIsOpenToAnyMember`, `TestEventRequired`, closed 2026-12-04). A deliberate `state_default: 0` is still not distinguishable from an absent one — `power.ApplyDefaults` says so in its own comment.
 - [x] `/messages?to=` is honoured: `to` is inclusive in both directions, so a window asked by its two ends returns that window and not the rest of the room (closed 2026-11-04; `TestRoomMessagesLazyLoading`, which passes `to=`, is green again). Amended 2026-12-04: this line claimed `from` was exclusive too, and that half was the bug below.
 - [x] Token inclusivity around `from` settled 2026-12-04, and it was a rule rather than a pass: **a token names an event; a backward walk starts at it, a forward walk starts past it**. A `/sync` `next_batch` sits on the newest event the client holds, so a backward page that skipped that event answered "anything but here" (`TestBackwardPageStartsAtTheEventItsTokenNames`). The other half was in what the server minted for itself: a forward `end` written as *position + 1* is a cut, and where a room's next event occupies that very position the next page walked past it — a six-message room covered four of six in `TestForwardPagesLeaveNoHole`. Backward pages now name the event just beyond the page (the row the walk touched to learn it was full), forward pages their own last event, and `/context`'s cursors follow the same rule (`TestContextHoldsTheNextEvent`).
 - [ ] MSC2675 is not applied to `/threads`, `/members?at=` or `/state/{eventId}` (step 23).
-- [ ] `m.ignored_user_list` filters sync timelines and invites only; `/messages`, `/search` and `/relations` still carry an ignored user's words (step 25).
+- [ ] `m.ignored_user_list` filters sync timelines and invites only; `/messages`, `/search` and `/relations` still carry an ignored user's words (step 25). Written down as a skipped test on 2026-12-04 — `tests/compat/ignored_reads_test.go`, with the file-by-file inventory in the handover section at the top of this file. It also found the rule in `/sync` to be stricter than the specification: state events of an ignored user must still be sent.
 - [ ] Lazy loading is recomputed per response instead of remembered per device (step 25).
 - [ ] As-of state reads cost one lookup per key; the complete answer is resolution over the event's ancestry, or per-event snapshots (step 26).
 - [x] `TestSync`'s "times out inside a full parallel run while passing on its own" — run alone on 2026-11-20 it fails in 22 s on `presence.events is empty`, and the full package run the same day fails it too. Nothing to do with the long-poll wake-up: it is the presence decision, and it is shared with `TestMembersLocal` and `TestPresenceSyncDifferentRooms`.

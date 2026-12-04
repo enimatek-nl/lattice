@@ -2308,3 +2308,39 @@ event's graph position, and `notBefore` (the far bound) stays inclusive because 
 window was asked to stop at. The repository method grew one honest parameter — `includeFrom`, honoured
 only where it can mean something — rather than a second query or a convention about `+1` that the next
 caller would have to rediscover.
+
+## Findings of 2026-12-04 — a power level of 0 is a level, and only the `events` map knows it was written
+
+A room may lower one event type with `{"events": {"madeup.test.note": 0}}`. The check asked
+`power.EventRequired(...)` and then repaired a zero with `if required == 0 { required = fallback }`, so
+the room's lowering read as "the room said nothing" and came back as the state default of 50 — the
+opposite of what was written. `EventRequired` now returns the level and whether the `events` map named
+that type, and the fallback applies to the unnamed case only.
+
+The distinction is only available in that map. Go's zero value cannot tell an absent field from a field
+written as 0, which `power.ApplyDefaults` already says about `kick`, `ban`, `redact` and `state_default`:
+a room that deliberately writes `state_default: 0` is still read as 50, and fixing that would mean
+parsing the levels with the presence of each key kept. Recorded as a limit rather than quietly left out.
+
+## Findings of 2026-12-04 — an ignore list applied to one endpoint is applied nowhere
+
+MSC3023 was implemented where `/sync` builds a timeline, and the same words then arrived through every
+other door that reads history: `/messages`, `/context`, `/search`, `/relations`, sliding sync, and the
+thread digest, which not only listed the ignored user's reply but counted it and quoted it as the
+thread's `latest_event`. Verified by running the assertions, not by reading the code: all five carried
+the message, the digest counted two where the reader is allowed one.
+
+Two things came out of writing that down. The specification's rule is about the reader rather than about
+an endpoint — "the client will no longer receive events sent by that user, with the exception of state
+events" — so a per-endpoint implementation is the wrong shape; the filter belongs next to the list
+itself and every read applies it. And the rule as implemented was **too strict as well as incomplete**:
+it kept only `m.room.member` from an ignored sender, while the specification says "Servers must still
+send state events sent by ignored users to clients", state events as such, because a room that cannot
+say who renamed it renders as a room where things silently happened. Fixing the coverage therefore also
+loosens `/sync`.
+
+The MSC3856 thread digest has its own sentence for the same reason: its `count` "does not include events
+sent by ignored users", and a digest that counts them reports a conversation longer than the reader is
+allowed to find. The expectations for all of this live in `tests/compat/ignored_reads_test.go`, skipped
+with the reason and the inventory above it, so the work is a `t.Skip` away from being a failing test
+rather than a discussion.
