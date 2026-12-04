@@ -126,6 +126,18 @@ Two harness facts from the same day, both in `docs/FINDINGS.md`: the host that s
 means `podman pull` *then* restart, because `lattice.service` is a quadlet unit pointing at `:latest` and
 no restart pulls.
 
+The import plan is now measured rather than proposed. The Synapse to export from was read on the host
+(read-only, live): `ghcr.io/element-hq/synapse:latest` = 1.165.0, `database: {name: sqlite3}`,
+`homeserver.db` 267 MB + 5 MB WAL at `/opt/storage/enimatek/synapse/db/`, schema version 95, and
+`server_name: "matrix.enimatek.nl"` — a *different domain* from this Lattice's `lattice.cybertim.net`. So
+SQLite is the only source (no new dependency, no separate binary: the command goes in `internal/cli`), the
+6 accounts and their per-section row counts are recorded in `docs/IMPORT-PLAN.md`, all hashes are `$2b$12$`
+with **no pepper configured**, and `device_lists_stream` stands at 1210. That last pair matters twice: the
+login rewrite must keep the source's cost 12 rather than Lattice's default 10, and the domain difference is
+the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto is the point) versus a new
+identity there (signed material cannot cross, and the feature is password + profile + push + filters +
+unsigned account data).
+
 **How to work here** (unchanged, and `docs/FINDINGS.md` has the long version): one commit per coherent
 thing with a message that says *why*; tests in `tests/compat`, `tests/federation`, `tests/unit` — never
 next to the code; amend a test that pinned old behaviour rather than loosening it, and write the reason

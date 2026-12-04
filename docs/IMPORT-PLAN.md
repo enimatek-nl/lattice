@@ -89,13 +89,83 @@ a *user*, which is the subject of this feature.
 | `account_data`, `room_account_data` | account data, global and per room | `persist.AccountData` | yes | carries `m.ignored_user_list`, `m.direct`, `m.secret_storage.key.*`, `m.cross_signing.<usage>`, `m.megolm_backup.v1`. The SSSS rows are what lets a client with the recovery key recover the cross-signing private keys after the move |
 | `ignored_users` | same list, denormalised | nothing | no | it is derived from `m.ignored_user_list`; importing one and not the other would create a disagreement |
 | `push_rules`, `push_rules_enable` | notification rules | `persist.PushRule` (`Default`, `Positions` keep order) + `User.PushRulesVersion` | yes | only rows that differ from the default set; bump `PushRulesVersion` so a client that cached the old ones resyncs them |
-| `pushers` (pushkey, kind, app_id, data, lang, access_token) | push endpoints | `persist.Pusher` | yes | Synapse's `access_token` is a foreign key into `access_tokens`; Lattice names the device instead, so resolve it to the device that token belonged to. A pusher whose token is not among the imported ones is reported, not attached to a device at random |
+| `pushers` (pushkey, kind, app_id, data, lang, device_id, access_token) | push endpoints | `persist.Pusher` | yes | 1.165 carries `device_id` next to the `access_token` foreign key, so the device is copied directly and only a row with an empty `device_id` needs the token resolved. A pusher pointing at a device that is not imported is reported, not attached to a device at random. `deleted_pushers` is a tombstone and is ignored |
+| `user_filters` (user_id, filter_id, filter_json) | saved `/user_filter` bodies | `persist.Filter` (`UserID`, `FilterID`, `Body`) | yes | almost one column each. Keep the source's `filter_id` — a client that stored that id expects it back — and raise `NextFilterID` above the imported maximum, for the same reason stream positions are never copied: reissuing an id a client already holds is worse than starting later |
 | `access_tokens`, `refresh_tokens` | live sessions | `persist.Session` | opt-in | off by default: importing a token mints a working session for whoever holds the old string. With `-sessions`, `NextBatchToken` is set from the *target's* current position — a Synapse `since` value means nothing here |
 | `user_threepids` (medium, address, validated_at) | email / phone numbers | **nowhere** | no | Lattice keeps no contact addresses on purpose (`internal/service/threepid.go`), and inventing that feature is not a side effect of a migration. Report the count per medium, never the addresses — they are someone's PII |
 | `receipts_linearized`, `receipts_graph` | read position | `persist.Receipt`, `persist.ReadMarker` | optional | only for rooms this server already has; the scope is (room, user, type, thread_id) since the MSC4102 work, so a threaded receipt must not overwrite the unthreaded one |
 | `event_push_actions`, `event_push_summary` | unread counts | `persist.Notification` | optional | the summary is derived, so import the actions and let Lattice recount |
 | `local_media_repository` + files | uploads | — | no | MXC ids are per-server: the media would have to be re-uploaded and every event that references it rewritten, which is a room-history migration wearing a user's clothes |
+| `erased_users` | who was erased | a guard, not a row | yes | an account listed here asked to be forgotten. It is not an import candidate, and importing it would undo an erasure, so it is checked before anything else about that user |
+| `user_ips`, `user_directory`, `profile_updates`, `push_rules_stream` | login history, directory, change streams | — | no | Lattice keeps no login history, and the directory and the streams are derived from the rows above — copying a derived table invites it to disagree with its own source |
 | `rooms`, `events`, `room_memberships`, `state_*` | the server's history | — | no | see Non-goals |
+
+## The database this is written against (measured 2026-12-04)
+
+The source is not hypothetical: it is the Synapse on this same host, and the numbers below are what its own
+catalog says, read through a read-only connection while the server served traffic.
+
+```
+container   synapse (ghcr.io/element-hq/synapse:latest = 1.165.0), host genius
+config      database: {name: sqlite3, args: {database: /data/db/homeserver.db}}
+            server_name: "matrix.enimatek.nl"     password_config: no pepper configured
+file        /opt/storage/enimatek/synapse/db/homeserver.db — 267 MB plus a 5 MB WAL, live
+schema      schema_version 95, upgraded            (a fully migrated current Synapse)
+```
+
+| section | rows in this database |
+|---|---|
+| local users | 6, all `@…:matrix.enimatek.nl` — 1 admin, none deactivated, none guest, no `user_type` |
+| devices · device keys · one-time keys · fallback keys | 60 · 21 · 1207 · 21 |
+| cross-signing keys · signatures | 100 · 33 |
+| key backup versions · stored sessions | 9 · 3070 |
+| account data · room account data | 73 · 38 |
+| pushers · push rules (+ enable rows) · deleted pushers | 5 · 13 (+13) · 8 |
+| access tokens · refresh tokens · sessions | 27 · 0 · 0 |
+| third-party identifiers | **0** — the drop-report for contact addresses will be empty here |
+| filters · erased users | 8 · 0 |
+| `device_lists_stream` | max stream_id **1210**, generator row `('device_lists_stream','master',1211)` |
+
+Per account, in the shape `-dry-run` should print it — devices · device keys · cross-signing keys ·
+signatures received · backup versions · backup sessions · pushers · account data · tokens:
+
+| account | dev | keys | xsign | sigs | bkp ver | bkp sess | push | data | tok |
+|---|---|---|---|---|---|---|---|---|---|
+| `enimatek` | 17 | 11 | 6 | 22 | 2 | 1894 | 2 | 28 | 11 |
+| `weena` | 7 | 3 | 3 | 2 | 1 | 1176 | 1 | 12 | 4 |
+| `max` | 12 | 2 | 9 | 3 | 3 | 0 | 1 | 13 | 3 |
+| `sophie` | 9 | 2 | 6 | 2 | 2 | 0 | 1 | 16 | 3 |
+| `pico` | 9 | 2 | 6 | 3 | 0 | 0 | 0 | 1 | 3 |
+| `tokbot` | 6 | 1 | 3 | 1 | 1 | 0 | 0 | 3 | 3 |
+
+The account-data types confirm the secret-storage story on real rows instead of on the spec: `m.direct` (5),
+`m.secret_storage.default_key` (4), `m.cross_signing.master`, `m.cross_signing.self_signing`,
+`m.cross_signing.user_signing` (4 each), `m.megolm_backup.v1` (4), `io.element.recovery` (4), plus
+`im.vector.*`/`io.element.*` settings. Four of the six users really do have their cross-signing private
+keys — encrypted — and their backup recovery key sitting in this file, waiting for a recovery key. Two
+users hold 97% of the backed-up Megolm sessions between them, which also says what a failed import costs.
+
+**Passwords, and one trap.** Every hash is `$2b$12$…` and no pepper is configured, so the hashed bytes were
+`NFKC(password)` at cost 12. The `-pepper` flag still has to exist — a pepper is a one-line change on the
+source side whose only symptom is that nobody can log in afterwards — but it will be unused here. The trap
+is on the other side: Lattice re-hashes at `bcrypt.DefaultCost`, which is **10**, so a "rewrite on first
+successful login" carried out carelessly would lower every imported account's work factor while pretending
+to have migrated it. The rewrite keeps the cost the stored hash was made at, and a test pins that the
+rewritten hash still says `$2b$12$`.
+
+**Reading it without disturbing it.** `sqlite3 -readonly`, and `sqlite3.connect("file:…?mode=ro",
+uri=True)`, both read the live file with Synapse serving. The consistent copy a runbook wants is the online
+backup API over that same read-only connection — one Python call, verified 2026-12-04 against a fixture:
+500 rows copied into a new file, and an `INSERT` through the same connection refused with `attempt to write
+a readonly database`. `cp` of a live WAL database is not that: it can split a checkpoint and hand the
+importer a database state that never existed.
+
+**What looking corrected**, in the same cause as "probe, do not recite" below: there is no
+`device_max_stream_id` table — the generator is a row in `stream_positions` (`device_lists_stream` 1211,
+`account_data` 41414, `pushers` 4483, `push_rules_stream` 18, `receipts` 92235, `events` 82017) — and
+1.165's `pushers` carries `device_id`, so a pusher maps to a device directly rather than through a token
+lookup. Both are written down here because they were found by looking, which is the method the importer has
+to use too.
 
 ## The command
 
@@ -105,13 +175,16 @@ the server opens it (pure-Go SQLite, WAL, busy timeout) so the command works aga
 without stopping it.
 
 ```
-lattice import-synapse -source /dump/synapse.db -user @tim:example.org
-lattice import-synapse -source "host=db user=synapse dbname=synapse sslmode=require" -all -dry-run
+# a consistent copy of a live Synapse: no write to the source, no stopping it
+python3 -c 'import sqlite3 as s; a=s.connect("file:homeserver.db?mode=ro",uri=True); b=s.connect("copy.db"); a.backup(b)'
+
+lattice import-synapse -source ./copy.db -user @weena:matrix.enimatek.nl -dry-run
+lattice import-synapse -source ./copy.db -all -only identity,password,account,push
 ```
 
 | flag | meaning |
 |---|---|
-| `-source` | path to a SQLite file, or a PostgreSQL DSN. Opened read-only, always |
+| `-source` | path to a SQLite file — a copy, not the live file. Opened read-only, always. A PostgreSQL DSN is refused with a sentence saying PostgreSQL is not supported yet, not with a driver error |
 | `-user` / `-all` | repeatable MXID list, or every local account. At least one is required |
 | `-dry-run` | read the source, print the report, write nothing. This is the flag an operator runs first and the one a runbook quotes |
 | `-only` / `-skip` | comma lists over `identity,password,devices,keys,backup,account,push,sessions,receipts` |
@@ -137,21 +210,23 @@ Four rules the implementation should hold to, because each one is a way a migrat
   reason (`user_threepids: 2 email addresses dropped, Lattice stores no contact addresses`). Silent
   omission is how a migration looks finished.
 
-**Where the Postgres driver comes from** is the one new dependency this needs. SQLite is free — the
-pure-Go driver is already in the tree (`ncruces/go-sqlite3`). For Postgres the recommendation is
-`github.com/lib/pq`: pure Go, no CGO, maintenance-mode but stable, and everything this command does to a
-source is `SELECT`. Behind a small `synapseSource` interface (`open`, `tableExists`, `rows…`) with two
-implementations, so swapping to `jackc/pgx` later is one file rather than a rewrite. The cost is real and
-should be said out loud: the server binary carries a Postgres client that only an operator command uses.
-The alternative is a separate binary (`cmd/lattice-import`) linking the same packages — see Open.
+**SQLite is the only source — decided 2026-12-04 by measuring the server this was written for.** The Synapse
+to export from is `database: {name: sqlite3}`, one file, and the driver for reading it is already a
+dependency of this repository (`ncruces/go-sqlite3`, pure Go). So no new dependency, no Postgres client in
+the server binary, and no reason for a second artefact: the command lives in `internal/cli` beside
+`add-user` and opens the source with the driver it already has. The `synapseSource` boundary stays anyway,
+because a Synapse in PostgreSQL is what a future operator will have and adding it behind that boundary is
+then one file rather than a redesign — it is simply not built now, and `-source` says so plainly instead of
+pretending to try.
 
 **Probe, do not recite.** Synapse's tables move between versions, and this table was checked against the
 schema rather than against memory: the device-key table is `e2e_device_keys_json` (the older name
 `e2e_device_keys`, which turns up in old code and older blog posts, appears nowhere in schema 72), and a
 table of client-reported inbound sessions named `device_inbound_session_ids` — which one would happily
 have written into this plan from memory — appears in neither schema 72 nor `devices.py` nor
-`registration.py`. Whatever a `develop` HEAD adds next spring is likewise not in this table. The importer therefore asks the source
-which of its expected tables exist and reports the rest, instead of failing on a missing table or
+`registration.py`. Whatever a `develop` HEAD adds next spring is likewise not in this table. The importer
+therefore asks the source which of its expected tables exist and reports the rest, instead of failing on a
+missing table or
 trusting a list written down in a document. This table is the intent; the source's own catalog is the
 truth.
 
@@ -166,16 +241,19 @@ tests before anything is allowed to depend on it. M9 is a stretch.
 - [ ] `internal/cli/import_synapse.go`: the flag set (`-source`, `-user`, `-all`, `-dry-run`, `-json`),
       registered in `commands()` and therefore in `IsCommand`, so `lattice import-synapse` is an operator
       command and not a server flag.
-- [ ] `internal/synapseimport/source.go`: the `synapseSource` interface, a SQLite implementation using
-      the driver already in the tree, and a Postgres one behind `lib/pq`. Both opened read-only, with a
-      test that a write attempt through the returned handle fails.
-- [ ] Catalog probe: which of the expected tables and columns exist, printed per source. This is also
-      the artifact that tells us which Synapse versions we can actually serve — run it against a real dump
-      and paste the output into the docs.
+- [ ] `internal/synapseimport/source.go`: the `synapseSource` interface and its one SQLite
+      implementation, on the driver already in the tree, opened `file:…?mode=ro`. A test that a write
+      through the returned handle fails, and one that a DSN is refused with the unsupported sentence.
+- [ ] Catalog probe: which of the expected tables and columns exist, printed per source, reporting the
+      versions that differ from the mapping table instead of assuming them. Already run once by hand
+      against the real source — that run produced the measured section above and corrected two remembered
+      table names in it — so M1's job is to make that probe the command's first output.
 - [ ] `-dry-run` report: the users found, the count of rows per section per user, and what would be
       dropped with the reason. Exit 0, write nothing.
-- [ ] Exit criteria: run against a dump of a real Synapse (a single-user lab one is enough) and have the
-      counts agree with `psql`/`sqlite3` queries an operator can run themselves.
+- [ ] Exit criteria: `-dry-run` against a copy of the real source prints the per-account table above and
+      agrees row for row with the `sqlite3` an operator can run. Six accounts and a few thousand rows beat
+      a synthetic fixture as a first target, because a fixture only ever contains the cases someone
+      thought of.
 
 ### M2. The account and the profile
 
@@ -203,10 +281,12 @@ The only step that touches the login path, so it is deliberately alone.
       Synapse byte for byte. Pin the behaviour with a hash made by real bcrypt at cost 12 over a known
       pepper, and one vector containing a character where NFKC changes the bytes (`é` as e + combining
       acute, which normalises to the precomposed form) so the normalisation is tested and not assumed.
-- [ ] On the first successful login, re-hash in Lattice's own form (`bcrypt.DefaultCost`, no pepper) and
-      clear the scheme. The migration then drains itself account by account, and the deployment keeps the
-      pepper only until the last imported account has signed in. `-verify` should be able to say how many
-      are still on `synapse`.
+- [ ] On the first successful login, re-hash in Lattice's own form (no pepper) and clear the scheme — at
+      the **cost the imported hash carries**, not `bcrypt.DefaultCost`: this source stores 12 and Lattice's
+      default is 10, so the default would quietly halve the work factor of every migrated account. The
+      migration then drains itself account by account, and the deployment keeps the pepper only until the
+      last imported account has signed in. `-verify` should be able to say how many are still on
+      `synapse`.
 - [ ] `-password=verbatim|reset|lock`: verbatim is the default; `reset` sets a given password in Lattice's
       form (for an operator who does not want to carry a pepper); `lock` imports the account with no usable
       password and a clear message telling the person to use "forgot password" — better than a login that
@@ -346,16 +426,29 @@ The only step that touches the login path, so it is deliberately alone.
 
 ## Open, needing the operator
 
-1. Sources: is PostgreSQL required from the first version, or is SQLite (free in the tree) enough to start
-   and Postgres added in M1b? Almost every production Synapse is Postgres, so the honest answer is probably
-   "required", which is why the dependency question below matters.
-2. Does `lib/pq` in the server binary bother you, or should the importer be its own binary
-   (`cmd/lattice-import`) that links `internal/synapseimport` and `internal/persist`? The command surface
-   stays the same either way; only the shipped artefact differs.
-3. Password default: `verbatim` with the pepper flag in the deployment, or `lock` and force a reset? The
-   first is kinder and keeps a working password; the second never puts a pepper in a server's environment.
-4. Should a same-domain import be refused outright when the target account already exists, or is `-force`
-   with a printed key diff enough?
-5. How far into receipts and notification counters should v1 go, given that rooms may not exist here yet?
-6. Whole-server batch (`-all`): wanted for v1, or does v1 stay deliberately per-account so the blast
-   radius of a mistake is one person?
+Two of the six questions this plan opened with are answered by the measurement above: the source is SQLite,
+so SQLite is the only source and no new dependency enters; and with no new dependency there is no reason for
+a separate binary, so the command ships in `internal/cli` with the other operator commands. What is left, in
+the order that unblocks work:
+
+1. **Domain: takeover or new identity?** The source serves `matrix.enimatek.nl`, this Lattice serves
+   `lattice.cybertim.net`, and the two answers order the steps differently. *Takeover* means Lattice runs
+   with `-server-name matrix.enimatek.nl`, the Synapse stops, the delegation for that domain is repointed,
+   MXIDs stay as they are — and then M4 (device and cross-signing keys) and the crypto half of M5 (SSSS
+   secrets, key backup) are the point of the whole feature, with the outbound device-list position starting
+   above the **1211** this source published. *New identity* means `@weena:lattice.cybertim.net` succeeding
+   `@weena:matrix.enimatek.nl`, and then signed material cannot come at all: device keys and cross-signing
+   keys sign `user_id`, and a key backup's `auth_data.signatures` were made by the old user's master key, so
+   importing them hands a client a device it can never verify and a backup it will refuse. What survives a
+   domain change is the password hash, the profile, push rules and pushers, `user_filters`, and the
+   account-data types that are only references (`m.direct`, the ignore list, client settings) — a smaller
+   feature, but a real one. M1, M2, M3 and the non-crypto half of M5 are the same work either way, so M1 can
+   start before this is answered; M4 cannot.
+2. Password default: `verbatim`, or `lock` and force a reset? With no pepper configured on this source the
+   argument for `lock` largely disappears, so `verbatim` is the proposed default.
+3. Should an import into an account that already exists be refused outright, or is `-force` with a printed
+   key diff enough?
+4. How far into receipts and notification counters should v1 go, given that rooms may not exist here yet —
+   this Lattice shares rooms with that Synapse, so some of them do already.
+5. Whole-server batch (`-all`) in v1, or deliberately per-account so the blast radius of a mistake is one
+   person? Six accounts is small enough that `-user` six times is honest.
