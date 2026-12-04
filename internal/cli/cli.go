@@ -32,10 +32,11 @@ import (
 
 // The operator commands, in the order they are listed in the usage message.
 const (
-	AddUser    = "add-user"
-	RemoveUser = "remove-user"
-	Users      = "users"
-	Help       = "help"
+	AddUser       = "add-user"
+	RemoveUser    = "remove-user"
+	Users         = "users"
+	ImportSynapse = "import-synapse"
+	Help          = "help"
 )
 
 // The three helpers below are the package's only way of writing to an operator's
@@ -94,6 +95,7 @@ func commands() []command {
 		{name: AddUser, summary: "create an account and set its password", usage: usageAddUser, run: runAddUser},
 		{name: RemoveUser, summary: "deactivate an account, ending its sessions and keys", usage: usageRemoveUser, run: runRemoveUser},
 		{name: Users, summary: "list the accounts in a database", usage: usageUsers, run: runUsers},
+		{name: ImportSynapse, summary: "read the accounts of a Synapse database (reports only for now)", usage: usageImportSynapse, run: runImportSynapse},
 		{name: Help, summary: "list these commands", usage: Usage, run: runHelp},
 	}
 }

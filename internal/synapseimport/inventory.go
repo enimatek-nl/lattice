@@ -1,0 +1,611 @@
+package synapseimport
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// Section is one part of an account that can be imported, and named in -only and -skip.
+// The names are the operator's interface, so adding one is a decision about a command
+// line and not just about a query.
+type Section struct {
+	Name    string
+	Summary string
+	// Tables are the source tables this section reads. The report uses them to say which
+	// sections the source can actually serve.
+	Tables []string
+	// Ready marks a section this build writes. Until M2 lands none are: the first step of
+	// the plan is a command that reads a Synapse database and writes nothing, and a
+	// report that overstates what the build does is the migration lying the plan warns
+	// about, on its very first run.
+	Ready bool
+}
+
+// Sections lists the parts of an account, in the order an operator reads them.
+var Sections = []Section{
+	{Name: "identity", Summary: "the account itself, its flags and its profile"},
+	{Name: "password", Summary: "the stored hash, verified against the source's form"},
+	{Name: "devices", Summary: "device ids, display names and last activity"},
+	{Name: "keys", Summary: "device keys, one-time keys, fallback keys, cross-signing keys and signatures"},
+	{Name: "backup", Summary: "server-side key backup versions and their stored sessions"},
+	{Name: "account", Summary: "account data, global and per room"},
+	{Name: "push", Summary: "push rules and pushers"},
+	{Name: "filters", Summary: "saved /user_filter bodies"},
+	{Name: "sessions", Summary: "access tokens, off unless asked for"},
+	{Name: "receipts", Summary: "read markers and receipts, for rooms this server has"},
+}
+
+// SectionNames lists the section names, for a flag's usage text and for validating input.
+func SectionNames() []string {
+	names := make([]string, 0, len(Sections))
+	for _, section := range Sections {
+		names = append(names, section.Name)
+	}
+	return names
+}
+
+// LookupSection finds a section by name.
+func LookupSection(name string) (Section, bool) {
+	for _, section := range Sections {
+		if section.Name == name {
+			return section, true
+		}
+	}
+	return Section{}, false
+}
+
+// expectedTables is what this package knows to look for, with the role each table plays.
+// It is a description of intent, not a requirement: a source missing an optional table
+// loses that section of the import and gains a line in the report.
+var expectedTables = []struct {
+	Name  string
+	Role  string
+	Needs bool // without it, the source is not a Synapse worth importing from
+}{
+	{Name: "users", Role: "the accounts", Needs: true},
+	{Name: "profiles", Role: "display name and avatar"},
+	{Name: "devices", Role: "device ids and last activity"},
+	{Name: "e2e_device_keys_json", Role: "device keys, self-signature included"},
+	{Name: "e2e_cross_signing_keys", Role: "master, self-signing and user-signing keys"},
+	{Name: "e2e_cross_signing_signatures", Role: "who signed which key"},
+	{Name: "e2e_one_time_keys_json", Role: "one-time keys"},
+	{Name: "e2e_fallback_keys_json", Role: "fallback keys"},
+	{Name: "account_data", Role: "global account data"},
+	{Name: "room_account_data", Role: "per-room account data"},
+	{Name: "e2e_room_keys_versions", Role: "key backup versions"},
+	{Name: "e2e_room_keys", Role: "stored key backup sessions"},
+	{Name: "pushers", Role: "push endpoints"},
+	{Name: "push_rules", Role: "push rules"},
+	{Name: "push_rules_enable", Role: "push rules that were switched off"},
+	{Name: "user_filters", Role: "saved filters"},
+	{Name: "user_threepids", Role: "email addresses and phone numbers"},
+	{Name: "erased_users", Role: "accounts that were erased on request"},
+	{Name: "device_lists_stream", Role: "device-list changes, and the position peers last saw"},
+	{Name: "stream_positions", Role: "where each Synapse stream generator stands"},
+	{Name: "access_tokens", Role: "live sessions"},
+	{Name: "receipts_linearized", Role: "read receipts"},
+	{Name: "ignored_users", Role: "ignored users, derived from account data"},
+	{Name: "dehydrated_devices", Role: "dehydrated (MSC3202) devices"},
+}
+
+// Inventory is what a read of a source says: the source itself, what it holds, per
+// account, and what would be left behind.
+type Inventory struct {
+	Source struct {
+		Path           string `json:"path"`
+		SchemaVersion  int    `json:"schema_version"`
+		SchemaUpgraded bool   `json:"schema_upgraded"`
+		// Domain is where the accounts live, taken from their ids. It is what the
+		// takeover check is compared against, and it is the answer to "which Synapse is
+		// this" when a directory of dump files is on the table.
+		Domain string `json:"domain"`
+	} `json:"source"`
+
+	// Target is the homeserver this report was run against - the one the accounts would
+	// arrive in. A report that does not name it is a report about nothing, and a fresh
+	// file is a different answer from a server that already holds three of these accounts.
+	Target struct {
+		Path   string `json:"path"`
+		Name   string `json:"name"`
+		Exists bool   `json:"exists"`
+	} `json:"target"`
+
+	Tables      []TableState     `json:"tables"`
+	Accounts    []AccountDetails `json:"accounts"`
+	Streams     StreamPositions  `json:"streams"`
+	Drops       []Drop           `json:"drops"`
+	BuildWrites bool             `json:"build_writes"`
+}
+
+// TableState is one expected table, and what the source had to say about it.
+type TableState struct {
+	Name  string `json:"name"`
+	Role  string `json:"role"`
+	Found bool   `json:"found"`
+	Rows  int64  `json:"rows"`
+	Note  string `json:"note,omitempty"`
+}
+
+// StreamPositions are the positions a peer may already hold a copy of, which is why they
+// are read at all: an importer that continues below them publishes news the network files
+// as stale. Synapse keeps the generators in stream_positions and the history in
+// device_lists_stream; a source with neither has no published position to exceed.
+type StreamPositions struct {
+	DeviceListStream      int64 `json:"device_list_stream"`
+	DeviceListStreamKnown bool  `json:"device_list_stream_known"`
+	AccountData           int64 `json:"account_data"`
+	AccountDataKnown      bool  `json:"account_data_known"`
+}
+
+// Drop is one thing that will not be carried over, with the reason and the number of
+// rows it concerns. Silence about a dropped thing is how a migration looks finished.
+type Drop struct {
+	What   string `json:"what"`
+	Reason string `json:"reason"`
+	Rows   int64  `json:"rows,omitempty"`
+}
+
+// AccountDetails is one account as the source holds it, with a count per section.
+type AccountDetails struct {
+	Account
+	Counts   AccountCounts `json:"counts"`
+	Secrets  []string      `json:"secrets,omitempty"`
+	Existing bool          `json:"existing_on_target"`
+	Concerns []string      `json:"concerns,omitempty"`
+}
+
+// AccountCounts holds the per-section row counts. The field names read as the plan's
+// mapping table does, so a report line and a row of that table say the same thing.
+type AccountCounts struct {
+	Profile              int64 `json:"profile"`
+	Threepids            int64 `json:"threepids"`
+	Devices              int64 `json:"devices"`
+	DeviceKeys           int64 `json:"device_keys"`
+	OneTimeKeys          int64 `json:"one_time_keys"`
+	FallbackKeys         int64 `json:"fallback_keys"`
+	CrossSigningKeys     int64 `json:"cross_signing_keys"`
+	CrossSigningSignedBy int64 `json:"cross_signing_signatures_received"`
+	BackupVersions       int64 `json:"backup_versions"`
+	BackupSessions       int64 `json:"backup_sessions"`
+	AccountData          int64 `json:"account_data"`
+	RoomAccountData      int64 `json:"room_account_data"`
+	PushRules            int64 `json:"push_rules"`
+	Pushers              int64 `json:"pushers"`
+	Filters              int64 `json:"filters"`
+	AccessTokens         int64 `json:"access_tokens"`
+	Receipts             int64 `json:"receipts"`
+}
+
+// Inventory reads everything the report needs. The source is not modified: every query
+// here is a count or a select, on a handle opened mode=ro.
+func (s *Source) Inventory(accounts []Account) (*Inventory, error) {
+	inventory := &Inventory{}
+	inventory.Source.Path = s.path
+	inventory.Source.SchemaVersion, inventory.Source.SchemaUpgraded = s.SchemaVersion()
+	inventory.Source.Domain = s.domain
+
+	for _, expected := range expectedTables {
+		state := TableState{Name: expected.Name, Role: expected.Role}
+		ok, err := s.TableExists(expected.Name)
+		if err != nil {
+			return nil, err
+		}
+		state.Found = ok
+		if ok {
+			if state.Rows, err = s.Count(expected.Name); err != nil {
+				return nil, err
+			}
+		} else if expected.Needs {
+			// probe() already refuses the one table this can never work without; a later
+			// requirement is reported rather than being a second refusal path.
+			state.Note = "required by a later step"
+		}
+		inventory.Tables = append(inventory.Tables, state)
+	}
+
+	var err error
+	if inventory.Streams.DeviceListStream, inventory.Streams.DeviceListStreamKnown, err = s.deviceListPosition(); err != nil {
+		return nil, err
+	}
+	if inventory.Streams.AccountData, inventory.Streams.AccountDataKnown, err = s.GeneratorPosition("account_data"); err != nil {
+		return nil, err
+	}
+
+	for _, account := range accounts {
+		details := AccountDetails{Account: account}
+		if details.Counts, err = s.counts(account.MXID); err != nil {
+			return nil, err
+		}
+		if details.Secrets, err = s.secretTypesHeld(account.MXID); err != nil {
+			return nil, err
+		}
+		details.Concerns = concerns(account, details.Counts)
+		inventory.Accounts = append(inventory.Accounts, details)
+	}
+
+	inventory.Drops = s.drops(inventory)
+	return inventory, nil
+}
+
+// counts asks for one account's rows per section. Tables the source does not have yield
+// zero, which is the same answer they yield in a Synapse that never had that feature.
+func (s *Source) counts(mxid string) (AccountCounts, error) {
+	var counts AccountCounts
+	ask := func(table, predicate string, into *int64) error {
+		count, err := s.CountWhere(table, predicate, mxid)
+		if err != nil {
+			return err
+		}
+		*into = count
+		return nil
+	}
+	// profiles is keyed by user_id; an older Synapse may not have the table at all.
+	if err := ask("profiles", "user_id = ?", &counts.Profile); err != nil {
+		return counts, err
+	}
+	if err := ask("user_threepids", "user_id = ?", &counts.Threepids); err != nil {
+		return counts, err
+	}
+	if err := ask("devices", "user_id = ?", &counts.Devices); err != nil {
+		return counts, err
+	}
+	if err := ask("e2e_device_keys_json", "user_id = ?", &counts.DeviceKeys); err != nil {
+		return counts, err
+	}
+	if err := ask("e2e_one_time_keys_json", "user_id = ?", &counts.OneTimeKeys); err != nil {
+		return counts, err
+	}
+	if err := ask("e2e_fallback_keys_json", "user_id = ?", &counts.FallbackKeys); err != nil {
+		return counts, err
+	}
+	if err := ask("e2e_cross_signing_keys", "user_id = ?", &counts.CrossSigningKeys); err != nil {
+		return counts, err
+	}
+	// The signatures table names the signer and the signed; what matters for one account
+	// is how often it was signed by others, which is the target side of the row.
+	if err := ask("e2e_cross_signing_signatures", "target_user_id = ?", &counts.CrossSigningSignedBy); err != nil {
+		return counts, err
+	}
+	if err := ask("e2e_room_keys_versions", "user_id = ?", &counts.BackupVersions); err != nil {
+		return counts, err
+	}
+	if err := ask("e2e_room_keys", "user_id = ?", &counts.BackupSessions); err != nil {
+		return counts, err
+	}
+	if err := ask("account_data", "user_id = ?", &counts.AccountData); err != nil {
+		return counts, err
+	}
+	if err := ask("room_account_data", "user_id = ?", &counts.RoomAccountData); err != nil {
+		return counts, err
+	}
+	// Synapse names the user column of its push tables user_name; the same is asked here
+	// of whichever column the source actually has, so a source that words it differently
+	// is not a reason to report no rules at all.
+	pushRules, err := s.countByUser("push_rules", mxid)
+	if err != nil {
+		return counts, err
+	}
+	counts.PushRules = pushRules
+	if err := ask("access_tokens", "user_id = ?", &counts.AccessTokens); err != nil {
+		return counts, err
+	}
+	if err := ask("user_filters", "user_id = ?", &counts.Filters); err != nil {
+		return counts, err
+	}
+	if err := ask("receipts_linearized", "user_id = ?", &counts.Receipts); err != nil {
+		return counts, err
+	}
+	pushers, err := s.countByUser("pushers", mxid)
+	if err != nil {
+		return counts, err
+	}
+	counts.Pushers = pushers
+	return counts, nil
+}
+
+// secretTypesHeld names which of the identity-carrying account-data types an account has.
+func (s *Source) secretTypesHeld(mxid string) ([]string, error) {
+	ok, err := s.TableExists("account_data")
+	if err != nil || !ok {
+		return nil, err
+	}
+	rows, err := s.db.Query(`select account_data_type, count(*) from account_data
+	                          where user_id = ?
+	                            and (account_data_type like 'm.secret_storage.key.%'
+	                              or account_data_type in ('m.secret_storage.default_key',
+	                                                        'm.cross_signing.master',
+	                                                        'm.cross_signing.self_signing',
+	                                                        'm.cross_signing.user_signing',
+	                                                        'm.megolm_backup.v1'))
+	                          group by account_data_type order by account_data_type`, mxid)
+	if err != nil {
+		return nil, fmt.Errorf("asking %s about the secrets of %s: %w", s.path, mxid, explainOpen(err))
+	}
+	defer func() { _ = rows.Close() }()
+	var held []string
+	for rows.Next() {
+		var name string
+		var count int
+		if err := rows.Scan(&name, &count); err != nil {
+			return nil, err
+		}
+		held = append(held, name)
+	}
+	return held, rows.Err()
+}
+
+// concerns is what an operator should know about this account before importing it. These
+// are not errors; they are the reasons a later section may need a decision.
+func concerns(account Account, counts AccountCounts) []string {
+	var notes []string
+	if account.Deactivated {
+		notes = append(notes, "deactivated in the source: its password, devices and keys come too unless it is skipped")
+	}
+	if account.Guest {
+		notes = append(notes, "a guest account: Lattice has the flag, but a guest of another server is rarely worth a migration")
+	}
+	if account.UserType != "" {
+		notes = append(notes, "user_type "+account.UserType+": Lattice has no column for it, so the account arrives as an ordinary one")
+	}
+	if account.AppserviceID != "" {
+		notes = append(notes, "owned by the application service "+account.AppserviceID+": its password is not the thing its owner uses to sign in")
+	}
+	switch {
+	case strings.HasPrefix(account.PasswordKind, "argon2"),
+		strings.HasPrefix(account.PasswordKind, "pbkdf2"),
+		strings.HasPrefix(account.PasswordKind, "unrecognised"):
+		notes = append(notes, "password hash is "+account.PasswordKind+": Lattice verifies bcrypt only, so this account needs a password reset")
+	case account.PasswordKind == "none stored":
+		notes = append(notes, "no password stored: the account signs in another way, and only another way")
+	}
+	if counts.Threepids > 0 {
+		notes = append(notes, fmt.Sprintf("%d contact address(es) will be dropped: Lattice stores none", counts.Threepids))
+	}
+	if counts.Devices > 0 && counts.DeviceKeys == 0 {
+		notes = append(notes, "devices without device keys: sessions that never enabled end-to-end encryption, imported as devices only")
+	}
+	return notes
+}
+
+// deviceListPosition is the highest device-list position this source published, from
+// either the history table or the generator that feeds it - whichever says more.
+func (s *Source) deviceListPosition() (int64, bool, error) {
+	var highest int64
+	known := false
+	fromTable, tableFound, err := s.MaxInt64("device_lists_stream", "stream_id")
+	if err != nil {
+		return 0, false, err
+	}
+	if tableFound {
+		highest, known = fromTable, true
+	}
+	fromGenerator, generatorFound, err := s.GeneratorPosition("device_lists_stream")
+	if err != nil {
+		return 0, false, err
+	}
+	if generatorFound && (!known || fromGenerator > highest) {
+		highest, known = fromGenerator, true
+	}
+	return highest, known, nil
+}
+
+// drops collects what will not be carried over, so the report ends with the list rather
+// than with the operator finding out later. The counts come from the inventory it was
+// handed, which is why it runs last.
+func (s *Source) drops(inventory *Inventory) []Drop {
+	var drops []Drop
+
+	var threepids int64
+	for _, account := range inventory.Accounts {
+		threepids += account.Counts.Threepids
+	}
+	if threepids > 0 {
+		drops = append(drops, Drop{
+			What:   "contact addresses (user_threepids)",
+			Reason: "Lattice keeps no third-party identifiers, so counts are reported and the addresses themselves never leave the source",
+			Rows:   threepids,
+		})
+	}
+	if state, found := tableState(inventory.Tables, "devices"); found && state.Rows > 0 {
+		drops = append(drops, Drop{
+			What:   "device user agents and hidden flags (devices)",
+			Reason: "Lattice's device record has no column for either",
+		})
+	}
+	if _, found := tableState(inventory.Tables, "deleted_pushers"); found {
+		drops = append(drops, Drop{What: "deleted_pushers", Reason: "a tombstone, not a wish"})
+	}
+	for _, derived := range []string{"ignored_users", "user_directory", "profile_updates", "push_rules_stream"} {
+		if state, found := tableState(inventory.Tables, derived); found && state.Rows > 0 {
+			drops = append(drops, Drop{
+				What:   state.Name,
+				Reason: "derived from rows that are imported; carrying it would let it disagree with its own source",
+				Rows:   state.Rows,
+			})
+		}
+	}
+	if state, found := tableState(inventory.Tables, "user_ips"); found && state.Rows > 0 {
+		drops = append(drops, Drop{
+			What:   "user_ips",
+			Reason: "Lattice keeps no login history",
+			Rows:   state.Rows,
+		})
+	}
+	if state, found := tableState(inventory.Tables, "dehydrated_devices"); found && state.Rows > 0 {
+		drops = append(drops, Drop{
+			What:   "dehydrated_devices",
+			Reason: "an ephemeral device a client re-creates; MSC3202 material is not portable between servers",
+			Rows:   state.Rows,
+		})
+	}
+	// The things that are never in the mapping, named once so that nobody reads the
+	// report as an accident of implementation.
+	drops = append(drops,
+		Drop{What: "rooms, events and state", Reason: "a homeserver's history is not an attribute of a user; rooms arrive over federation"},
+		Drop{What: "media (local_media_repository and its files)", Reason: "MXC ids belong to the server that issued them"},
+		Drop{What: "private Olm and cross-signing keys", Reason: "they live in client storage and in SSSS ciphertext, not in any database"},
+	)
+	return drops
+}
+
+// tableState finds one table's row in the inventory.
+func tableState(tables []TableState, name string) (TableState, bool) {
+	for _, state := range tables {
+		if state.Name == name {
+			return state, true
+		}
+	}
+	return TableState{}, false
+}
+
+// WriteJSON prints the inventory for a script.
+func (i *Inventory) WriteJSON(out io.Writer) error {
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(i)
+}
+
+// WriteText prints the inventory for a person. The shape is the one the plan asks of
+// -dry-run: what the source is, what it holds, one line per account, and then the list of
+// what stays behind.
+func (i *Inventory) WriteText(out io.Writer) {
+	fmt.Fprintf(out, "source   %s\n", i.Source.Path)
+	if i.Source.SchemaVersion > 0 {
+		upgraded := "not marked upgraded"
+		if i.Source.SchemaUpgraded {
+			upgraded = "upgraded"
+		}
+		fmt.Fprintf(out, "         Synapse schema version %d (%s)\n", i.Source.SchemaVersion, upgraded)
+	} else {
+		fmt.Fprint(out, "         no schema_version table, so the Synapse version is unknown\n")
+	}
+	if i.Source.Domain != "" {
+		fmt.Fprintf(out, "         accounts of %s\n", i.Source.Domain)
+	} else {
+		fmt.Fprint(out, "         accounts of more than one domain, or none\n")
+	}
+	if !i.BuildWrites {
+		fmt.Fprint(out, "\n         REPORT ONLY: this build reads the source and writes nothing.\n")
+	}
+
+	fmt.Fprintf(out, "\nsections   %d accounts\n", len(i.Accounts))
+	for _, section := range Sections {
+		marker := " "
+		if section.Ready {
+			marker = "w"
+		}
+		fmt.Fprintf(out, "  %s %-9s %s\n", marker, section.Name, section.Summary)
+	}
+	if !i.BuildWrites {
+		fmt.Fprint(out, "  (w marks a section this build writes; none do yet)\n")
+	}
+
+	if len(i.Accounts) > 0 {
+		fmt.Fprint(out, "\nper account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok\n")
+		for _, account := range i.Accounts {
+			counts := account.Counts
+			fmt.Fprintf(out, "  %-16s %s %s %s %s %s %s %s %s %s %s %s %s %s  %s\n",
+				account.Localpart,
+				column(counts.Devices, 4), column(counts.DeviceKeys, 5), column(counts.OneTimeKeys, 4),
+				column(counts.FallbackKeys, 4), column(counts.CrossSigningKeys, 4), column(counts.CrossSigningSignedBy, 5),
+				column(counts.BackupVersions, 4), column(counts.BackupSessions, 6),
+				column(counts.AccountData, 5), column(counts.RoomAccountData, 6),
+				column(counts.Pushers, 4), column(counts.Filters, 4), column(counts.AccessTokens, 4),
+				account.PasswordKind)
+		}
+		for _, account := range i.Accounts {
+			if len(account.Secrets) > 0 {
+				fmt.Fprintf(out, "  %-16s secrets: %s\n", account.Localpart, strings.Join(account.Secrets, ", "))
+			}
+			for _, note := range account.Concerns {
+				fmt.Fprintf(out, "  %-16s note: %s\n", account.Localpart, note)
+			}
+		}
+	}
+
+	fmt.Fprint(out, "\ntarget     ")
+	if i.Target.Exists {
+		fmt.Fprintf(out, "%s serving %s\n", i.Target.Path, i.Target.Name)
+	} else {
+		fmt.Fprintf(out, "%s does not exist yet - a homeserver to be, serving %s\n", i.Target.Path, i.Target.Name)
+	}
+
+	fmt.Fprint(out, "\nstream positions the source published (an importer has to start above these):\n")
+	if i.Streams.DeviceListStreamKnown {
+		fmt.Fprintf(out, "  device-list position  %d\n", i.Streams.DeviceListStream)
+	} else {
+		fmt.Fprint(out, "  device-list position  none published\n")
+	}
+	if i.Streams.AccountDataKnown {
+		fmt.Fprintf(out, "  account-data position %d\n", i.Streams.AccountData)
+	} else {
+		fmt.Fprint(out, "  account-data position none published\n")
+	}
+
+	fmt.Fprint(out, "\ntables\n")
+	for _, state := range i.Tables {
+		if !state.Found {
+			fmt.Fprintf(out, "  %-31s absent%s\n", state.Name, suffixed(state.Note))
+			continue
+		}
+		fmt.Fprintf(out, "  %-31s %-9s %d\n", state.Name, state.Role, state.Rows)
+	}
+
+	if len(i.Drops) > 0 {
+		fmt.Fprint(out, "\nwhat stays behind\n")
+		for _, drop := range i.Drops {
+			fmt.Fprintf(out, "  %-52s %s%s\n", drop.What, drop.Reason, suffixed(countNote(drop.Rows)))
+		}
+	}
+
+	if missing := missingRequired(i.Tables); len(missing) > 0 {
+		fmt.Fprintf(out, "\nthis source cannot be imported from: %s\n", strings.Join(missing, ", "))
+	}
+}
+
+// missingRequired lists the tables a later step needs that the source does not have.
+func missingRequired(tables []TableState) []string {
+	var missing []string
+	for _, expected := range expectedTables {
+		if expected.Needs && !tableFound(tables, expected.Name) {
+			missing = append(missing, expected.Name)
+		}
+	}
+	return missing
+}
+
+// tableFound reports whether a table in the inventory list exists in the source.
+func tableFound(tables []TableState, name string) bool {
+	state, found := tableState(tables, name)
+	return found && state.Found
+}
+
+// column right-justifies a count in a column of the given width.
+func column(value int64, width int) string {
+	text := fmt.Sprintf("%d", value)
+	for len(text) < width {
+		text = " " + text
+	}
+	if len(text) > width {
+		text = strings.Repeat("~", width)
+	}
+	return text
+}
+
+// suffixed prints a parenthetical note only when there is one.
+func suffixed(note string) string {
+	if note == "" {
+		return ""
+	}
+	return " (" + note + ")"
+}
+
+// countNote is the drop report's row count, empty when it concerns no rows.
+func countNote(rows int64) string {
+	if rows <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d row(s)", rows)
+}
