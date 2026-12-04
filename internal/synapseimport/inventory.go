@@ -16,10 +16,11 @@ type Section struct {
 	// Tables are the source tables this section reads. The report uses them to say which
 	// sections the source can actually serve.
 	Tables []string
-	// Ready marks a section this build writes. Until M2 lands none are: the first step of
-	// the plan is a command that reads a Synapse database and writes nothing, and a
-	// report that overstates what the build does is the migration lying the plan warns
-	// about, on its very first run.
+	// Ready marks a section this build writes, and it is the difference between a report an
+	// operator can plan a migration from and one they have to distrust. The first step of the
+	// plan was deliberately a command that wrote nothing, and a report that overstates what the
+	// build does is that same lie in the other direction: it makes an operator believe a
+	// section arrived that they will discover, weeks later, was never written.
 	Ready bool
 }
 
@@ -27,8 +28,8 @@ type Section struct {
 var Sections = []Section{
 	{Name: "identity", Summary: "the account itself, its flags and its profile", Ready: true},
 	{Name: "password", Summary: "the stored hash, verified against the source's form", Ready: true},
-	{Name: "devices", Summary: "device ids, display names and last activity"},
-	{Name: "keys", Summary: "device keys, one-time keys, fallback keys, cross-signing keys and signatures"},
+	{Name: "devices", Summary: "device ids, display names and last activity (dehydrated sessions stay out)", Ready: true},
+	{Name: "keys", Summary: "device keys, one-time keys, fallback keys, cross-signing keys and signatures", Ready: true},
 	{Name: "backup", Summary: "server-side key backup versions and their stored sessions"},
 	{Name: "account", Summary: "account data, global and per room"},
 	{Name: "push", Summary: "push rules and pushers"},

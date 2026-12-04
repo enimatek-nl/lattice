@@ -182,8 +182,8 @@ func (t *Target) Apply(rows []AccountRow) ([]AccountResult, error) {
 	if !t.ServerNameMatchesSource {
 		return nil, errors.New("this server does not serve the source's domain: an import writes accounts under this server's own name, so the takeover has to be decided before anything is written")
 	}
-	if t.writes("keys") && t.Source == nil {
-		return nil, errors.New("the keys section needs the source to be handed to the target; refusing to write accounts without their key material")
+	if (t.writes("keys") || t.writes("devices")) && t.Source == nil {
+		return nil, errors.New("the devices and keys sections need the source to be handed to the target; refusing to write accounts without their sessions")
 	}
 	if err := t.seedPositions(); err != nil {
 		return nil, err
@@ -306,8 +306,8 @@ func (t *Target) applyOne(row AccountRow) (AccountResult, error) {
 			result.Written = append(result.Written, "profile ("+profile+")")
 		}
 	}
-	if t.writes("keys") {
-		if err := t.applyKeys(user.ID, &result); err != nil {
+	if t.writes("devices") || t.writes("keys") {
+		if err := t.applyM4(user.ID, &result); err != nil {
 			return result, err
 		}
 	}
@@ -347,7 +347,7 @@ func (t *Target) writes(section string) bool {
 }
 
 // builtSections are the ones this build can write; the plan numbers the rest.
-var builtSections = map[string]bool{"identity": true, "password": true, "keys": true}
+var builtSections = map[string]bool{"identity": true, "password": true, "devices": true, "keys": true}
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the
 // operator asked for them. It is exported because the command says it to the operator after

@@ -693,8 +693,8 @@ func TestImportSynapseCarriesTheKeysAndTheTrustWithThem(t *testing.T) {
 	source, ring := keyFixture(t, nil)
 
 	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
-		"-only", "identity,keys", "-db", database, "-server-name", synapseDomain)
-	for _, want := range []string{"2 devices", "2 device keys", "3 cross-signing keys",
+		"-only", "identity,devices,keys", "-db", database, "-server-name", synapseDomain)
+	for _, want := range []string{"devices (2 sessions)", "2 device keys", "3 cross-signing keys",
 		"one-time keys", "fallback keys", "signatures merged in"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the run did not report %q:\n%s", want, out)
@@ -868,12 +868,52 @@ func importedKeyIDs(keys []*persist.CrossSigningKey) []string {
 	return ids
 }
 
+func TestImportSynapseSectionsAreSeparable(t *testing.T) {
+	// `-only` exists so that a run can be a step rather than a leap, which only works if a
+	// section means what its name says. Devices without keys is the cautious first step; keys
+	// without device rows has to keep working too, because the rule about which devices exist is
+	// about the source, not about what this run happened to write.
+	t.Run("devices without keys", func(t *testing.T) {
+		database := filepath.Join(t.TempDir(), "lattice.db")
+		source, _ := keyFixture(t, nil)
+		out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+			"-only", "identity,devices", "-db", database, "-server-name", synapseDomain)
+		if !strings.Contains(out, "devices (2 sessions)") {
+			t.Errorf("the run did not report the sessions it wrote:\n%s", out)
+		}
+		if strings.Contains(out, "keys (") {
+			t.Errorf("a run without the keys section wrote key material:\n%s", out)
+		}
+		db := openTarget(t, database)
+		if keys, err := db.DeviceKeyRepo.List("@alice:" + synapseDomain); err != nil || len(keys) != 0 {
+			t.Errorf("%d device keys arrived without the section asking for them (err %v)", len(keys), err)
+		}
+	})
+
+	t.Run("keys without device rows", func(t *testing.T) {
+		database := filepath.Join(t.TempDir(), "lattice.db")
+		source, _ := keyFixture(t, nil)
+		out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
+			"-only", "identity,keys", "-db", database, "-server-name", synapseDomain)
+		if !strings.Contains(out, "2 device keys") {
+			t.Errorf("the keys section did not write the keys:\n%s", out)
+		}
+		db := openTarget(t, database)
+		if devices, err := db.DeviceRepo.List("@alice:" + synapseDomain); err != nil || len(devices) != 0 {
+			t.Errorf("%d device rows arrived without the section asking for them (err %v)", len(devices), err)
+		}
+		if _, err := db.DeviceKeyRepo.Get("@alice:"+synapseDomain, "LAPTOP"); err != nil {
+			t.Errorf("the key of a device this run did not write is missing, though the device exists in the source: %v", err)
+		}
+	})
+}
+
 func TestImportSynapseRefusesAKeyItCannotVouchFor(t *testing.T) {
 	database := filepath.Join(t.TempDir(), "lattice.db")
 	source, _ := keyFixture(t, func(user *fixtures.SynapseUser) { user.TamperDeviceKey = true })
 
 	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-yes",
-		"-only", "identity,keys", "-db", database, "-server-name", synapseDomain)
+		"-only", "identity,devices,keys", "-db", database, "-server-name", synapseDomain)
 	if !strings.Contains(out, "key(s) refused") {
 		t.Errorf("a key object whose signature does not match its key should be refused by name:\n%s", out)
 	}

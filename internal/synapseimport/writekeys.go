@@ -43,8 +43,12 @@ type keyTally struct {
 	orphans    int
 }
 
-// applyKeys writes the devices and keys of one account.
-func (t *Target) applyKeys(userID string, result *AccountResult) error {
+// applyM4 writes the devices and the key material of one account. The two sections are
+// separable - an operator can take the sessions without their keys, or the keys of sessions this
+// run did not write - but the *decision* about which devices exist is one rule either way: a
+// hidden, dehydrated session has no place here, and neither has its key material or its pool,
+// whichever sections were asked for.
+func (t *Target) applyM4(userID string, result *AccountResult) error {
 	tally := &keyTally{}
 
 	devices, err := t.Source.Devices(userID)
@@ -58,10 +62,24 @@ func (t *Target) applyKeys(userID string, result *AccountResult) error {
 			continue
 		}
 		deviceIDs[device.DeviceID] = true
+		if !t.writes("devices") {
+			continue
+		}
 		if err := t.storeDevice(userID, device); err != nil {
 			return err
 		}
 		tally.devices++
+	}
+	if t.writes("devices") {
+		if tally.devices > 0 {
+			result.Written = append(result.Written, fmt.Sprintf("devices (%d sessions)", tally.devices))
+		} else {
+			result.Skipped = append(result.Skipped, "devices: the source holds no device rows for this account")
+		}
+	}
+	if !t.writes("keys") {
+		result.Skipped = append(result.Skipped, tally.notes()...)
+		return nil
 	}
 
 	// Signatures are read once per account: they name both directions, and which object a
@@ -133,8 +151,8 @@ func (t *Target) applyKeys(userID string, result *AccountResult) error {
 	}
 
 	switch {
-	case tally.devices+tally.deviceKeys+tally.crossSigning+tally.oneTime+tally.fallback == 0:
-		result.Skipped = append(result.Skipped, "keys: the source holds no devices or keys for this account")
+	case tally.deviceKeys+tally.crossSigning+tally.oneTime+tally.fallback == 0:
+		result.Skipped = append(result.Skipped, "keys: the source holds no key material for this account")
 	default:
 		result.Written = append(result.Written, "keys ("+tally.describe()+")")
 	}
@@ -145,9 +163,6 @@ func (t *Target) applyKeys(userID string, result *AccountResult) error {
 // describe is the one-line answer to "what did it do with my keys".
 func (k *keyTally) describe() string {
 	var parts []string
-	if k.devices > 0 {
-		parts = append(parts, fmt.Sprintf("%d devices", k.devices))
-	}
 	if k.deviceKeys > 0 {
 		parts = append(parts, fmt.Sprintf("%d device keys", k.deviceKeys))
 	}

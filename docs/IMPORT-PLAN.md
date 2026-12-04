@@ -379,7 +379,10 @@ The only step that touches the login path, so it is deliberately alone.
 ### M4. Devices, keys, and the network finding out — storage built 2026-12-04, announcing is not
 
 - [x] `devices` → `persist.Device`, `e2e_device_keys_json` → `persist.DeviceKey`, one-time keys and
-      fallback keys → `persist.OneTimeKey`, all keyed by the same device ids. Key JSON copied
+      fallback keys → `persist.OneTimeKey`, all keyed by the same device ids. `devices` and `keys`
+      are separate sections (sessions without their keys is the cautious first step), but which
+      devices *exist* is one rule for both: hidden, dehydrated sessions have no place here, and
+      neither has their key material or their pool. Key JSON copied
       verbatim; nothing here is re-signed, because the private halves never left the client.
       An object is re-encoded only when a signature has to be added to it, and that is said.
 - [x] Cross-signing: `e2e_cross_signing_keys` → `persist.CrossSigningKey`, then merge
