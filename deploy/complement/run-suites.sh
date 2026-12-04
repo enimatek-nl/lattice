@@ -30,6 +30,9 @@
 #   COMPLEMENT_TIMEOUT      per-suite test timeout                 (default 40m)
 #   COMPLEMENT_OUT          where the logs and binaries go         (default a fresh temp dir)
 #
+# Exits non-zero when any suite red, aborted or failed to launch; the printed tally is the same one
+# `make complement` means.
+#
 # Results are read back as a serial `go test -v` prints them, so the tally means what
 # `make complement` means.
 set -u
@@ -78,17 +81,28 @@ done
 wait
 wall=$(( $(date +%s) - start ))
 
+status=0
 for suite in $SUITES; do
   log="$OUT/$suite.log"
-  if [ ! -s "$log" ]; then printf '%-8s no output (compile or launch failed)\n' "$suite"; continue; fi
+  if [ ! -s "$log" ]; then printf '%-8s no output (compile or launch failed)\n' "$suite"; status=1; continue; fi
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^--- (PASS|FAIL|SKIP): Test' \
     | sed -E 's/^--- ([A-Z]+): (Test[A-Za-z0-9_]*).*/\1 \2/' | sort > "$OUT/$suite.results"
   green=$(grep -c '^PASS ' "$OUT/$suite.results")
   red=$(grep -c '^FAIL ' "$OUT/$suite.results")
   skipped=$(grep -c '^SKIP ' "$OUT/$suite.results")
   ran=$(wc -l < "$OUT/$suite.results" | tr -d ' ')
+  code=$(cat "$OUT/$suite.exit" 2>/dev/null || echo 1)
+  [ "$code" = 0 ] || status=1
   printf '%-8s %s green, %s red, %s skipped (%s results, exit %s)\n' \
-    "$suite" "$green" "$red" "$skipped" "$ran" "$(cat "$OUT/$suite.exit" 2>/dev/null || echo '?')"
+    "$suite" "$green" "$red" "$skipped" "$ran" "$code"
   grep '^FAIL ' "$OUT/$suite.results" | awk '{ printf "         red: %s\n", $2 }'
 done
 echo "wall: ${wall}s"
+
+# The caller's question is "did the suites pass", and a summary line printed over a red run is not
+# an answer. Nothing used the exit status while this script was a developer's convenience; a
+# pipeline reads one, and reading 0 from a run that lists failures builds a green badge on a broken
+# server. A suite that aborted counts as a failure for the same reason docs/COMPLEMENT.md warns to
+# count deployments before believing a tally: an aborted run reports fewer failures than happened,
+# which is the wrong direction to be wrong in.
+exit $status

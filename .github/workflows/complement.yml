@@ -1,0 +1,205 @@
+name: complement
+
+# Every commit gets the suites it deserves: the repository's own first, because they are fast and
+# they fail in this codebase's vocabulary; then Complement, the upstream Matrix suite, which starts
+# the homeserver in a container and asks questions no local test thinks to ask.
+#
+# This is also the only place the upstream suite *can* run. A Complement run needs a container
+# engine, and the jail this repository is developed in cannot create a namespace - `podman run`
+# fails before an image is pulled - so four names on the red table of docs/TODO.md have been
+# carrying the sentence "no Complement run has confirmed it" while their code was written and their
+# local tests green. That sentence is what this workflow is for.
+#
+# What it is not: a replacement for `make complement`. The compliance run is still the whole suite
+# with nothing skipped, and this is a regression run - the block list of
+# deploy/complement/blocked-csapi.txt keeps out the names that wait on a decision or a feature,
+# which is the difference between a check you run on every commit and one you skip.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # The nightly job is not about our commits. The toolchain moves, a module gets patched, and a
+  # deployment fails now and then for reasons that have nothing to do with the tree - docs/
+  # COMPLEMENT.md records a rootless-engine conflict that failed a test without Lattice ever being
+  # asked anything. Seeing that at 04:17 is cheaper than meeting it inside a release.
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: complement-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The suite is pinned, and the pin is what makes a red job mean something. Complement is not a
+  # module dependency - it is a checkout whose own tests move - so an unpinned run compares today's
+  # server against whatever the suite became overnight. docs/COMPLEMENT.md records exactly that: a
+  # fresh checkout added a subtest ("Setting state twice is idempotent", from sytest parity) and a
+  # green test turned red for a reason unrelated to the change under hand. Raising this commit is a
+  # deliberate change of its own, and the moment for names to leave the block list.
+  COMPLEMENT_REPO: matrix-org/complement
+  COMPLEMENT_REF: e3fcff1998d91f71cae096679b3ec737dda69fdd
+
+jobs:
+  # The repository's own tests: 411 names in about three minutes. They stay in this workflow rather
+  # than in image.yml because image.yml is a release pipeline that happens to build on a pull
+  # request, and these are the checks that guard a commit. Nothing in CI ran them before: the gate
+  # was a developer's habit, which is the kind of gate that gets skipped on a Friday.
+  local:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -s -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            echo "these files are not gofmt -s clean; run: gofmt -s -w ." >&2
+            exit 1
+          fi
+
+      # The same binary `make lint` calls, at the version the gate in .golangci.yml was written
+      # against. A lint tool that drifts turns a green tree red without anything being wrong with
+      # it, and then people stop reading the gate.
+      - name: golangci-lint
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      - name: The repository's own suites
+        run: go test ./tests/... -count=1 -timeout=25m
+
+  # The upstream client-API suite and the server-server suite, in the two processes the one
+  # namespace per package allows - and never more than that. deploy/complement/run-suites.sh
+  # carries the reason: splitting a single package across processes makes the lanes delete each
+  # other's homeservers and hand back a wrong tally with a plausible summary line (measured: 63 red
+  # instead of 22). The script's exit status is the job's verdict.
+  complement:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: lattice
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.COMPLEMENT_REPO }}
+          ref: ${{ env.COMPLEMENT_REF }}
+          path: complement
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: lattice/go.mod
+
+      # The binary is built inside this target rather than trusting `make build`: the image is
+      # Alpine, and a binary linked against glibc sits in it dying with "not found".
+      - name: The image under test
+        working-directory: lattice
+        run: make complement-image
+
+      - name: Complement, with the red table skipped
+        working-directory: lattice
+        env:
+          COMPLEMENT: ${{ github.workspace }}/complement
+          COMPLEMENT_OUT: ${{ runner.temp }}/complement
+          COMPLEMENT_SKIP_BLOCKED: "1"
+          COMPLEMENT_SUITES: csapi fed
+          COMPLEMENT_TIMEOUT: 30m
+        run: |
+          set -o pipefail
+          mkdir -p "$COMPLEMENT_OUT"
+          # Keep the checkout's commit next to the numbers: a tally from a different suite commit
+          # is a different fact, and diffing names beats diffing counts.
+          git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short | tee "$COMPLEMENT_OUT/suite.txt"
+          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt"
+          {
+            echo "## Complement"
+            cat "$COMPLEMENT_OUT/suite.txt"
+            echo '```'
+            cat "$COMPLEMENT_OUT/summary.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A Complement failure is a conversation between two containers and the interesting half is
+      # usually the server's own log, which the summary line does not carry.
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: complement-logs-${{ github.run_number }}
+          path: ${{ runner.temp }}/complement/
+          retention-days: 7
+          if-no-files-found: warn
+
+  # The names docs/TODO.md records as answered while they still sit on the red table, waiting for a
+  # run to confirm them: the device-key shape (TestUploadKey), the nested room summary
+  # (TestRoomSummary), threaded receipts side by side (TestThreadReceiptsInSyncMSC4102) and per
+  # thread unread counts (TestThreadedReceipts). They were blocked for a reason that has been
+  # fixed, so skipping them like the rest would keep the one piece of news we do not have from
+  # ever arriving.
+  #
+  # Advisory, and deliberately so. A red here is not a regression - it is the red table being right
+  # for one more day - and failing a pipeline for it would train everybody to look past red.
+  answered:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: lattice
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.COMPLEMENT_REPO }}
+          ref: ${{ env.COMPLEMENT_REF }}
+          path: complement
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: lattice/go.mod
+
+      - name: The image under test
+        working-directory: lattice
+        run: make complement-image
+
+      - name: The names the red table still owes a run
+        working-directory: lattice
+        env:
+          COMPLEMENT: ${{ github.workspace }}/complement
+          COMPLEMENT_OUT: ${{ runner.temp }}/answered
+          COMPLEMENT_SUITES: csapi
+          COMPLEMENT_TIMEOUT: 20m
+          COMPLEMENT_RUN: 'TestUploadKey|TestRoomSummary|TestThreadedReceipts|TestThreadReceiptsInSyncMSC4102'
+        run: |
+          set -o pipefail
+          mkdir -p "$COMPLEMENT_OUT"
+          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt"
+          {
+            echo "## Names the red table still owes a run"
+            echo '```'
+            cat "$COMPLEMENT_OUT/summary.txt"
+            echo '```'
+            echo "Green here means the name may leave deploy/complement/blocked-csapi.txt -"
+            echo "with its row in docs/TODO.md's red table rewritten to say what confirmed it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: answered-names-logs-${{ github.run_number }}
+          path: ${{ runner.temp }}/answered/
+          retention-days: 7
+          if-no-files-found: warn

@@ -29,6 +29,41 @@ engine and is only a missing variable: `/var/run/docker.sock` here is a symlink 
 podman socket, and the unit does not get the environment the interactive shell had. Note that
 `--scope` (rather than `--unit`) inherits the broken namespace and fails the same way as the shell.
 
+## Where the suite runs when this shell cannot: the pipeline (added 2026-12-04)
+
+`.github/workflows/complement.yml` runs the upstream suites on every pull request and every push to
+`main`, plus a nightly run. Three jobs, because they answer three different questions:
+
+| Job | Question | Verdict |
+| --- | --- | --- |
+| `local` | do the 411 tests of this repository still pass, with `go vet`, `gofmt -s` and `golangci-lint` | blocking |
+| `complement` | did a commit regress anything the upstream client-API and server-server suites cover, with the red table skipped (`COMPLEMENT_SKIP_BLOCKED=1`) | blocking |
+| `answered` | do the names the red table lists as *answered but unconfirmed* actually pass — `TestUploadKey`, `TestRoomSummary`, `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | advisory (`continue-on-error`) |
+
+Three decisions worth their comments in the file:
+
+- **The suite is pinned** to `e3fcff1` (2026-10-30), the checkout the tallies in this file and the
+  red table were made against. Complement is not a module dependency, so an unpinned job compares
+  today's server against whatever the suite became overnight — this file already records a fresh
+  checkout turning a green test red by adding a subtest. Raising the pin is its own commit, and the
+  moment for names to leave `deploy/complement/blocked-csapi.txt`.
+- **`answered` does not fail the pipeline.** A red there means the red table is still right for one
+  more day; failing a job for it would train everybody to look past red. Green means a name may
+  leave the block list, with its row in `docs/TODO.md` rewritten to say what confirmed it.
+- **Nothing in CI ran the repository's own tests before this.** `image.yml` is a release pipeline
+  that happens to build on a pull request; `go vet`, `make lint` and `go test ./tests/...` were a
+  developer's habit, which is the kind of gate that gets skipped on a Friday.
+
+One harness change came with it, and it matters beyond CI: `deploy/complement/run-suites.sh` now
+**exits non-zero** when a suite is red, aborted or failed to launch. Nothing read its exit status
+while it was a developer's convenience; a pipeline does, and a summary line printed over a red run
+used to hand back 0 — a green badge on a broken server.
+
+The section above still applies to a local run: `systemd-run --user --unit=…` with
+`DOCKER_HOST` set to the rootless podman socket is how a shell that lost its namespace gets a suite
+anyway. The pipeline is not a substitute for that — it is the place a run happens without anyone
+remembering to ask for one.
+
 ## Triage run of 2026-11-20 — the ten "not triaged" names, each run alone
 
 `docs/TODO.md` had entered ten names as "not triaged". Each got its own `go test -run '^TestX$'` with a
