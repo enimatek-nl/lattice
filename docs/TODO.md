@@ -93,6 +93,7 @@ package also holds `TestJumpToDateEndpoint`, which is why it never showed up in 
 | `TestJoinFederatedRoomFromApplicationServiceBridgeUser` | application services (queue B) |
 | `TestJumpToDateEndpoint` | `timestamp_to_event` walking stream positions instead of the graph |
 | `TestRestrictedRoomsRemoteJoinFailOverInMSC3787Room` | a restricted join redirected to another server, in a room of the MSC3787 version — the name measured green and red in two runs of the same commit an hour apart under the parallel preset (2026-11-20), so confirm it with `make complement-fed` alone |
+| `TestNetworkPartitionOrdering` | **red once, cause not established.** Seen 2026-12-04 in the Complement job that briefly ran in CI: 76 green of 91 with the fourteen names above skipped, against 78 recorded on 2026-11-20. The case partitions two homeservers, so it is timing-sensitive by construction — and the federation answers changed the same day (`GET /event/{id}`, receipt EDUs on two edges). One run of one name is not a verdict in either direction: settle it with `make complement-fed COMPLEMENT_RUN=TestNetworkPartitionOrdering` on a machine with a container engine, alone |
 
 The state-handshake change (step 27) is federation-only and did not move this tally: the package
 measured 78 green with it in.

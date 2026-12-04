@@ -2251,3 +2251,18 @@ posted as workflow annotations, which the checks API serves without credentials,
 worth keeping in mind whenever a suite is summarised: **a non-zero exit that names no failure is a
 different event from a failing test** — the run stopped, and the only honest thing to print is the tail
 of the log.
+
+The same day, the suite left CI again, and the reason is arithmetic rather than enthusiasm. Measured on
+a runner: our own suites 83 seconds and no containers; Complement about a minute to build the image,
+three minutes for the client-API suite and five for the server-server one, standing up a homeserver per
+case — roughly six minutes and a hundred and ten containers per push, forever, to re-ask questions whose
+answers are already written down in docs/TODO.md. And the two failure languages differ: our tests fail
+with a sentence naming the function, while an upstream failure names a case and expects the reader to
+know which of our endpoints it means. So `ci.yml` runs vet, gofmt, lint and `go test ./tests/...` on
+every push, and the upstream suite is reachable on `workflow_dispatch` only — pinned, block lists off,
+because a run somebody asked for is the compliance run and should say what it finds.
+
+What is worth keeping from the experiment is the part that cost nothing: the run answered three names
+that had been waiting weeks for a container engine, corrected one claim in the other direction, and
+turned up a federation name we had not measured in two weeks. A suite does not have to run on every
+commit to have been worth running.

@@ -29,57 +29,61 @@ engine and is only a missing variable: `/var/run/docker.sock` here is a symlink 
 podman socket, and the unit does not get the environment the interactive shell had. Note that
 `--scope` (rather than `--unit`) inherits the broken namespace and fails the same way as the shell.
 
-## Where the suite runs when this shell cannot: the pipeline (added 2026-12-04)
+## The suite is not in the pipeline, and one day in it was still worth it (2026-12-04)
 
-`.github/workflows/complement.yml` runs the upstream suites on every pull request and every push to
-`main`, plus a nightly run. Three jobs, because they answer three different questions:
+`.github/workflows/ci.yml` runs the repository's own tests on every pull request and push: `go vet`,
+`gofmt -s`, `golangci-lint` and `go test ./tests/...`, about ninety seconds. The upstream suite is not
+in that path, and the decision is arithmetic rather than taste:
 
-| Job | Question | Verdict |
+| | own suites | Complement |
 | --- | --- | --- |
-| `local` | do the 411 tests of this repository still pass, with `go vet`, `gofmt -s` and `golangci-lint` | blocking |
-| `complement` | did a commit regress anything the upstream client-API and server-server suites cover, with both red tables skipped (`COMPLEMENT_SKIP_BLOCKED=1`) | blocking |
-| `answered` | do the names the red table lists as *answered but unconfirmed* actually pass — `TestUploadKey`, `TestRoomSummary`, `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | advisory (`continue-on-error`) |
+| wall clock | 83 s | ~1 min image build + 3 min csapi + 5 min fed |
+| containers | none | a homeserver per case, ~110 across a run |
+| a failure says | the function and the assertion | a case in somebody else's suite, and the reader knows which endpoint is meant |
 
-The first two runs, both 2026-12-04, answered the third question: **`TestUploadKey`, `TestRoomSummary`
-and `TestThreadReceiptsInSyncMSC4102` pass** and left `blocked-csapi.txt`, which is what leaving the
-list is for — a name that passes belongs in the blocking run, where a later commit can break it.
-`TestThreadedReceipts` was run on purpose and is red, so it waits on the server rather than on a skip
-list.
+Six minutes of runner and a hundred and ten containers per push, forever, to re-ask questions whose
+answers are already written down in this file and in `docs/TODO.md`. The own tests cover the same
+claims at a twentieth of the price, so the suite stays what it was: an instrument for a decision, run
+when the answer is worth the wait.
 
-`deploy/complement/annotate.sh` is what makes a red readable. A job's log is a click, and reading it
-over the API needs a token this shell does not have; annotations are on the run page and readable
-without one. It reports every red name, every green name where green is news, and — the case the
-first run actually hit — the tail of a log for a suite that exits non-zero while naming no failure at
-all, which is an aborted run rather than a failing test.
+The mechanism survives at the one price that is not per-commit: a `workflow_dispatch` job in the same
+file, pinned to `e3fcff1` (2026-10-30, the commit the tallies here were measured against), taking
+`suites` and a `-test.run` regexp, with the block lists **off** because a run somebody asked for is the
+compliance run. Nothing executes there unless a person presses the button.
 
-Three decisions worth their comments in the file:
+What the two runs of 2026-12-04 established, since a run that is not repeated still has to be written
+down:
 
-- **The suite is pinned** to `e3fcff1` (2026-10-30), the checkout the tallies in this file and the
-  red table were made against. Complement is not a module dependency, so an unpinned job compares
-  today's server against whatever the suite became overnight — this file already records a fresh
-  checkout turning a green test red by adding a subtest. Raising the pin is its own commit, and the
-  moment for names to leave `deploy/complement/blocked-csapi.txt`.
-- **`answered` does not fail the pipeline.** A red there means the red table is still right for one
-  more day; failing a job for it would train everybody to look past red. Green means a name may
-  leave the block list, with its row in `docs/TODO.md` rewritten to say what confirmed it.
-- **Two block lists, not one.** `COMPLEMENT_SKIP_BLOCKED=1` reads `blocked-<suite>.txt`: the
-  client-API table and the server-server table (`blocked-fed.txt`, fourteen names copied from the red
-  table in `docs/TODO.md`) share no test names, so a single skip list cannot hold both. Running the
-  two suites side by side while skipping only the csapi table returns fourteen documented federation
-  failures as a brand new red — which is what the first run of the workflow did.
-- **Nothing in CI ran the repository's own tests before this.** `image.yml` is a release pipeline
-  that happens to build on a pull request; `go vet`, `make lint` and `go test ./tests/...` were a
-  developer's habit, which is the kind of gate that gets skipped on a Friday.
+- **`TestUploadKey`, `TestRoomSummary` and `TestThreadReceiptsInSyncMSC4102` pass.** The device-key
+  refusals, the nested `summary` block and the unthreaded-and-threaded receipts travelling apart are
+  confirmed by the upstream suite; the names left `blocked-csapi.txt`.
+- **`TestThreadedReceipts` is still red** after its subject was answered — that one waits on the
+  server, and its name stays blocked with a known reason instead of an assumed one.
+- **`TestNetworkPartitionOrdering` (server-server) came back red** in a run beside the client-API
+  suite: 76 green of 91 with the fourteen blocked names skipped, against the 78 recorded on 2026-11-20.
+  The name is timing-sensitive by construction — it partitions two homeservers — and this file already
+  records two federation names that move with load, but so do we: the federation answers changed on
+  2026-12-04. One run of one name is not a verdict either way; it needs `make complement-fed`
+  (`COMPLEMENT_RUN=TestNetworkPartitionOrdering`) on a machine with a container engine.
 
-One harness change came with it, and it matters beyond CI: `deploy/complement/run-suites.sh` now
-**exits non-zero** when a suite is red, aborted or failed to launch. Nothing read its exit status
-while it was a developer's convenience; a pipeline does, and a summary line printed over a red run
-used to hand back 0 — a green badge on a broken server.
+Three harness facts that came out of the same day and hold for every run, CI or not:
 
-The section above still applies to a local run: `systemd-run --user --unit=…` with
-`DOCKER_HOST` set to the rootless podman socket is how a shell that lost its namespace gets a suite
-anyway. The pipeline is not a substitute for that — it is the place a run happens without anyone
-remembering to ask for one.
+- **Two block lists, not one.** `COMPLEMENT_SKIP_BLOCKED=1` reads `blocked-<suite>.txt`. The suites
+  share no test names, so one skip list cannot hold both; running them side by side while skipping only
+  the client-API table returns fourteen documented federation failures as a brand-new red.
+- **`-test.list` does not honour `-test.skip`** (see the list below).
+- **`run-suites.sh` exits non-zero now** when a suite is red, aborted, or failed to launch. Nothing
+  read its status while it was a developer's convenience; a workflow does, and a summary line printed
+  over a red run used to hand back 0 — a green badge on a broken server.
+
+`deploy/complement/annotate.sh` posts a suite's tallies, its red names, and the tail of the log when a
+suite exits non-zero while naming no failure at all. That last case is the one the first run hit: a step
+that ran three minutes and reported nothing but "Process completed with exit code 1", because a log
+behind a click behind a token is not a report. Annotations are readable through the checks API without
+credentials, which is how the shell this repository is developed in read its own results.
+
+The section above still applies to a local run: `systemd-run --user --unit=…` with `DOCKER_HOST` set to
+the rootless podman socket is how a shell that lost its namespace gets a suite anyway.
 
 ## Triage run of 2026-11-20 — the ten "not triaged" names, each run alone
 

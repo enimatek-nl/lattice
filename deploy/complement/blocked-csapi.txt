@@ -7,7 +7,7 @@
 # hand. The compliance run (`make complement`) still runs all 106.
 #
 # Three names left this file on 2026-12-04 after the `answered` job of
-# .github/workflows/complement.yml ran them on purpose and they passed: TestUploadKey,
+# of .github/workflows/ci.yml ran them on purpose and they passed: TestUploadKey,
 # TestRoomSummary, TestThreadReceiptsInSyncMSC4102. Leaving the list is the promotion - a name that
 # passes belongs in the blocking regression run, where a future commit can break it.
 #

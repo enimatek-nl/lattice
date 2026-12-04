@@ -4,7 +4,7 @@
 # Why this exists rather than a line in the log: a job's log is a click, and reading it over the API
 # needs a token the shell this repository is developed in does not have. Annotations are on the run
 # page and readable through the checks API without one, so the names a red run produced arrive as
-# news instead of as a mystery. The first run of .github/workflows/complement.yml was exactly that:
+# news instead of as a mystery. The first Complement job (2026-12-04) was exactly that:
 # a step that failed after three minutes - the suite clearly ran - with nothing to show which name.
 #
 # So three things are reported, and the third is the reason the script is written down rather than

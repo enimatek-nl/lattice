@@ -1,0 +1,156 @@
+name: ci
+
+# What a commit gets: the repository's own tests, in about ninety seconds, with `go vet`, `gofmt -s`
+# and `golangci-lint` in front of them. Nothing in CI ran any of this before 2026-12-04 — `image.yml`
+# is a release pipeline that happens to build on a pull request — so the gate on a commit was a
+# developer's habit, which is the kind of gate that gets skipped on a Friday.
+#
+# What a commit deliberately does not get: Complement. The upstream Matrix suite was run here for a
+# day and the arithmetic was not close. Own suites: 83 seconds, no containers. Complement: about a
+# minute to build the image, three minutes for the client-API suite and five for the server-server one,
+# and every one of their ~200 cases stands up its own homeserver — six minutes of runner and a hundred
+# and ten containers per push, forever, to re-ask questions whose answers are already written down in
+# docs/TODO.md and docs/COMPLEMENT.md. Our tests fail with a sentence that names the function; a
+# Complement failure says a case in the upstream suite is unhappy and expects the reader to know which
+# of our endpoints it means. The own tests cover the same claims at a twentieth of the price, so the
+# suite goes back to being what it was: an instrument for a decision, run by hand when the answer is
+# worth the wait (`make complement`, `make complement-fast`, docs/COMPLEMENT.md).
+#
+# It did earn its day. The two runs confirmed `TestUploadKey`, `TestRoomSummary` and
+# `TestThreadReceiptsInSyncMSC4102` — three names promoted out of `deploy/complement/blocked-csapi.txt`
+# into nothing, since nothing runs them automatically now — turned up `TestNetworkPartitionOrdering`
+# red in a suite we had not measured in two weeks, and showed that `TestThreadedReceipts` is still red
+# after its subject was answered.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: 'Complement suites to run: csapi, fed, or a tests/<dir> package (space separated)'
+        required: false
+        default: 'csapi'
+      run:
+        description: '-test.run regexp over those suites'
+        required: false
+        default: 'TestThreadedReceipts'
+
+permissions:
+  contents: read
+
+env:
+  # The suite is pinned, and the pin is what makes a result comparable with the tallies in
+  # docs/COMPLEMENT.md. Complement is not a module dependency - it is a checkout whose own tests move
+  # - and this file already records a fresh checkout turning a green test red by adding a subtest.
+  # e3fcff1 (2026-10-30) is the commit the red tables were measured against; raising it is a change of
+  # its own.
+  COMPLEMENT_REPO: matrix-org/complement
+  COMPLEMENT_REF: e3fcff1998d91f71cae096679b3ec737dda69fdd
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -s -l .)
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            echo "these files are not gofmt -s clean; run: gofmt -s -w ." >&2
+            exit 1
+          fi
+
+      # The same binary `make lint` calls, at the version the gate in .golangci.yml was written
+      # against. A lint tool that drifts turns a green tree red without anything being wrong with it,
+      # and then people stop reading the gate.
+      - name: golangci-lint
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      - name: The repository's own suites
+        run: go test ./tests/... -count=1 -timeout=25m
+
+  # The upstream suite, on the one condition that makes its price reasonable: somebody asked. A
+  # release candidate deserves to be measured against the specification rather than against our own
+  # reading of it, and that is a decision with a date on it, not a per-commit reflex. Nothing here
+  # runs unless the button is pressed, so the cost is zero on a push.
+  #
+  # The names the red table still lists as answered-but-unconfirmed are the default run, because that
+  # is the question a release wants answered first; `suites` takes what `make complement-both` takes
+  # (`csapi`, `fed`, or a `tests/<dir>` package) and `run` any -test.run regexp.
+  complement:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: lattice
+
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.COMPLEMENT_REPO }}
+          ref: ${{ env.COMPLEMENT_REF }}
+          path: complement
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: lattice/go.mod
+          cache-dependency-path: lattice/go.mod
+
+      - name: The image under test
+        working-directory: lattice
+        run: make complement-image
+
+      - name: Complement
+        working-directory: lattice
+        env:
+          COMPLEMENT: ${{ github.workspace }}/complement
+          COMPLEMENT_OUT: ${{ runner.temp }}/complement
+          COMPLEMENT_SUITES: ${{ github.event.inputs.suites || 'csapi' }}
+          COMPLEMENT_RUN: ${{ github.event.inputs.run || 'TestThreadedReceipts' }}
+          COMPLEMENT_TIMEOUT: 40m
+        run: |
+          set -o pipefail
+          mkdir -p "$COMPLEMENT_OUT"
+          status=0
+          # Keep the checkout's commit next to the numbers: a tally from a different suite commit is a
+          # different fact, and diffing names beats diffing counts.
+          git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short | tee "$COMPLEMENT_OUT/suite.txt"
+          # COMPLEMENT_SKIP_BLOCKED stays off on purpose: a run asked for by hand is the compliance
+          # run, not a regression run, and it should say what it finds.
+          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt" || status=$?
+          # Names on the page, not only in a log that needs a click and a token.
+          sh deploy/complement/annotate.sh "$COMPLEMENT_OUT" notice
+          {
+            echo "## Complement"
+            cat "$COMPLEMENT_OUT/suite.txt"
+            echo '```'
+            cat "$COMPLEMENT_OUT/summary.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: complement-logs-${{ github.run_number }}
+          path: ${{ runner.temp }}/complement/
+          retention-days: 14
+          if-no-files-found: warn
