@@ -11,9 +11,12 @@ name: complement
 # local tests green. That sentence is what this workflow is for.
 #
 # What it is not: a replacement for `make complement`. The compliance run is still the whole suite
-# with nothing skipped, and this is a regression run - the block list of
-# deploy/complement/blocked-csapi.txt keeps out the names that wait on a decision or a feature,
-# which is the difference between a check you run on every commit and one you skip.
+# with nothing skipped, and this is a regression run - the per-suite block lists of
+# deploy/complement (blocked-csapi.txt for the client API, blocked-fed.txt for server-server) keep out
+# the names that wait on a decision or a feature, which is the difference between a check you run on
+# every commit and one you skip. They have to be two files: the suites share no test names, so one
+# skip list cannot hold both, and running fed unblocked returns fourteen documented failures as a
+# brand new red. The first run of this workflow found exactly that.
 
 on:
   pull_request:
@@ -120,10 +123,17 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$COMPLEMENT_OUT"
-          # Keep the checkout's commit next to the numbers: a tally from a different suite commit
-          # is a different fact, and diffing names beats diffing counts.
-          git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short | tee "$COMPLEMENT_OUT/suite.txt"
-          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt"
+          status=0
+          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt" || status=$?
+          # The names go on the page, not only in the log. A red job's log is a click, and reading it
+          # over the API needs a token the shell this repository is developed in does not have; an
+          # annotation sits on the run page and names the test to go and look at.
+          for results in "$COMPLEMENT_OUT"/*.results; do
+            [ -e "$results" ] || continue
+            suite=$(basename "$results" .results)
+            grep '^FAIL ' "$results" | awk -v s="$suite" '{ printf "::error::%s red: %s\n", s, $2 }'
+          done
+          git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short > "$COMPLEMENT_OUT/suite.txt"
           {
             echo "## Complement"
             cat "$COMPLEMENT_OUT/suite.txt"
@@ -131,6 +141,7 @@ jobs:
             cat "$COMPLEMENT_OUT/summary.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
 
       # A Complement failure is a conversation between two containers and the interesting half is
       # usually the server's own log, which the summary line does not carry.
@@ -185,7 +196,15 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$COMPLEMENT_OUT"
-          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt"
+          status=0
+          sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt" || status=$?
+          # Green is the news this job exists for, so it goes where somebody passing by reads it: a
+          # name that passes here may leave deploy/complement/blocked-csapi.txt.
+          for results in "$COMPLEMENT_OUT"/*.results; do
+            [ -e "$results" ] || continue
+            grep '^PASS ' "$results" | awk '{ printf "::notice::passes, may leave the block list: %s\n", $2 }'
+            grep '^FAIL ' "$results" | awk '{ printf "::warning::still red, so the table is right for one more day: %s\n", $2 }'
+          done
           {
             echo "## Names the red table still owes a run"
             echo '```'
@@ -194,6 +213,7 @@ jobs:
             echo "Green here means the name may leave deploy/complement/blocked-csapi.txt -"
             echo "with its row in docs/TODO.md's red table rewritten to say what confirmed it."
           } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
 
       - name: Keep the logs
         if: always()

@@ -2198,3 +2198,40 @@ not a key in the per-thread block, because the room's own field already carries 
 specification again told us to stop shallow: "it is not recommended that the server tracks the full
 relationship graph" — an event is in a thread when it carries the `m.thread` relation, which matches
 the receipt-check rule written earlier the same day.
+
+## Findings of 2026-12-04 — a suite that runs where a container engine exists, and three things it said on its first run
+
+Four names on the red table had been carrying "no Complement run has confirmed it" while their code
+was written and their local tests were green, because a Complement run needs a container engine and
+this jail cannot make a namespace. Putting the run in CI settled that, and the first run said three
+things before anyone asked.
+
+**A block list is per suite, and one file cannot hold two suites.** `blocked-csapi.txt` is the
+client-API table; the server-server package has its own thirteen red names (fourteen when it runs
+beside the client-API suite, because its five-second-window tests move with the load) and the two
+suites share no test names at all. The workflow ran both with only the csapi table skipped, so the
+blocking job returned fourteen documented federation failures as a brand-new red. `blocked-fed.txt`
+now exists, copied from the red table in `docs/TODO.md` the same way its csapi sibling is, and
+`COMPLEMENT_SKIP_BLOCKED=1` reads `blocked-<suite>.txt`. The lesson generalises: a skip list keyed to
+one package applied to two is a list that leaks.
+
+**`-test.list` does not honour `-test.skip`.** Verifying the new list by listing the package with the
+skip regexp applied reported all 91 and all 106 names, which reads like a broken skip. It is not
+broken: the testing package filters skipped names when it *selects* tests to run and ignores the flag
+while listing. Confirmed against a three-test package (`-test.skip '^TestBeta$'` leaves `TestAlpha`
+and `TestGammaBeta` running and prints no SKIP line for the third). The same fact explains why a
+regression run reports `82 green` rather than `82 green, 24 skipped`. Verify a skip list by wall clock
+and name list, never by counting what would run.
+
+**A script written for a human has to be asked again when a pipeline starts reading it.**
+`run-suites.sh` printed an honest tally and exited 0 whatever it said, because nothing consumed its
+status while it was a developer's convenience. A workflow does consume it, and a red run that returns
+0 builds a green badge over a broken server — with the extra trap that an *aborted* run (a panic
+inside Complement, which this file warns understates the failures) also returned 0. It exits non-zero
+on red, abort, or a suite that failed to launch now.
+
+Nothing about the server was wrong in the way the red suggested, which is the point of running the
+suite where it can run: the failing names were the ones already known, and the pipeline is now the
+place they stop being guesses. Red names are posted as annotations rather than left in a log, because
+reading a log over the API needs a token the developing shell does not have — an annotation is on the
+run page, for whoever is looking.

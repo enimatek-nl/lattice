@@ -26,7 +26,7 @@
 #                           names: csapi, fed, or any tests/<dir>  e.g. "csapi fed msc4306"
 #   COMPLEMENT_RUN          -test.run regexp, all suites           (default .*)
 #   COMPLEMENT_SKIP         -test.skip regexp, all suites          (default empty)
-#   COMPLEMENT_SKIP_BLOCKED also skip the names in blocked-csapi.txt (default 0)
+#   COMPLEMENT_SKIP_BLOCKED also skip the names in blocked-<suite>.txt (default 0)
 #   COMPLEMENT_TIMEOUT      per-suite test timeout                 (default 40m)
 #   COMPLEMENT_OUT          where the logs and binaries go         (default a fresh temp dir)
 #
@@ -50,12 +50,20 @@ OUT="${COMPLEMENT_OUT:-$(mktemp -d "${TMPDIR:-/tmp}/lattice-complement-XXXXXX")}
 [ -d "$COMPLEMENT" ] || { echo "no Complement checkout at $COMPLEMENT" >&2; exit 2; }
 mkdir -p "$OUT"
 
-# The blocked list is a convenience copy of docs/TODO.md's red table; a missing file
-# is not a reason to run the slow names.
-if [ "$SKIP_BLOCKED" != "0" ] && [ -f "$HERE/blocked-csapi.txt" ]; then
-  blocked=$(grep -E '^Test' "$HERE/blocked-csapi.txt" | paste -sd'|' -)
-  SKIP_RE="${SKIP_RE:+$SKIP_RE|}$blocked"
-fi
+# The blocked lists are convenience copies of docs/TODO.md's red tables, one per suite:
+# blocked-csapi.txt for the client-API package, blocked-fed.txt for the server-server one. They
+# cannot be one file, because the suites share no names — skipping only the client-API table and
+# running fed unblocked hands back fourteen known failures and a red pipeline that says nothing about
+# the change under hand. A missing file is not a reason to run the slow names.
+skip_for() {
+  list="$HERE/blocked-$1.txt"
+  if [ "$SKIP_BLOCKED" != "0" ] && [ -f "$list" ]; then
+    blocked=$(grep -E '^Test' "$list" | paste -sd'|' -)
+    printf '%s' "${SKIP_RE:+$SKIP_RE|}$blocked"
+  else
+    printf '%s' "$SKIP_RE"
+  fi
+}
 
 suite_pkg() {
   case "$1" in
@@ -67,13 +75,14 @@ suite_pkg() {
 start=$(date +%s)
 for suite in $SUITES; do
   pkg=$(suite_pkg "$suite")
+  skip=$(skip_for "$suite")
   (
     cd "$COMPLEMENT" || exit 2
     [ -d "${pkg#./}" ] || { echo "no $pkg in $COMPLEMENT" > "$OUT/$suite.log"; exit 2; }
     # Compile once, then run the binary: the binary is what -test.list and -test.skip
     # speak, and it keeps the compile out of the measured time.
     COMPLEMENT_BASE_IMAGE="$IMAGE" go test -c -o "$OUT/$suite.test" "$pkg" >/dev/null 2>&1 || exit 3
-    COMPLEMENT_BASE_IMAGE="$IMAGE" "$OUT/$suite.test" -test.run "^($RUN_RE)\$" -test.skip "^($SKIP_RE)\$" \
+    COMPLEMENT_BASE_IMAGE="$IMAGE" "$OUT/$suite.test" -test.run "^($RUN_RE)\$" -test.skip "^($skip)\$" \
       -test.count=1 -test.timeout="$TIMEOUT" -test.v > "$OUT/$suite.log" 2>&1
     echo "$?" > "$OUT/$suite.exit"
   ) &

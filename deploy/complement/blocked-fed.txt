@@ -1,0 +1,30 @@
+# The server-server (`./tests`, namespace "fed") names that are red and blocked, one per line.
+# It is a convenience copy of the server-server red table in docs/TODO.md — if the two disagree,
+# docs/TODO.md wins and this file is stale.
+#
+# This list exists because blocked-csapi.txt is the client-API table and the two suites share
+# nothing: their names do not overlap, so one skip regexp cannot hold both. Skipping only csapi and
+# running fed unblocked hands back thirteen known failures and a red pipeline, which says nothing
+# about the commit under hand.
+#
+# The count is fourteen, not thirteen: docs/COMPLEMENT.md measures 78 green, 13 red for this package
+# run alone and one more red when it runs beside the client-API suite — the names waiting on a five
+# second window move when another suite owns the CPU. CI runs them side by side, so the wider list
+# is the honest one; a federation number is still only trustworthy when counted alone.
+#
+# Regenerate from the red table with:
+#   sed -n '/^Server-server, the /,/^$/p' docs/TODO.md | grep -oE '`Test[A-Za-z0-9_]+`' | tr -d '`' | sort -u
+TestACLsForEDUs
+TestCorruptedAuthChain
+TestFederationRedactSendsWithoutEvent
+TestFederationRoomsInvite
+TestGetMissingEventsGapFilling
+TestInboundFederationRejectsEventsWithRejectedAuthEvents
+TestIsDirectFlagFederation
+TestJoinFederatedRoomFromApplicationServiceBridgeUser
+TestJumpToDateEndpoint
+TestOutboundFederationEventSizeGetMissingEvents
+TestOutboundFederationIgnoresMissingEventWithBadJSONForRoomVersion6
+TestRemotePresence
+TestRestrictedRoomsRemoteJoinFailOverInMSC3787Room
+TestUnrejectRejectedEvents

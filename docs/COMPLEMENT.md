@@ -37,7 +37,7 @@ podman socket, and the unit does not get the environment the interactive shell h
 | Job | Question | Verdict |
 | --- | --- | --- |
 | `local` | do the 411 tests of this repository still pass, with `go vet`, `gofmt -s` and `golangci-lint` | blocking |
-| `complement` | did a commit regress anything the upstream client-API and server-server suites cover, with the red table skipped (`COMPLEMENT_SKIP_BLOCKED=1`) | blocking |
+| `complement` | did a commit regress anything the upstream client-API and server-server suites cover, with both red tables skipped (`COMPLEMENT_SKIP_BLOCKED=1`) | blocking |
 | `answered` | do the names the red table lists as *answered but unconfirmed* actually pass — `TestUploadKey`, `TestRoomSummary`, `TestThreadedReceipts`, `TestThreadReceiptsInSyncMSC4102` | advisory (`continue-on-error`) |
 
 Three decisions worth their comments in the file:
@@ -50,6 +50,11 @@ Three decisions worth their comments in the file:
 - **`answered` does not fail the pipeline.** A red there means the red table is still right for one
   more day; failing a job for it would train everybody to look past red. Green means a name may
   leave the block list, with its row in `docs/TODO.md` rewritten to say what confirmed it.
+- **Two block lists, not one.** `COMPLEMENT_SKIP_BLOCKED=1` reads `blocked-<suite>.txt`: the
+  client-API table and the server-server table (`blocked-fed.txt`, fourteen names copied from the red
+  table in `docs/TODO.md`) share no test names, so a single skip list cannot hold both. Running the
+  two suites side by side while skipping only the csapi table returns fourteen documented federation
+  failures as a brand new red — which is what the first run of the workflow did.
 - **Nothing in CI ran the repository's own tests before this.** `image.yml` is a release pipeline
   that happens to build on a pull request; `go vet`, `make lint` and `go test ./tests/...` were a
   developer's habit, which is the kind of gate that gets skipped on a Friday.
@@ -211,7 +216,14 @@ because Complement's own `go.mod` owns the test binaries. The image is
 `/complement/ca`, trusts that CA, then serves 8008 for clients and 8448 for
 federation).
 
-Two harness facts that cost an hour each:
+Harness facts that cost an hour each:
+
+- **`-test.list` does not honour `-test.skip`.** Listing a package with a skip regexp returns every
+  name, so "the block list changed nothing" is what a verification built on `-test.list` reports even
+  when the skip works. It does work: the filter runs before the test binary selects anything, which is
+  also why a regression run reads `82 green` rather than `82 green, 24 skipped`: a skipped name is
+  filtered out before the binary selects it, so it produces neither a result line nor a SKIP line. Verify a skip list by the wall clock and the name
+  list, never by a count of what would run.
 
 - **`CGO_ENABLED=0` is load-bearing.** The image is Alpine (musl); a dynamically
   linked binary inside it dies as `/usr/local/bin/lattice: not found` with exit
