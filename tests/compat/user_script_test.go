@@ -13,12 +13,25 @@ import (
 // the token for the next step.
 func (s *Server) advance(session *Session) matrix.SyncResponse {
 	s.t.Helper()
-	synced := s.MustSync(session, fmt.Sprintf("?since=%s&timeout=0", session.NextBatch))
+	synced, _ := s.advanceRaw(session)
+	return synced
+}
+
+// advanceRaw is [Server.advance] with the bytes kept. A field that goes out under the wrong
+// parent is invisible to the typed response — that is what makes it the wrong parent — so a
+// test of a shape has to read the shape.
+func (s *Server) advanceRaw(session *Session) (matrix.SyncResponse, Response) {
+	s.t.Helper()
+	resp := s.MustDo(http.MethodGet, "/_matrix/client/v3/sync?since="+session.NextBatch+"&timeout=0", session.Token, nil, http.StatusOK)
+	var synced matrix.SyncResponse
+	if err := json.Unmarshal(resp.Raw, &synced); err != nil {
+		s.t.Fatalf("decoding the sync response: %v (%s)", err, resp.Raw)
+	}
 	if synced.NextBatch == "" {
 		s.t.Fatalf("sync returned no next_batch")
 	}
 	session.NextBatch = synced.NextBatch
-	return synced
+	return synced, resp
 }
 
 // joined returns the joined room delta of a sync response, failing when the room

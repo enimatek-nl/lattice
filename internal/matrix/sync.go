@@ -60,6 +60,13 @@ type JoinedRoom struct {
 	State               State               `json:"state"`
 	InviteCount         int64               `json:"invite_count,omitempty"`
 	UnreadNotifications UnreadNotifications `json:"unread_notifications"`
+	// Summary is the room's own block, nested because that is where the specification
+	// puts it: `JoinedRoom` carries a `summary` of type `RoomSummary`, and a client looks
+	// for the block. Spreading its three fields over the room itself is the shape this
+	// server had, and every value in it was computed and sent — a reader that looks for
+	// `summary` found a room with no summary, which is how one case reported a missing
+	// summary for a server that was answering the question.
+	Summary RoomSummary `json:"summary"`
 	// MSC3771's per-thread counts, keyed by thread id. A map on purpose: it is
 	// absent unless the filter asks for it, and `omitempty` on the struct this
 	// used to be would have emitted `{}` in every room of every sync — a struct
@@ -71,8 +78,20 @@ type JoinedRoom struct {
 	OrgMatrixE2E       *Ephemeral                     `json:"org.matrix.msc3814.e2ee,omitempty"`
 	PrevBatch          string                         `json:"prev_batch,omitempty"`
 	Unread             *int64                         `json:"unread_notifications_count,omitempty"`
+}
 
-	// The room summary of spec revision v1.3 lives directly on the joined room.
+// RoomSummary is the `summary` block of a joined room: the names a client can use for a
+// room that has no name of its own, and the two counts that say how many people it holds.
+//
+// The specification lets a server leave a field out when it has not changed since the last
+// sync, and requires it otherwise. Lattice answers all three every time: they are read off
+// the same member table the room is built from, and a client that has to remember which
+// fields it was told last time in order to notice an omission is a client writing a cache
+// this server did not need it to build.
+//
+// `m.heroes` never names the requesting user, and the counts are the specification's: joined
+// includes the reader, invited counts the invitations the room is holding.
+type RoomSummary struct {
 	Heroes             []string `json:"m.heroes,omitempty"`
 	JoinedMemberCount  *int64   `json:"m.joined_member_count,omitempty"`
 	InvitedMemberCount *int64   `json:"m.invited_member_count,omitempty"`

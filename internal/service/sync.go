@@ -320,9 +320,7 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 	if err != nil {
 		return nil, false, err
 	}
-	room.Heroes = heroes
-	room.JoinedMemberCount = &joinedCount
-	room.InvitedMemberCount = &invitedCount
+	room.Summary = matrix.RoomSummary{Heroes: heroes, JoinedMemberCount: &joinedCount, InvitedMemberCount: &invitedCount}
 
 	// Clients need the room state when they first see a room, and when they
 	// joined after the sync token; later syncs only carry state deltas.
@@ -332,6 +330,18 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 	var members map[string]bool
 	if filter != nil && filter.LazyLoadState {
 		members = senderKeysIn(events)
+		// A hero the state does not vouch for is a name the client cannot use. The rule is a
+		// MUST: "When lazy-loading room members is enabled, the membership events for the
+		// heroes MUST be included in the `state`, unless they are redundant" — and the room
+		// whose summary lists five people none of whom appear in its state is a room that
+		// cannot be named. "Unless they are redundant" is already honoured: a key the timeline
+		// carries is dropped before the member list is consulted.
+		for _, hero := range heroes {
+			if members == nil {
+				members = map[string]bool{}
+			}
+			members[hero] = true
+		}
 	}
 	if since == 0 || s.membershipAfter(roomID, userID, since) {
 		state, err := s.stateEvents(ctx, roomID, filter, stateKeysIn(events), members, userID)

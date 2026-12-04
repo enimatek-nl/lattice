@@ -31,7 +31,7 @@ because it said nothing these steps do not.
 | Measure | Now |
 |---|---|
 | `make build vet` | clean, `make lint` **0 issues** (2026-11-28, golangci-lint 2.x — the seven quickfix-style findings of the 2026-11-20 note were closed since). For a session started from a service unit: `golangci-lint` lives in `~/go/bin`, which is not on that PATH, so `export PATH=$PATH:$HOME/go/bin` before `make lint` or it fails its own preflight |
-| this repository's own tests | **404** counted here — 227 client-API compatibility, 95 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 116 s, federation 54 s, unit 0.3 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the three steps since then added nine more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
+| this repository's own tests | **405** counted here — 228 client-API compatibility, 95 two-server federation, 82 offline unit (`go test ./tests/<pkg> -list '.*'`, all green on 2026-12-04: compat 118 s, federation 54 s, unit 0.4 s). The count before this was the 395 of 2026-11-28: the twelve commits since `v0.2.29` brought six names no tally recorded, and the steps since then added ten more — a tally is only honest when somebody reruns it. `internal/matrix` adds its own test functions, which this count has never counted |
 | Complement `tests/csapi` | **84 green of 106**, 2 skipped, in 345 s on v0.2.18 (2026-11-25; 338 s on v0.2.17, 340 s on v0.2.16). Two names less red than the 2026-11-20 tally: `TestPushSync` passes since the push rule set travels as `m.push_rules` account data, and `TestSearch` passes since `/search` speaks the specification's body and answer. The other 20 names are the same list, so the red list is stable rather than lucky. It could not be run to completion before 2026-11-18, see [COMPLEMENT.md](COMPLEMENT.md) |
 | Complement server-server (`tests`, not `tests/federation`) | **78 green of 91**, 13 red — re-measured 2026-11-20 for the first time since 2026-11-04, and the 13 are name for name the names recorded then, so the number was stale but honest. 338 s of own time; run beside the client-API suite it costs nothing extra, see `make complement-both` |
 | the author of smaltino's core lab tests | **72 of 89** on v0.2.27 (measured 2026-11-27 in that lab: own build of the tag, fresh database. One of the 17 that fail is a verification test that fails only inside the full round and passes 3 of 3 on its own — seen three rounds running, on v0.2.25, v0.2.26 and v0.2.27, and counted by its author as load rather than as a bug, which makes **73 of 89** the honest number. The run before it: 61 of 82 on v0.2.18, 62 on v0.2.19, 52 on v0.2.20 — the release that made a rule set readable and every notification silent, 64 on v0.2.21, 70 of 88 on v0.2.22 after three CarPlay read-aloud tests were added, 70 on v0.2.23, 71 on v0.2.24 for `kind: null` deleting, 72 of 89 on v0.2.25 for the sync loop, where the lab added an idle control of its own: a minute after a restart must be quiet, and it was three times out of three against 2.845 room-list requests on v0.2.23, and the browser page after a reload was quiet against 4.383 — with the extension connection making two requests, the floor a 30 s timeout sets; 71 on v0.2.26 for the invite knock, which is that 72 minus `pausing_in_the_middle_of_syncing_loses_nothing`, and 72 of 89 — 73 counting that flake — on v0.2.27 for the delivery fix, where the pause test passed three times on one database, each round in 22 s, and the idle control stayed green, so the sleep held). It is a client suite for web, Android and iOS written against a homeserver contract, so a feature counts only when an app can use it — which is how a pusher that was stored and never contacted hid from every measure above. Nothing in this repository produces this number, and its 17 failures name other subjects (room settings, spaces, threads, upgrades, devices, verification) — the four of this week are closed: delivery to a gateway, the invite knock, the sync loop that never slept, and delivery after a cancelled long poll |
@@ -72,7 +72,7 @@ were labelled "not triaged" were each run **alone** and read on 2026-11-20 (the 
 | `TestUrlPreview` | `GET /_matrix/media/v1/preview_url` (and the report endpoint the roundtrip test also wants) |
 | `TestUploadKey` | three corners, measured on a live server 2026-11-20: `/keys/upload` answers **200** to a `device_keys` object without the required `algorithms`/`keys`/`signatures` (want 400 `M_BAD_JSON`) and **200** to one whose `user_id` names a different user (want 400); and `/keys/query` answers `{"device_keys":{}}` where the case wants the queried user present as an empty object. **All three are answered since 2026-12-04** — see the two queue entries — but the name stays in `deploy/complement/blocked-csapi.txt` because no Complement run has confirmed it: podman cannot make a namespace in this jail. Drop the name on the first run that goes green. The two refusal cases are blacklisted on Synapse and Dendrite, so it is Lattice's own conformance rather than a shared behaviour |
 | `TestSync`, `TestMembersLocal`, `TestPresenceSyncDifferentRooms` | `TestPresence`'s decision seen from `/sync`: `presence.events` is empty or absent, so a checker that waits to watch someone come online never fires. All three fail **alone** (2026-11-20), which retires the 2026-11-04 note that `TestSync` passes on its own |
-| `TestRoomSummary` | no `summary` on a joined room in `/sync` — the case reads `m.joined_member_count` / `m.invited_member_count` and gets an empty object (triaged 2026-11-20) |
+| `TestRoomSummary` | was "no `summary` on a joined room in `/sync`" (triaged 2026-11-20). Answered 2026-12-04: the three values were computed and sent, loose on the room instead of inside the `summary` block the specification names, so a client looking for the block found a room that said nothing. See the queue entry; no Complement run has confirmed it, so the name stays in `deploy/complement/blocked-csapi.txt` |
 | `TestPushRuleRoomUpgrade` | no global `account_data` section in `/sync` either, so the case never gets past reading the rules before the upgrade — the carry-over it is about is unexercised (triaged 2026-11-20) |
 | `TestSyncTimelineGap` | **its subtests pass**; the `limited` flag this name stood for is closed. The parent is red because the mock federation server (`UnexpectedRequestsAreErrors=true`) is asked `GET /federation/v2/state/{roomId}/{eventId}`, then `v1/state/…`, then the `v3/state/{roomId}?event_id=` form (`internal/service/fedgap.go:415`) — after a join that already carried the state (triaged 2026-11-20) |
 | `TestThreadsEndpoint` | `/threads` answers the roots in the right order but bundles nothing: no `unsigned."m.relations"."m.thread".latest_event` (MSC3856). The comparison is on that pair, so ordering is not the problem (triaged 2026-11-20) |
@@ -423,7 +423,38 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 
 ### D. Client surface a user feels
 
-- [ ] `/sync` response shape: a `summary` on joined rooms (`m.joined_member_count`, `m.invited_member_count`, `m.heroes`). The global `account_data` section is answered and now carries the rule set as `m.push_rules` (2026-11-24); what is left of the case it hid is the upgrade transfer in queue F.
+- [x] **A `summary` on joined rooms in `/sync`.** Closed 2026-12-04, and the fix was a parent,
+      not a feature: `m.heroes`, `m.joined_member_count` and `m.invited_member_count` were all
+      computed and sent — loose on the joined room, under a comment that said the summary of
+      v1.3 "lives directly on the joined room". The specification puts them in a nested
+      `RoomSummary` under the field `summary`, and a client looks for the field, so a server that
+      answered every part of the question was read as one that answered nothing.
+      `internal/matrix/sync.go` now has `RoomSummary` under `JoinedRoom.Summary`; the values come
+      from the same `syncRoomSummary` as before, and all three go out every time rather than only
+      when they changed (the specification permits omitting an unchanged field, and a client that
+      has to remember what it saw last in order to notice an absence is caching work this server
+      does not need it to do).
+
+      With it came the rule written beside that block, which this server broke in the other
+      direction: **"When lazy-loading room members is enabled, the membership events for the
+      heroes MUST be included in the `state`, unless they are redundant."** Lazy loading filters
+      the member list to the senders of the window plus the reader, so a summary naming five
+      people could arrive with none of their memberships in the state — a room list unable to
+      render a single name, which is the round trip the rule exists to prevent. Heroes are now
+      added to the members a lazy state block keeps, and the window still wins: a membership the
+      timeline carries is the redundancy the rule excuses. `TestLazyLoadedSync` had *pinned the
+      violation* — it named carol, who joined last and is a hero, as somebody with no business
+      being in the state block. It is amended rather than relaxed, with the sentence it was
+      amended for written above it so nobody "fixes" it back; and
+      `TestLazyLoadedSyncCarriesTheHeroesOfItsSummary` weighs the promise on its own, on a room
+      big enough to show the cap of five and to keep a silent non-hero out. `TestSyncRoomSummary`
+      reads the wire as well as the typed response — a field that goes out under the wrong parent
+      is invisible to the typed read — verified by emitting the old shape again: heroes came back
+      empty, `summary.m.joined_member_count` came back nil, and the loose-field check fired.
+
+      What the queue line also carried — the global `account_data` section — has been answered
+      since 2026-11-24 (`m.push_rules`); what that case hid is still the upgrade transfer in
+      queue F.
 - [x] **The `/keys/query` answer for a user with no devices: decided — present, as an empty
       object.** Closed 2026-12-04. The suite wants the user present as an empty object; v1.19's
       wording ("the corresponding user or device is missing from the `device_keys` result") reads

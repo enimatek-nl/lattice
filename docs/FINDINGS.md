@@ -2073,3 +2073,33 @@ signing key `signing.ed25519:<device_id>` — a name no client sends and no peer
 sent `"signatures": {}`. A test fixture that is accepted only because the server checks nothing
 will keep passing after the check lands, so the fixtures have to be corrected in the same commit;
 `gofmt` cannot tell you which of your own tests were lying.
+
+## Findings of 2026-12-04 — a summary with no block, and a test that pinned the violation
+
+`docs/TODO.md` said `/sync` had no room summary. It had all three values — `m.heroes`,
+`m.joined_member_count`, `m.invited_member_count` — computed on every joined room and sent
+**loose on the room**, with a comment asserting that "the room summary of spec revision v1.3
+lives directly on the joined room". The specification nests them: `JoinedRoom` carries a
+`summary` of type `RoomSummary`. A client reads the field, so a server answering every part of
+the question was read as one answering none of it. When a value is right and the answer still
+arrives as nothing, look at the **parent** before the computation; and be suspicious of a
+comment that cites a spec revision for a shape nobody else emits.
+
+Two rules live in that same corner of the specification, and the second was broken the other
+way: **"When lazy-loading room members is enabled, the membership events for the heroes MUST be
+included in the `state`, unless they are redundant."** Lazy loading keeps the member events of
+the window's senders plus the reader, so a summary of five heroes could ship with zero of their
+memberships — a room list with five names it cannot render. Heroes now join the set a lazy state
+block keeps, with the window still winning: a membership the timeline already carries is the
+redundancy the rule excuses, and sending it twice buys nothing.
+
+**`TestLazyLoadedSync` asserted the violation.** It named a member who had "no business being in
+the state block" — she was a hero, and the MUST says she belongs there. Amended rather than
+relaxed, with the sentence written above the change, in the manner of the 2026-11-27 MSC4186
+test: a test that pins wrong behaviour does not merely stop being useful when the behaviour is
+fixed, it actively resists the fix, and the next reader needs to know which of the two happened.
+
+The measurement that makes a shape claim real here: emit the old shape again and watch the new
+assertions fire. Reading a Go struct cannot show a field that went out under a different parent —
+that is what makes it the wrong parent — so `TestSyncRoomSummary` decodes the response bytes and
+checks both that `summary` holds the three fields and that nothing of them is left loose.

@@ -70,8 +70,8 @@ func TestLazyLoadedMessages(t *testing.T) {
 }
 
 // TestLazyLoadedSync checks the same promise on a sync: a filter that asks for lazy loaded
-// members gets the memberships of the people the timeline speaks for and the reader's own, and
-// the room's other state arrives untouched.
+// members gets the memberships of the people the timeline speaks for, the reader's own, and
+// the room's heroes — and the room's other state arrives untouched.
 func TestLazyLoadedSync(t *testing.T) {
 	server := NewServer(t)
 	alice := server.Register("alice", "wonderland")
@@ -92,12 +92,34 @@ func TestLazyLoadedSync(t *testing.T) {
 	if len(room.Timeline.Events) != 1 || room.Timeline.Events[0].Sender != bob.UserID {
 		t.Fatalf("the filter asked for one timeline event and got: %s", resp.Raw)
 	}
+	// Which memberships the state carries, and which names the summary offers.
+	holding, heroes := map[string]bool{}, map[string]bool{}
+	for _, hero := range room.Summary.Heroes {
+		heroes[hero] = true
+	}
 	for _, event := range room.State.Events {
-		if event.Type != matrix.TypeMember {
-			continue
+		if event.Type == matrix.TypeMember && event.StateKey != nil {
+			holding[*event.StateKey] = true
 		}
-		if event.StateKey != nil && *event.StateKey == carol.UserID {
-			t.Errorf("a lazy loaded state block carries the membership of %s, who says nothing in this response: %s", carol.UserID, resp.Raw)
+	}
+	// Carol joined last and said nothing, which makes her one of the room's heroes — and a
+	// hero the state does not vouch for is a name no client can render. The rule is a MUST:
+	// "When lazy-loading room members is enabled, the membership events for the heroes MUST be
+	// included in the `state`, unless they are redundant".
+	//
+	// This test asserted the opposite until 2026-12-04: it pinned the violation, naming carol
+	// as somebody who had no business being in the state block. Amended rather than relaxed,
+	// and written here so it is not "fixed" back; TestLazyLoadedSyncCarriesTheHeroesOfItsSummary
+	// is where the promise is weighed on its own.
+	if !heroes[carol.UserID] {
+		t.Fatalf("%s joined last in a room of three and is not one of its heroes: %s", carol.UserID, resp.Raw)
+	}
+	if !holding[carol.UserID] {
+		t.Errorf("a lazy loaded sync hides the membership of %s, whom its own summary names a hero: %s", carol.UserID, resp.Raw)
+	}
+	for member := range holding {
+		if member != bob.UserID && member != alice.UserID && !heroes[member] {
+			t.Errorf("a lazy loaded state block carries the membership of %s, who is neither a sender of the window, the reader, nor a hero of the room: %s", member, resp.Raw)
 		}
 	}
 	// The room's other state is not what lazy loading is about: a client that cannot see the
@@ -199,3 +221,102 @@ type wireEvent struct {
 }
 
 // events of the wire form, read for the three keys the assertions ask about.
+
+// TestLazyLoadedSyncCarriesTheHeroesOfItsSummary covers the one state promise lazy loading
+// does not make: "When lazy-loading room members is enabled, the membership events for the
+// heroes MUST be included in the `state`, unless they are redundant". A summary that names
+// five people whose memberships the state hides is a room list that cannot render a single
+// name, and a client which has to fetch the member list to name a room it is already syncing
+// is exactly the round trip the rule exists to prevent.
+//
+// The room is synced with a timeline of one event, because on a first sync the memberships of
+// a small room ride in the timeline itself and the rule excuses the state from repeating them
+// — which is what the first version of this test tripped over, and why it is worth pinning
+// that the state block stays empty when the timeline already speaks those keys.
+func TestLazyLoadedSyncCarriesTheHeroesOfItsSummary(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat"})
+	members := []*Session{server.Register("bob", "mirror")}
+	for _, localpart := range []string{"w1", "w2", "w3", "w4", "w5", "w6", "w7"} {
+		members = append(members, server.Register(localpart, "torch"))
+	}
+	for _, guest := range members {
+		server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/join", guest.Token, nil, http.StatusOK)
+	}
+	speaker := members[0]
+	server.Send(speaker, roomID, "spoken", "the one message this window holds")
+
+	synced, resp := server.Sync(alice,
+		"?timeout=0&filter="+url.QueryEscape(`{"room":{"timeline":{"limit":1},"state":{"lazy_load_members":true}}}`))
+	room := server.joined(t, synced, roomID)
+	if len(room.Timeline.Events) != 1 {
+		t.Fatalf("the filter asked for a window of one event and the sync sent %d: %s",
+			len(room.Timeline.Events), resp.Raw)
+	}
+	if len(room.Summary.Heroes) == 0 {
+		t.Fatalf("the lazy loaded sync carries no heroes to look for: %s", resp.Raw)
+	}
+	if len(room.Summary.Heroes) != 5 {
+		t.Errorf("a room of nine members named %d heroes, want the five the rule caps it at: %s",
+			len(room.Summary.Heroes), resp.Raw)
+	}
+
+	// Sort what the sync sent into the three groups the rule speaks of: keys the timeline
+	// already carries, memberships the state carries, and the people the room holds.
+	spoken, holding, holds := map[string]bool{}, map[string]bool{}, map[string]bool{alice.UserID: true}
+	for _, event := range room.Timeline.Events {
+		if event.StateKey != nil {
+			spoken[*event.StateKey] = true
+		}
+		if event.Type == matrix.TypeMessage {
+			holds[event.Sender] = true
+		}
+	}
+	for _, event := range room.State.Events {
+		if event.Type == matrix.TypeMember && event.StateKey != nil {
+			holding[*event.StateKey] = true
+		}
+	}
+	for _, hero := range room.Summary.Heroes {
+		if spoken[hero] {
+			if holding[hero] {
+				t.Errorf("%s speaks in the timeline of %s and their membership came again in the state, which is the redundancy the rule excuses: %s",
+					hero, roomID, resp.Raw)
+			}
+			continue
+		}
+		if !holding[hero] {
+			t.Errorf("%s is named a hero of %s and their membership event is not in the lazy loaded state, so no client can render the name: %s",
+				hero, roomID, resp.Raw)
+		}
+	}
+	if !holding[alice.UserID] {
+		t.Errorf("a lazy loaded state block left out the reader's own membership of %s: %s", roomID, resp.Raw)
+	}
+	// Lazy loading still means what it says: a member who is nobody's hero, said nothing in
+	// the window and is not the reader stays out of the state. Seven silent joins beside a
+	// cap of five guarantee at least one such member.
+	absent := 0
+	for _, member := range members {
+		if holds[member.UserID] || spoken[member.UserID] {
+			continue
+		}
+		isHero := false
+		for _, hero := range room.Summary.Heroes {
+			if hero == member.UserID {
+				isHero = true
+			}
+		}
+		if !isHero && holding[member.UserID] {
+			t.Errorf("%s is no hero, said nothing and is not the reader, and still arrived in the lazy loaded state of %s: %s",
+				member.UserID, roomID, resp.Raw)
+		}
+		if !isHero {
+			absent++
+		}
+	}
+	if absent == 0 {
+		t.Errorf("no member of the room was outside the heroes, so this room cannot show what lazy loading leaves out: %s", resp.Raw)
+	}
+}

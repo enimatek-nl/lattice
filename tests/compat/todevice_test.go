@@ -158,8 +158,10 @@ func TestSendToDevice(t *testing.T) {
 	}
 }
 
-// TestSyncRoomSummary covers the m.heroes, m.joined_member_count and
-// m.invited_member_count fields of a joined room in a sync.
+// TestSyncRoomSummary covers the `summary` block of a joined room in a sync: m.heroes,
+// m.joined_member_count and m.invited_member_count, inside the block and not loose on the
+// room. The shape is checked on the wire as well as through the typed response, because a
+// field that travels under the wrong parent reads as a room that answers nothing.
 func TestSyncRoomSummary(t *testing.T) {
 	server := NewServer(t)
 	alice := server.Register("alice", "wonderland")
@@ -167,21 +169,53 @@ func TestSyncRoomSummary(t *testing.T) {
 	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat", "name": "Small room"})
 	server.MustDo(http.MethodPost, "/_matrix/client/v3/join/"+roomID, bob.Token, nil, http.StatusOK)
 
-	room := server.joined(t, server.advance(alice), roomID)
-	if room.JoinedMemberCount == nil || *room.JoinedMemberCount != 2 {
-		t.Errorf("joined_member_count = %v", room.JoinedMemberCount)
+	first, raw := server.advanceRaw(alice)
+	room := server.joined(t, first, roomID)
+	if room.Summary.JoinedMemberCount == nil || *room.Summary.JoinedMemberCount != 2 {
+		t.Errorf("joined_member_count = %v", room.Summary.JoinedMemberCount)
 	}
-	if room.InvitedMemberCount == nil || *room.InvitedMemberCount != 0 {
-		t.Errorf("invited_member_count = %v", room.InvitedMemberCount)
+	if room.Summary.InvitedMemberCount == nil || *room.Summary.InvitedMemberCount != 0 {
+		t.Errorf("invited_member_count = %v", room.Summary.InvitedMemberCount)
 	}
-	if len(room.Heroes) != 1 || room.Heroes[0] != bob.UserID {
-		t.Errorf("m.heroes = %v, want only %s", room.Heroes, bob.UserID)
+	if len(room.Summary.Heroes) != 1 || room.Summary.Heroes[0] != bob.UserID {
+		t.Errorf("m.heroes = %v, want only %s", room.Summary.Heroes, bob.UserID)
+	}
+
+	// On the wire: `summary` is an object on the room, holding the three fields under their
+	// dotted names. Reading the typed struct cannot show a field that went out under a
+	// different parent, so this reads the bytes.
+	var wire struct {
+		Rooms struct {
+			Join map[string]struct {
+				Summary map[string]any `json:"summary"`
+				Heroes  any            `json:"m.heroes"`
+			} `json:"join"`
+		} `json:"rooms"`
+	}
+	if err := json.Unmarshal(raw.Raw, &wire); err != nil {
+		t.Fatalf("decoding the sync: %v", err)
+	}
+	joined, ok := wire.Rooms.Join[roomID]
+	if !ok {
+		t.Fatalf("the sync does not carry %s: %s", roomID, raw.Raw)
+	}
+	if joined.Heroes != nil {
+		t.Errorf("the summary fields are loose on the room instead of inside `summary`: %s", raw.Raw)
+	}
+	if count, _ := joined.Summary["m.joined_member_count"].(float64); count != 2 {
+		t.Errorf("summary.m.joined_member_count = %v, want 2: %s", joined.Summary["m.joined_member_count"], raw.Raw)
+	}
+	if count, _ := joined.Summary["m.invited_member_count"].(float64); count != 0 {
+		t.Errorf("summary.m.invited_member_count = %v, want 0: %s", joined.Summary["m.invited_member_count"], raw.Raw)
+	}
+	if heroes, _ := joined.Summary["m.heroes"].([]any); len(heroes) != 1 || heroes[0] != bob.UserID {
+		t.Errorf("summary.m.heroes = %v, want [%s]: %s", joined.Summary["m.heroes"], bob.UserID, raw.Raw)
 	}
 
 	// The other member sees themselves excluded from the heroes too.
 	other := server.joined(t, server.advance(bob), roomID)
-	if len(other.Heroes) != 1 || other.Heroes[0] != alice.UserID {
-		t.Errorf("bob's m.heroes = %v", other.Heroes)
+	if len(other.Summary.Heroes) != 1 || other.Summary.Heroes[0] != alice.UserID {
+		t.Errorf("bob's m.heroes = %v", other.Summary.Heroes)
 	}
 
 	// An invite raises the invited count for the room's members.
@@ -189,8 +223,8 @@ func TestSyncRoomSummary(t *testing.T) {
 	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/invite", alice.Token,
 		map[string]any{"user_id": carol.UserID}, http.StatusOK)
 	invited := server.joined(t, server.advance(alice), roomID)
-	if invited.InvitedMemberCount == nil || *invited.InvitedMemberCount != 1 {
-		t.Errorf("invited_member_count after the invite = %v", invited.InvitedMemberCount)
+	if invited.Summary.InvitedMemberCount == nil || *invited.Summary.InvitedMemberCount != 1 {
+		t.Errorf("invited_member_count after the invite = %v", invited.Summary.InvitedMemberCount)
 	}
 
 	// A large room names at most five heroes and never the requester.
@@ -201,16 +235,16 @@ func TestSyncRoomSummary(t *testing.T) {
 		witnesses = append(witnesses, witness)
 	}
 	crowd := server.joined(t, server.advance(alice), roomID)
-	if len(crowd.Heroes) != 5 {
-		t.Errorf("m.heroes = %v, want five names", crowd.Heroes)
+	if len(crowd.Summary.Heroes) != 5 {
+		t.Errorf("m.heroes = %v, want five names", crowd.Summary.Heroes)
 	}
-	for _, id := range crowd.Heroes {
+	for _, id := range crowd.Summary.Heroes {
 		if id == alice.UserID {
-			t.Errorf("the requester is one of her own heroes: %v", crowd.Heroes)
+			t.Errorf("the requester is one of her own heroes: %v", crowd.Summary.Heroes)
 		}
 	}
-	if crowd.JoinedMemberCount == nil || *crowd.JoinedMemberCount != int64(2+len(witnesses)) {
-		t.Errorf("joined_member_count = %v", crowd.JoinedMemberCount)
+	if crowd.Summary.JoinedMemberCount == nil || *crowd.Summary.JoinedMemberCount != int64(2+len(witnesses)) {
+		t.Errorf("joined_member_count = %v", crowd.Summary.JoinedMemberCount)
 	}
 }
 
@@ -237,16 +271,16 @@ func TestHeroesOrderByActivity(t *testing.T) {
 
 	room := server.joined(t, server.advance(alice), roomID)
 	want := []string{"w6", "w5", "w4", "w3", "w2"}
-	got := make([]string, 0, len(room.Heroes))
-	for _, id := range room.Heroes {
+	got := make([]string, 0, len(room.Summary.Heroes))
+	for _, id := range room.Summary.Heroes {
 		got = append(got, matrix.LocalpartOf(id))
 	}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("m.heroes = %v, want %v (most recently active first)", got, want)
 	}
-	for _, id := range room.Heroes {
+	for _, id := range room.Summary.Heroes {
 		if id == alice.UserID {
-			t.Errorf("the requester is one of her own heroes: %v", room.Heroes)
+			t.Errorf("the requester is one of her own heroes: %v", room.Summary.Heroes)
 		}
 	}
 
