@@ -138,6 +138,21 @@ the one open decision left — takeover of `matrix.enimatek.nl` (M4/M5's crypto 
 identity there (signed material cannot cross, and the feature is password + profile + push + filters +
 unsigned account data).
 
+**M1 of the import plan is built, on branch `import-synapse`.** `lattice import-synapse -source
+<copy of homeserver.db> -all -dry-run` reports a Synapse's accounts and writes nothing: read-only
+handle enforced by SQLite, a catalog probe instead of a remembered schema, a per-account table of
+section counts, the secret-storage types each account holds, the positions the source published
+(device-list 1211 here), and a drop report that names what will not arrive with its reason. Run
+against a consistent copy of the real Synapse on genius: six accounts, source byte-identical
+afterwards, target path left uncreated. New code lives in `internal/synapseimport` (reading) and
+`internal/cli/import_synapse.go` (the command), the fixture builder in `tests/fixtures/synapse.go`
+takes `OmitTables` so "a source missing tables" is a tested case rather than an assumption, and the
+tests are in `tests/unit/synapseimport_test.go` and `tests/compat/import_synapse_test.go`. Two real
+schema findings came out of the run and are pinned by tests: `stream_positions` names its value
+`stream_id` (the importer tries `stream_id`, `id`, `pos`, `value`), and `user_filters` stores the
+localpart in older rows and the full id in newer ones — counting by MXID alone reported zero filters
+to a user who has 8. M2 (the account and its profile) is next on that branch.
+
 **How to work here** (unchanged, and `docs/FINDINGS.md` has the long version): one commit per coherent
 thing with a message that says *why*; tests in `tests/compat`, `tests/federation`, `tests/unit` — never
 next to the code; amend a test that pinned old behaviour rather than loosening it, and write the reason

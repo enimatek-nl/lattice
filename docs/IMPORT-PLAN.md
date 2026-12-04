@@ -236,21 +236,60 @@ Work them in the order **M1, M2, M3, M4, M5, M6, M7, M8**. The order is not tast
 path and M4 touches what the network believes about this server, so each gets its own step and its own
 tests before anything is allowed to depend on it. M9 is a stretch.
 
-### M1. A command that reads a Synapse database and writes nothing
+### M1. A command that reads a Synapse database and writes nothing — done 2026-12-04
 
-- [ ] `internal/cli/import_synapse.go`: the flag set (`-source`, `-user`, `-all`, `-dry-run`, `-json`),
+Ran against a consistent copy of the real source (the online-backup line from the usage text,
+267 MB, Synapse still serving): six accounts reported, nothing written anywhere — the source
+digest identical before and after, and the target path left uncreated. It corrected two things
+on the spot, both of which the tests now pin.
+
+- `stream_positions` calls its value `stream_id`, not `id`. The position is read from whichever
+  of `stream_id`, `id`, `pos`, `value` the source has, and the fixture can be built in either
+  spelling so both stay true.
+- `user_filters` keys its rows by localpart in the rows an upgraded installation left behind and
+  by full user id in the newer ones — the table carries `user_id` and `full_user_id` for exactly
+  that reason. A count that asked `user_id` for the MXID reported **0 filters to somebody who has
+  8**; the importer now matches localpart, MXID and `full_user_id`.
+
+The report it produces, on the real source, ends like this — which is the part an operator needs
+and the part a tool that only lists successes hides:
+
+```
+what stays behind
+  device user agents and hidden flags (devices)   Lattice's device record has no column for either
+  deleted_pushers                                 a tombstone, not a wish
+  push_rules_stream                               derived from rows that are imported (17 row(s))
+  user_ips                                        Lattice keeps no login history (120 row(s))
+  rooms, events and state                         a homeserver's history is not an attribute of a
+                                                  user; rooms arrive over federation
+  media (local_media_repository and its files)    MXC ids belong to the server that issued them
+  private Olm and cross-signing keys              they live in client storage and in SSSS
+                                                  ciphertext, not in any database
+```
+
+and the per-account line for the account with the most to lose:
+
+```
+per account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok
+  enimatek           17    11  610   11     6    22    2   1895      28     26     2     4   11   bcrypt cost 12
+  enimatek         secrets: m.cross_signing.master, …user_signing, m.megolm_backup.v1,
+                   m.secret_storage.default_key, m.secret_storage.key.ISWN…, m.secret_storage.key.qR3V…
+```
+
+
+- [x] `internal/cli/import_synapse.go`: the flag set (`-source`, `-user`, `-all`, `-dry-run`, `-json`),
       registered in `commands()` and therefore in `IsCommand`, so `lattice import-synapse` is an operator
       command and not a server flag.
-- [ ] `internal/synapseimport/source.go`: the `synapseSource` interface and its one SQLite
+- [x] `internal/synapseimport/source.go`: the `synapseSource` interface and its one SQLite
       implementation, on the driver already in the tree, opened `file:…?mode=ro`. A test that a write
       through the returned handle fails, and one that a DSN is refused with the unsupported sentence.
-- [ ] Catalog probe: which of the expected tables and columns exist, printed per source, reporting the
+- [x] Catalog probe: which of the expected tables and columns exist, printed per source, reporting the
       versions that differ from the mapping table instead of assuming them. Already run once by hand
       against the real source — that run produced the measured section above and corrected two remembered
       table names in it — so M1's job is to make that probe the command's first output.
-- [ ] `-dry-run` report: the users found, the count of rows per section per user, and what would be
+- [x] `-dry-run` report: the users found, the count of rows per section per user, and what would be
       dropped with the reason. Exit 0, write nothing.
-- [ ] Exit criteria: `-dry-run` against a copy of the real source prints the per-account table above and
+- [x] Exit criteria: `-dry-run` against a copy of the real source prints the per-account table above and
       agrees row for row with the `sqlite3` an operator can run. Six accounts and a few thousand rows beat
       a synthetic fixture as a first target, because a fixture only ever contains the cases someone
       thought of.
