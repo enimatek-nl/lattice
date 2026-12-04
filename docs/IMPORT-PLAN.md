@@ -145,9 +145,12 @@ implementations, so swapping to `jackc/pgx` later is one file rather than a rewr
 should be said out loud: the server binary carries a Postgres client that only an operator command uses.
 The alternative is a separate binary (`cmd/lattice-import`) linking the same packages — see Open.
 
-**Probe, do not recite.** Synapse's tables move between versions (`e2e_device_keys` became
-`e2e_cross_signing_keys`-adjacent, `device_inbound_session_ids` does not exist at all in schema 72, and
-whatever a `develop` HEAD adds next spring is not in this table). The importer therefore asks the source
+**Probe, do not recite.** Synapse's tables move between versions, and this table was checked against the
+schema rather than against memory: the device-key table is `e2e_device_keys_json` (the older name
+`e2e_device_keys`, which turns up in old code and older blog posts, appears nowhere in schema 72), and a
+table of client-reported inbound sessions named `device_inbound_session_ids` — which one would happily
+have written into this plan from memory — appears in neither schema 72 nor `devices.py` nor
+`registration.py`. Whatever a `develop` HEAD adds next spring is likewise not in this table. The importer therefore asks the source
 which of its expected tables exist and reports the rest, instead of failing on a missing table or
 trusting a list written down in a document. This table is the intent; the source's own catalog is the
 truth.
