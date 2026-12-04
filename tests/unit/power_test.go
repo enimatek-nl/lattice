@@ -141,31 +141,40 @@ func TestEventRequired(t *testing.T) {
 		SendDefault: 5,
 		Events:      map[string]int64{"m.room.name": 100, "m.room.message": 0, "m.sticker": 10},
 	})
+	// The state type named at 0 is the case the second answer exists for. A caller that reads a
+	// level of 0 as "the room said nothing" sends the writer away for 50 - the exact opposite of
+	// what {"madeup.test.note": 0} asks for.
+	levels.Events["madeup.test.note"] = 0
+
 	tests := []struct {
 		typ     string
 		isState bool
 		want    int64
+		named   bool
 		comment string
 	}{
-		{typ: "m.room.name", isState: true, want: 100, comment: "the room raised the level of one state type"},
+		{typ: "m.room.name", isState: true, want: 100, named: true, comment: "the room raised the level of one state type"},
 		{typ: "m.room.topic", isState: true, want: 50, comment: "unnamed state needs an administrator"},
-		{typ: "m.room.message", isState: false, want: 0, comment: "an explicit 0 is not the same as absent"},
-		{typ: "m.sticker", isState: false, want: 10},
+		{typ: "m.room.message", isState: false, want: 0, named: true, comment: "an explicit 0 is not the same as absent"},
+		{typ: "madeup.test.note", isState: true, want: 0, named: true, comment: "a state type lowered to anybody"},
+		{typ: "m.sticker", isState: false, want: 10, named: true},
 		{typ: "m.reaction", isState: false, want: 5, comment: "unnamed messages follow events_default"},
 	}
 	for _, tt := range tests {
-		if got := power.EventRequired(levels, tt.typ, tt.isState); got != tt.want {
-			t.Errorf("EventRequired(%s, state=%v) = %d, want %d", tt.typ, tt.isState, got, tt.want)
+		got, named := power.EventRequired(levels, tt.typ, tt.isState)
+		if got != tt.want || named != tt.named {
+			t.Errorf("EventRequired(%s, state=%v) = %d named=%v, want %d named=%v (%s)",
+				tt.typ, tt.isState, got, named, tt.want, tt.named, tt.comment)
 		}
 	}
 	// A room with no levels at all: state is an administrator's job, messages are
 	// open.
 	empty := power.Defaults()
-	if got := power.EventRequired(empty, "m.room.name", true); got != 50 {
-		t.Errorf("state in a default room = %d, want 50", got)
+	if got, named := power.EventRequired(empty, "m.room.name", true); got != 50 || named {
+		t.Errorf("state in a default room = %d named=%v, want 50 unnamed", got, named)
 	}
-	if got := power.EventRequired(empty, "m.room.message", false); got != 0 {
-		t.Errorf("messages in a default room = %d, want 0", got)
+	if got, named := power.EventRequired(empty, "m.room.message", false); got != 0 || named {
+		t.Errorf("messages in a default room = %d named=%v, want 0 unnamed", got, named)
 	}
 }
 

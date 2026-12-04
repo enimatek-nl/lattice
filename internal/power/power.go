@@ -170,14 +170,19 @@ func Level(levels matrix.PowerLevelsContent, userID, creator string) int64 {
 // defaults restored, which is what [Defaults] and [ApplyDefaults] produce. A room
 // that wrote its own state_default of 0 means it, and a caller that restores the
 // defaults over a decoded event has already turned an absent key into 50.
-func EventRequired(levels matrix.PowerLevelsContent, typ string, isState bool) int64 {
+// EventRequired returns the level the power levels event asks for writing an event of this type,
+// and whether the event says so at all. The second answer is what makes a level of zero mean what
+// it says: a room that writes {"events": {"m.room.name": 0}} has lowered that type to anybody, and
+// a reader that cannot tell that room from one which never named the type turns the lowering into
+// a raise, back to the state default of 50.
+func EventRequired(levels matrix.PowerLevelsContent, typ string, isState bool) (int64, bool) {
 	if level, ok := levels.Events[typ]; ok {
-		return level
+		return level, true
 	}
 	if isState {
-		return levels.StateDefault
+		return levels.StateDefault, false
 	}
-	return levels.SendDefault
+	return levels.SendDefault, false
 }
 
 // ActionRequired returns the level the power levels event asks for a room action

@@ -379,7 +379,7 @@ func (s *Service) UpgradeRoom(ctx context.Context, roomID, requester, newVersion
 	// asks for that event is the level the upgrade asks for. A room version 12 room asks for
 	// more than the ordinary state default, because its creators are the only ones whose
 	// power is beyond the levels the event can say.
-	if required := power.EventRequired(s.powerLevels(ctx, roomID), matrix.TypeTombstone, true); s.PowerLevel(ctx, roomID, requester) < required && room.Creator != requester {
+	if required, _ := power.EventRequired(s.powerLevels(ctx, roomID), matrix.TypeTombstone, true); s.PowerLevel(ctx, roomID, requester) < required && room.Creator != requester {
 		return "", matrix.ErrForbidden("you do not have permission to upgrade this room")
 	}
 	if newVersion == "" {

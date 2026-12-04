@@ -379,7 +379,7 @@ func Rules(g *Graph, state State, event *Event) error {
 	}
 
 	// Rule 7: the required power level of the event type.
-	required := power.EventRequired(levels, event.Type, event.IsState())
+	required, _ := power.EventRequired(levels, event.Type, event.IsState())
 	if senderLevel := levelOf(g, state, levels, event.Sender); required > senderLevel {
 		return fmt.Errorf("sending %s needs power level %d, %s has %d",
 			event.Type, required, event.Sender, senderLevel)

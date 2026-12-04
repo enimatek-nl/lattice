@@ -169,8 +169,12 @@ func (s *Service) RequireState(ctx context.Context, roomID, userID, typ string) 
 
 // requireLevel compares a user's power level against a required level.
 func (s *Service) requireLevel(ctx context.Context, levels matrix.PowerLevelsContent, roomID, userID, typ string, isState bool, fallback int64) error {
-	required := power.EventRequired(levels, typ, isState)
-	if required == 0 {
+	// A type the room named is taken at its word, including when the word is 0: writing
+	// {"events": {"madeup.test.note": 0}} is how a room says anybody may write it. The fallback is
+	// for the type the room did not name and whose defaults were never applied either - the reading
+	// that treats a named zero as an unnamed one turns a lowering into a raise.
+	required, named := power.EventRequired(levels, typ, isState)
+	if !named && required == 0 {
 		required = fallback
 	}
 	have := s.PowerLevel(ctx, roomID, userID)

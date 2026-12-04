@@ -141,3 +141,32 @@ func TestAMemberWithoutPowerCanRedactTheirOwnMessage(t *testing.T) {
 		t.Errorf("bob redacting the creator's message: status %d (body %s), want 403", refused.Status, refused.Raw)
 	}
 }
+
+// TestAnEventTypeNamedAtZeroIsOpenToAnyMember pins what a room says when it writes a level of 0 for
+// one event type: `{"events": {"madeup.test.note": 0}}` is not the room failing to name the type, it
+// is the room lowering that type to anybody. A server that reads a zero as "nothing was said" answers
+// the ordinary member with `need 50` — the opposite of the sentence the room wrote — and the only way
+// to tell the two apart is the `events` map, which knows whether a key was there.
+func TestAnEventTypeNamedAtZeroIsOpenToAnyMember(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "builder")
+	roomID := server.CreateRoom(alice, map[string]any{
+		"preset": "public_chat",
+		"power_level_content_override": map[string]any{
+			"events": map[string]any{"madeup.test.note": 0, "madeup.test.admin": 50},
+		},
+	})
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/join", bob.Token, nil, http.StatusOK)
+
+	// The type the room lowered: written by a member with no power at all.
+	server.MustDo(http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/state/madeup.test.note", bob.Token,
+		map[string]any{"body": "written without power"}, http.StatusOK)
+
+	// And the type the room left unnamed, which stays an administrator's job: the lowering is per
+	// type, not a key that opens every state event in the room.
+	if resp := server.Do(http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/state/madeup.test.other",
+		bob.Token, map[string]any{"body": "should be refused"}); resp.Status == http.StatusOK {
+		t.Errorf("an ordinary member wrote a state type the room never lowered: %s", resp.Raw)
+	}
+}
