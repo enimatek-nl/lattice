@@ -33,8 +33,9 @@ partnerserver en staan in FINDINGS. Beide bouwopdrachten die daaruit kwamen zijn
    event van deze afzender, geen bevoorrecht een. De achtergrondloop staat op
    `-delayed-events-period` (2 s).
 
-Wat hier nog open is, is meten in het veld, niet bouwen: de operator opent Element X op een
-Lattice-account en kijkt of `restart` daar groen wordt (op matrix.enimatek.nl antwoordt die vraag
+Beide zitten in **v0.2.38**, dat live staat en de routes bewijsbaar doet (hierboven bij „Where the
+live server is”). Wat er overblijft is kijken, niet bouwen: de operator opent Element X op een
+Lattice-account en ziet of `restart` daar groen wordt (op matrix.enimatek.nl antwoordt die vraag
 nu 401, elke ~50 s). Verder staat wat er al eerder stond: M4's announce-stap
 (`m.device_list_update` voor geïmporteerde apparaten), de `uq_otk_user_device_key`-migratie, de
 overnamesimulator van Element, levend bewijs van versleuteld berichten in
@@ -118,7 +119,25 @@ participant does not exist" is `{"code":"not_found"}`, not `participant_not_foun
 the feature would ship signing tokens all day and creating no rooms. FINDINGS.md, "Measured against the
 running SFU".
 
-**Where the live server is.** `v0.2.33`, deployed on `enimatek@vaulteq.com` (`genius`) with calling
+**Where the live server is.** `v0.2.38`, deployed on `enimatek@vaulteq.com` (`genius`) 2026-12-05
+13:10 — image `ce2b72d18ff1`, its `org.opencontainers.image.revision` label naming `31edd32` (the
+commit the tag points at), `NRestarts=0`, and the rollback image `6f6a205ceb23` (0.2.37) kept on the
+host. Calling is on against the same SFU with the same key id; `/_matrix/client/versions` advertises
+`org.matrix.msc4140` and both new surfaces answer 401 `M_MISSING_TOKEN` rather than 404, which is how
+a registered route shows itself to somebody without a token. It carries over 0.2.37 the two things
+this handover is about: the invitation that answers per peer, and MSC4140.
+
+The live round trip of MSC4140 was run against the running server with the probe account
+`@probe1205d:lattice.cybertim.net` (room `!P10LzMNB4yMts8d5cbfidT`, kept): schedule → `syd_…` and no
+`event_id`; read back with both name pairs; nothing in the timeline while it waits; `restart` holds it
+past its first due time; `send` delivers it into the timeline; the handle then answers 404; a second
+event scheduled at 2 500 ms **arrived by itself** seven seconds later with nobody touching it, which
+is the timer loop; `/send?org.matrix.msc4140.delay=…` schedules; 999 999 999 ms answers 400
+`ORG.MATRIX.MSC4140_DELAY_TOO_LARGE`; `delay=0` answers 400 `M_INVALID_PARAM`.
+
+What that does *not* settle is the client: Element X on a Lattice account is the operator's own look.
+
+**What was live before this.** `v0.2.33`, deployed with calling
 enabled against `wss://livekit.vaulteq.com` and the operator's key id `APIhUoBDhu6YBZ3`; the pair's
 acceptance was checked against the running SFU before the release, and its secret lives only in
 `~/.config/lattice.env` (mode 600) on that host — never in this repository. Deploy steps unchanged:

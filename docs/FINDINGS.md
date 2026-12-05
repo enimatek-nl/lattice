@@ -3098,6 +3098,14 @@ negeert („a delayed send answered with an event_id” plus „wrote the event 
 een tot mislukken gedoofd event `status=failed` wordt, werd zelf rood door een mutation die niets
 doet — die vraag meet dus iets.
 
+**Live bewezen, niet alleen in een test** (v0.2.38, 2026-12-05, met het probe-account tegen
+lattice.cybertim.net): plannen geeft `syd_…` en geen `event_id`; `restart` houdt een event over zijn
+eerste valtijd; `send` zet het in de timeline en maakt het handvat 404; en een event dat op 2 500 ms
+gepland werd **kwam vanzelf binnen** zeven seconden later, zonder dat iemand er iets aan deed — dat is
+de loop, en dat is het enige onderdeel dat in een compat-test altijd met de hand aangeroepen wordt.
+Een 401 `M_MISSING_TOKEN` op een route zonder token is overigens het bewijs dat die route bestaat:
+een onbekend pad antwoordt 404 `M_UNRECOGNIZED`.
+
 **Wat nog niet op `/state` gelezen wordt:** Synapse pakt `sticky_duration_ms` daar ook op
 (`synapse/rest/client/room.py`, `if self._msc4354_enabled`); Lattice leest hem alleen op `/send`.
 Element zet zijn bel-state op `/state`, dus wat er nu verdwijnt is de claim van de client, niet het
