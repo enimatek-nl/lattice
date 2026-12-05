@@ -263,6 +263,74 @@ func runUsers(inv Invocation) error {
 	return nil
 }
 
+// set-admin: the correction a server that already has accounts needs and add-user cannot serve.
+//
+// The first account on a fresh database is an administrator, which is what gives an administrative
+// endpoint somebody to answer before any flag names one. That rule is also how a server ends up with
+// the wrong person holding it: in one measured deployment the only administrator was a probe account
+// created during a test, while the person who runs the server held none. Without this command the way
+// out is editing the file behind the server's back.
+func runSetAdmin(inv Invocation) error {
+	s := &settings{}
+	fs := newFlagSet(inv, SetAdmin, s)
+	revoke := fs.Bool("revoke", false, "take administration away instead of granting it")
+	yes := fs.Bool("yes", false, "revoke even when this leaves the server with no administrator")
+	if err := parse(fs, inv); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("name one account, got %v", fs.Args())
+	}
+
+	db, _, err := open(*s)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	account, err := findAccount(db, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	want := !*revoke
+	if account.Admin == want {
+		// Idempotent, and it says so: an operator running this from a setup script does not want a
+		// failure because the answer was already right.
+		said := "is already an administrator"
+		if !want {
+			said = "is already not an administrator"
+		}
+		say(inv.out, "%s %s; nothing was written. `lattice %s` lists who holds it today.\n", account.ID, said, Users)
+		return nil
+	}
+	if !want {
+		admins, err := db.UserRepo.CountAdmins()
+		if err != nil {
+			return fmt.Errorf("counting the administrators of %s: %w", s.dbPath, err)
+		}
+		if admins <= 1 && !*yes {
+			return fmt.Errorf("%s is the only administrator of %s; revoking leaves a server nobody can administer, and there is no self-service way back from that. Grant it to another account first, or write -yes if a server with no administrator is what you mean",
+				account.ID, s.serverName)
+		}
+	}
+	if err := db.UserRepo.SetAdmin(account.ID, want); err != nil {
+		return fmt.Errorf("setting administration on %s: %w", account.ID, err)
+	}
+	if want {
+		say(inv.out, "%s is an administrator now: the administrative endpoints answer for them, the account routes under /_synapse/admin and /_lattice/legacy among them.\n", account.ID)
+	} else {
+		say(inv.out, "%s is not an administrator now; the administrative endpoints refuse them.\n", account.ID)
+	}
+	// The flag travels inside the access token, because that is what lets an endpoint answer without
+	// a database read per request. An operator who grants this and finds the endpoint still refusing
+	// has not failed: the token in the client is older than the decision.
+	say(inv.out, "Access tokens carry this flag from the moment they were issued, so it reaches %s when they sign in again.\n", account.ID)
+	if sessions, err := db.SessionRepo.ListByUser(account.ID); err == nil && len(sessions) > 0 {
+		say(inv.out, "%d session(s) are open for them now, and each keeps the answer it was given when it started.\n", len(sessions))
+	}
+	return nil
+}
+
 // marks renders what an account is, beside its ID.
 func marks(account *persist.User) string {
 	var flags []string
@@ -346,6 +414,27 @@ in but are still in the file so that their names stay taken.
 
   lattice users
   docker exec lattice lattice users -all
+`)
+}
+
+func usageSetAdmin(out io.Writer) {
+	sayText(out, `lattice set-admin <name> [-revoke] [-yes] [-db PATH] [-server-name NAME]
+
+Grant or take away server administration on one account. The first account on a fresh
+database is an administrator, which is how a server can end up with the wrong person
+holding it: whoever registered first - sometimes a test account - is the only one the
+administrative endpoints answer for, while the person who runs the server holds none.
+
+Revoking is refused when it would leave the server with no administrator, because there
+is no self-service way back from that; -yes writes it anyway.
+
+The flag is carried inside an access token, so it reaches the account when it signs in
+again. A token issued before this run keeps the answer it was issued with, which is why
+an endpoint can go on refusing - or answering - right after a successful run here.
+
+  lattice set-admin tim
+  docker exec lattice lattice set-admin tim
+  docker exec lattice lattice set-admin probe-2801 -revoke
 `)
 }
 

@@ -434,3 +434,105 @@ func TestAnOperatorCommandRemovesWhatAnAccountHeld(t *testing.T) {
 		t.Errorf("removing an already removed account said %q", again)
 	}
 }
+
+// TestAnAdministratorIsGrantedAndRevokedOnARunningServer is the correction the first-account rule
+// needs. That rule is right for a fresh database and wrong in the field: measured on a live server,
+// the only administrator was a probe account created during a test, while the person running the
+// homeserver held none - and administrative endpoints, the legacy ledger among them, answer for
+// exactly one kind of token.
+//
+// The token half is the part an operator would otherwise call a bug. The flag is carried inside the
+// access token, so a grant does not reach a client that is already signed in, and the command says
+// so rather than letting the next request disagree with it.
+func TestAnAdministratorIsGrantedAndRevokedOnARunningServer(t *testing.T) {
+	const password = "w1nter-snow"
+	path := filepath.Join(t.TempDir(), "lattice.db")
+	server := NewServerWithDatabase(t, path, api.Config{})
+
+	first := server.Register("holder", password)
+	second := server.Register("operator", password)
+
+	// Only the first account holds it, which is the situation the command exists for.
+	refused := server.Do(http.MethodGet, "/_lattice/legacy", second.Token, nil)
+	if refused.Status != http.StatusForbidden {
+		t.Fatalf("a plain account read the legacy ledger with %d, want 403", refused.Status)
+	}
+
+	out := operator(t, cli.SetAdmin, "operator", "-db", path, "-server-name", "test.server")
+	if !strings.Contains(out, "@operator:test.server is an administrator now") {
+		t.Fatalf("set-admin said %q, want the account it granted", out)
+	}
+
+	// The token in hand is older than the decision, so it is still refused...
+	still := server.Do(http.MethodGet, "/_lattice/legacy", second.Token, nil)
+	if still.Status != http.StatusForbidden {
+		t.Errorf("a token issued before the grant was accepted with %d; the flag lives in the token, so this token has to keep the answer it was issued with", still.Status)
+	}
+
+	// ...and signing in again is what carries it.
+	fresh := server.Login("operator", password)
+	granted := server.MustDo(http.MethodGet, "/_lattice/legacy", fresh.Token, nil, http.StatusOK)
+	rows, ok := granted.Body["rows"].([]any)
+	if !ok || len(rows) == 0 {
+		t.Fatalf("the ledger did not arrive for an administrator: %s", granted.Raw)
+	}
+	if doc, _ := granted.Body["doc"].(string); doc != "docs/LEGACY.md" {
+		t.Errorf("the ledger points at %q, want docs/LEGACY.md", doc)
+	}
+
+	// Taking it back from one of two administrators is plain work: somebody is still in charge.
+	if out := operator(t, cli.SetAdmin, "holder", "-revoke", "-db", path, "-server-name", "test.server"); !strings.Contains(out, "is not an administrator now") {
+		t.Fatalf("revoking one of two administrators said %q", out)
+	}
+	// The first account's token still reads as an administrator until it is renewed, which is the
+	// same rule seen from the other side.
+	if kept := server.Do(http.MethodGet, "/_lattice/legacy", first.Token, nil); kept.Status != http.StatusOK {
+		t.Errorf("a token issued while %s held administration was refused with %d; the flag lives in the token", first.UserID, kept.Status)
+	}
+	if gone := server.Do(http.MethodGet, "/_lattice/legacy", server.Login("holder", password).Token, nil); gone.Status != http.StatusForbidden {
+		t.Errorf("a renewed token for a revoked account still reads the ledger with %d", gone.Status)
+	}
+
+	// Revoking the last one is refused, and written when the operator insists.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/logout", second.Token, nil, http.StatusOK)
+	if message := operatorFails(t, cli.SetAdmin, "operator", "-revoke", "-db", path, "-server-name", "test.server"); !strings.Contains(message, "only administrator") {
+		t.Errorf("revoking the last administrator said %q, want the sentence that names what it protects", message)
+	}
+	if still := server.Do(http.MethodGet, "/_lattice/legacy", server.Login("operator", password).Token, nil); still.Status != http.StatusOK {
+		t.Errorf("a refusal has to write nothing, yet the last administrator can no longer read the ledger: %d %s", still.Status, still.ErrCode())
+	}
+	forced := operator(t, cli.SetAdmin, "operator", "-revoke", "-yes", "-db", path, "-server-name", "test.server")
+	if !strings.Contains(forced, "is not an administrator now") {
+		t.Fatalf("revoking with -yes said %q", forced)
+	}
+	after := server.Do(http.MethodGet, "/_lattice/legacy", server.Login("operator", password).Token, nil)
+	if after.Status != http.StatusForbidden {
+		t.Errorf("a revoked account still reads the ledger with %d", after.Status)
+	}
+
+	// The list says who is who - which is how an operator finds the account to grant in the first
+	// place, and the marking is what the last assertion of this test earns back.
+	operator(t, cli.SetAdmin, "holder", "-db", path, "-server-name", "test.server")
+	// The mark belongs on the holder's own line, not anywhere in the listing: the same word
+	// appearing beside a different account is a different answer.
+	lines := strings.Split(operator(t, cli.Users, "-db", path, "-server-name", "test.server"), "\n")
+	marked := map[string]bool{}
+	for _, line := range lines {
+		if strings.Contains(line, "(administrator)") {
+			for _, field := range strings.Fields(line) {
+				if strings.HasPrefix(field, "@") {
+					marked[field] = true
+				}
+			}
+		}
+	}
+	if !marked["@holder:test.server"] || marked["@operator:test.server"] {
+		t.Errorf("`lattice users` marks the wrong accounts as administrator:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Idempotence: a second grant of what is already true writes nothing and does not fail.
+	again := operator(t, cli.SetAdmin, "holder", "-db", path, "-server-name", "test.server")
+	if !strings.Contains(again, "already an administrator") || !strings.Contains(again, "nothing was written") {
+		t.Errorf("granting twice said %q, want the sentence that says nothing was written", again)
+	}
+}

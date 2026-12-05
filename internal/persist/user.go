@@ -69,6 +69,13 @@ type UserRepo interface {
 	// produces them, and they keep authenticating while being unable to join rooms.
 	CountOutsideDomain(domain string) (int64, error)
 	Deactivate(id string) error
+	// SetAdmin writes the administration flag and nothing else, so that an account read
+	// before the write cannot carry other fields back over it.
+	SetAdmin(id string, admin bool) error
+	// CountAdmins counts the accounts that can answer an administrative endpoint: not
+	// deactivated, and marked administrator. The command that revokes administration asks
+	// it, because a server left with nobody able to administer it has no way back.
+	CountAdmins() (int64, error)
 }
 
 // UserRepoImpl is the GORM backed UserRepo.
@@ -139,6 +146,19 @@ func (r *UserRepoImpl) Deactivate(id string) error {
 	res := r.db.Model(&User{}).Where("id = ?", id).
 		Updates(map[string]any{"deactivated": true, "password_hash": ""})
 	return res.Error
+}
+
+// SetAdmin implements [UserRepo].
+func (r *UserRepoImpl) SetAdmin(id string, admin bool) error {
+	return r.db.Model(&User{}).Where("id = ?", id).Update("admin", admin).Error
+}
+
+// CountAdmins implements [UserRepo]. A deactivated administrator is not counted: their
+// tokens stopped working, so they answer nothing.
+func (r *UserRepoImpl) CountAdmins() (int64, error) {
+	var n int64
+	err := r.db.Model(&User{}).Where("admin = ? AND deactivated = ?", true, false).Count(&n).Error
+	return n, err
 }
 
 // NewUserRepo returns the UserRepo implementation for db.

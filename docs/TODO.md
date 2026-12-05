@@ -138,6 +138,27 @@ vermoeden laat: de vraag aan een onbereikbare partner kent twee uitgangen (resol
 niets te falen; verzoek mislukt → een `failures`-invoer), en onder belasting lijkt de eerste gekozen.
 Te doen: die twee uitgangen uit elkaar halen en de test de verwachting laten kiezen die hij meet.
 
+### Zesde deel, nog een toevoeging — `lattice set-admin`, want het boek had een lezer nodig
+
+`/_lattice/legacy` staat live (v0.2.41, rev `1829e24`): zonder token 401 `M_MISSING_TOKEN`, een
+onbekend pad geeft 404 `M_UNRECOGNIZED`, en een account dat geen beheerder is 403 `M_FORBIDDEN` —
+gemeten met een wegwerp-account die daarna met `lattice remove-user` is opgeruimd.
+
+**Wat die meting blootlegde:** op lattice.cybertim.net is één account beheerder, `@probe-2801:lattice.cybertim.net`
+— een weggelopen proef-account — en `@tim:lattice.cybertim.net` is het niet. De regel „het eerste account
+op een verse database is beheerder" is goed voor een lege server en fout in het veld: wie het eerst
+registreerde, heeft de macht. Er was geen ondersteunde weg om dat te corrigeren, dus `lattice set-admin
+<naam> [-revoke] [-yes]` bestaat nu (v0.2.42): idempotent („already …, nothing was written"), en het
+intrekken wordt geweigerd als er dán niemand meer overblijft, want daar is geen self-service weg terug
+uit; `-yes` schrijft het alsnog.
+
+**De halve die een operator anders voor een bug houdt:** de vlag zit ín de access token (dat is wat een
+endpoint antwoordt zonder per verzoek de database in te lezen), dus een toekenning bereikt een cliënt die
+al ingelogd is pas bij de volgende login, en een ingetrokken beheerder leest met een oud token nog wél.
+Beide kanten staan vastgepind in `TestAnAdministratorIsGrantedAndRevokedOnARunningServer` — een CLI die
+tegen een draaiende server schrijft, met een token van vóór en een van ná de beslissing. De command says
+so, opdat de eerstvolgende 403 niet als mislukte run wordt gelezen.
+
 
 ---
 
