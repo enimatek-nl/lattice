@@ -204,6 +204,7 @@ func (a *App) registerDeviceRoutes() {
 	a.adminOnly("POST /_synapse/admin/v1/maintenance", a.handleAdminMaintenance)
 	a.adminOnly("GET /_matrix/client/v1/admin/reports", a.handleAdminReports)
 	a.adminOnly("GET /_lattice/federation/queue", a.handleFederationQueue)
+	a.adminOnly("GET /_lattice/legacy", a.handleLegacy)
 }
 
 // registerMediaRoutes serves content upload and download when media is enabled.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -173,35 +175,113 @@ func (s *Service) liveKitParticipantMayBeHere(ctx context.Context, liveRoom, ide
 // and a room where both services handed out tokens therefore holds both kinds of participant. Neither
 // is a stranger: the entitlement is the room's state, and both spellings come out of the same event.
 func (s *Service) legacyCallMemberHere(ctx context.Context, roomID, identity string) (bool, string, error) {
+	claims, err := s.legacyCallClaims(ctx, roomID)
+	if err != nil {
+		return false, "", err
+	}
+	for _, claim := range claims {
+		if !liveKitIdentityMatches(identity, claim.Sender, claim.Facts.MemberID) {
+			continue
+		}
+		return s.legacyClaimLivesOn(ctx, roomID, claim)
+	}
+	return false, "", nil
+}
+
+// legacyClaimJoins asks the same question in the other shape, the one MSC4143's checks are written
+// in: a sender and a member id rather than an SFU identity. It is what makes
+// LiveKitParticipantAllowed answer a legacy caller the way the webhook gate does - two answers to
+// one question would mean an operator's check contradicting the server's own removals.
+func (s *Service) legacyClaimJoins(ctx context.Context, roomID, sender, memberID string) (bool, string, error) {
+	claims, err := s.legacyCallClaims(ctx, roomID)
+	if err != nil {
+		return false, "", err
+	}
+	for _, claim := range claims {
+		if claim.Sender != sender {
+			continue
+		}
+		facts := claim.Facts
+		named := facts.MemberID == memberID ||
+			(facts.DeviceID != "" && memberID == sender+":"+facts.DeviceID)
+		if !named {
+			continue
+		}
+		return s.legacyClaimLivesOn(ctx, roomID, claim)
+	}
+	return false, "", nil
+}
+
+// legacyCallClaim is one room member's claim on a call seat in the pre-MSC4143 dialect.
+type legacyCallClaim struct {
+	Sender   string
+	Facts    *persist.LegacyCallMemberFacts
+	SentAtMS int64
+}
+
+// legacyCallClaims reads every call membership the room wrote in the legacy dialect.
+func (s *Service) legacyCallClaims(ctx context.Context, roomID string) ([]legacyCallClaim, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
 	events, err := s.db.StateRepo.Events(roomID, []string{matrix.TypeLegacyCallMember})
 	if err != nil {
-		return false, "", matrix.ErrInternal(err)
+		return nil, matrix.ErrInternal(err)
 	}
+	claims := make([]legacyCallClaim, 0, len(events))
 	for _, event := range events {
 		facts, ok := persist.LegacyCallMemberOf(event.Sender, string(event.Content))
 		if !ok {
 			continue
 		}
-		if !liveKitIdentityMatches(identity, event.Sender, facts.MemberID) {
-			continue
-		}
-		if facts.Membership != matrix.MembershipJoin {
-			return false, fmt.Sprintf("their call membership event says %q", facts.Membership), nil
-		}
-		if facts.ExpiresMS > 0 && event.OriginServerTS+facts.ExpiresMS <= s.NowMS() {
-			return false, fmt.Sprintf("their call membership event reached the %d ms it claimed", facts.ExpiresMS), nil
-		}
-		mayStay, joinErr := s.roomJoined(ctx, roomID, event.Sender)
-		if joinErr != nil {
-			return false, "", joinErr
-		}
-		if !mayStay {
-			return false, "their room membership is no longer join", nil
-		}
-		return true, "", nil
+		claims = append(claims, legacyCallClaim{Sender: event.Sender, Facts: facts, SentAtMS: event.OriginServerTS})
 	}
-	return false, "", nil
+	return claims, nil
 }
+
+// legacyClaimLivesOn decides what a found claim is worth now: it seats its author unless it says
+// leave, has run past the lifetime it claimed, or its author no longer holds room membership.
+func (s *Service) legacyClaimLivesOn(ctx context.Context, roomID string, claim legacyCallClaim) (bool, string, error) {
+	if claim.Facts.Membership != matrix.MembershipJoin {
+		return false, fmt.Sprintf("their call membership event says %q", claim.Facts.Membership), nil
+	}
+	if claim.Facts.ExpiresMS > 0 && claim.SentAtMS+claim.Facts.ExpiresMS <= s.NowMS() {
+		return false, fmt.Sprintf("their call membership event reached the %d ms it claimed", claim.Facts.ExpiresMS), nil
+	}
+	mayStay, joinErr := s.roomJoined(ctx, roomID, claim.Sender)
+	if joinErr != nil {
+		return false, "", joinErr
+	}
+	if !mayStay {
+		return false, "their room membership is no longer join", nil
+	}
+	noteLegacyCallMembership()
+	return true, "", nil
+}
+
+// The legacy readings of this server are counted, so that dropping one is a decision made on
+// evidence rather than on hope. docs/LEGACY.md holds the ledger, and a row there says what a zero
+// in this counter has to mean before its reading may go.
+var (
+	legacyCallMembershipUsed atomic.Int64
+	legacyCallMembershipSeen sync.Once
+	legacyCallMembershipTold atomic.Int64
+)
+
+// noteLegacyCallMembership records that a call seat rests on the legacy claim, says so once per
+// process, and says again whenever the count has grown - so an operator reading the log after a day
+// of calls can tell whether the clients still need it.
+func noteLegacyCallMembership() {
+	legacyCallMembershipUsed.Add(1)
+	legacyCallMembershipSeen.Do(func() {
+		log.Printf("livekit: a call seat rests on the legacy org.matrix.msc3401.call.member claim; this server reads that dialect only until the clients write m.rtc.member (docs/LEGACY.md)")
+		legacyCallMembershipTold.Store(legacyCallMembershipUsed.Load())
+	})
+}
+
+// LegacyCallMembershipUses is that count, for a status endpoint, a test, or an operator asking how
+// load-bearing the legacy reading still is.
+func LegacyCallMembershipUses() int64 { return legacyCallMembershipUsed.Load() }
 
 // liveKitIdentityMatches says whether an SFU identity was derived from this sender and member id -
 // either of the two ways a server in this field derives it.
@@ -303,6 +383,9 @@ func (s *Service) StartLiveKitReconcile(ctx context.Context, period time.Duratio
 		if removed > 0 || forgotten > 0 {
 			log.Printf("livekit: reconcile removed %d participant(s) whose Matrix membership had ended and forgot %d finished LiveKit room(s)",
 				removed, forgotten)
+		}
+		if used := legacyCallMembershipUsed.Load(); used > legacyCallMembershipTold.Swap(used) {
+			log.Printf("livekit: %d call seat(s) so far rest on the legacy org.matrix.msc3401.call.member claim (docs/LEGACY.md: the count is what says when the reading can go)", used)
 		}
 	})
 }

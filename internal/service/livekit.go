@@ -629,7 +629,10 @@ func (s *Service) rtcMemberJoined(ctx context.Context, roomID, slotID, sender, m
 		return false, "", matrix.ErrInternal(err)
 	}
 	if event == nil {
-		return false, "no unexpired m.rtc.member event joins this member to the slot", nil
+		// The dialect the clients in this field write. Asked this way the caller names a sender and a
+		// member id rather than an SFU identity, so the question is whether a legacy claim names them
+		// and lives on; docs/LEGACY.md row L1 carries the reason and the exit.
+		return s.legacyClaimJoins(ctx, roomID, sender, memberID)
 	}
 	if facts, ok := persist.RTCMemberOf(event.Content); ok && facts.Membership != matrix.MembershipJoin {
 		return false, fmt.Sprintf("the member event says %q, not join", facts.Membership), nil

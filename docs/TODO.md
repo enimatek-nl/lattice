@@ -11,6 +11,7 @@ this stays readable.
 | [COMPLEMENT.md](COMPLEMENT.md) | how the two upstream Complement packages are run, what a run can hide, and the per-group failure record |
 | [FINDINGS.md](FINDINGS.md) | verified facts and gotchas (layout, GORM/SQLite, federation ground facts, the harness), what needs a human or a network, what is deferred on purpose, the commands, the house rules |
 | [RTC-PLAN.md](RTC-PLAN.md) | the MatrixRTC / LiveKit plan, with its own L-numbered steps |
+| [LEGACY.md](LEGACY.md) | every dialect this server accepts that the specification does not write — what it is, the measurement that forced it, what it costs, and the exit that lets it go; the same rows are served at `GET /_lattice/legacy` and one of them is counted |
 | [IMPORT-PLAN.md](IMPORT-PLAN.md) | the plan for `lattice import-synapse`: moving an account (password, devices, keys, secrets, backup, push) out of a Synapse database, with M-numbered steps |
 | [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
@@ -99,6 +100,43 @@ Wat er overblijft is niet van ons (RTC-PLAN L9): de clients schrijven zelf nog g
 `webhook.urls` in `livekit.yaml` staat nog uit (aanzetten herstart de SFU), en `/versions` eindigt op
 `v1.11` terwijl de partner `v1.17` antwoordt — een cliënt die op spec-versie poort in plaats van op
 vlaggen, ziet ons als een server van vóór MatrixRTC.
+
+### Zesde deel, toevoeging — er is een oudhedenboek: [LEGACY.md](LEGACY.md)
+
+De vraag van de operator was niet alleen „maak het werkend”, maar „markeer welke legacy we uiteindelijk
+hebben toegevoegd — ik ga actief chasen zodat het uit de clients verdwijnt en wij het later kunnen
+afstoten”. Dat is [LEGACY.md](LEGACY.md): één rij per dialect dat deze server leest terwijl de
+specificatie het niet schrijft — wat het is, de meting die het afdwong, waar het in de code lebt, wat de
+exit is en **wiens** verandering die exit wacht. Rijen nu: L1 de legacy-call-lidmaatschapsclaim, L2 de
+ongehashede SFU-deelnemeridentiteit, L3 de unstable-naam van MSC4354, L4 de unstable-vorm van MSC4140,
+L5 de receipt-EDU-vorm die Synapse parsed, L6 de unstable path van sliding sync. Er staat ook bij wat
+bewust níét is meegekomen (`/sfu/get`, de legacy-1:1-callstate, `LIVEKIT_FULL_ACCESS_HOMESERVERS`) en
+een procedure om een rij te verwijderen: bewijs over dagen, de upstream-wijziging landt werkelijk, dan
+reading + tests + rij in één commit, met in de release-notes wat er voor wie kapotgaat.
+
+**Een rij is geen verhaal maar een tel.** L1 telt zijn eigen gebruik: `service.LegacyCallMembershipUses()`,
+in de log („N call seat(s) so far rest on the legacy … claim”) en op `GET /_lattice/legacy` (admin-only,
+naast `/_lattice/federation/queue`). `tests/unit/legacy_test.go` wijst een rij af die geen code noemt, of
+code die er niet is — het boek kan dus niet stilletjes wegdriften van de bron die het beschrijft.
+**Wat nog niet live is:** de tel en het eindpunt draaien nog niet op lattice.cybertim.net; daar is
+v0.2.41 voor nodig, en pas als die een poosje draait zegt `uses = 0` iets. Een nul sinds de herstart
+betekent alleen „geen gesprek sinds de herstart”.
+
+**De zin voor het RTC-gesprek** (uit het boek): een homeserver die van MSC4195 de taak krijgt
+„verwijder wie niet gerechtigd is”, kan alleen handelen op de state die jij schrijft — een server die
+beide dialecten móét lezen, is een server die de schuld kan krijgen van een gesprek dat hij niet kon
+zien. Het verzoek aan matrix-js-sdk en matrix-rust-sdk is dus: schrijf `m.rtc.member` (MSC4143) en laat
+`org.matrix.msc3401.call.member` staan.
+
+**Eigen test die onder belasting wiebelt, niet van vandaag.** `go test ./tests/...` verloor
+`TestAKeyQuestionAboutARemoteUserIsAskedOfTheServerThatHoldsThem` (tests/federation/keys_test.go:293,
+*„asking about a user on a server that does not answer reported no failure: {failures:{}}”*) in één run
+waarin `golangci-lint` tegelijk draaide, en verloor een zuster-assertie op dezelfde plek (regel 375,
+*„expected a JSON object, got <nil>”*) in een run tegen **ongewijzigde** main — dus niet van deze
+wijziging. Solo slaagt hij 6× achter elkaar en het hele fed-pakket 2× daarna groen. Wat het patroon
+vermoeden laat: de vraag aan een onbereikbare partner kent twee uitgangen (resolutie vindt niets →
+niets te falen; verzoek mislukt → een `failures`-invoer), en onder belasting lijkt de eerste gekozen.
+Te doen: die twee uitgangen uit elkaar halen en de test de verwachting laten kiezen die hij meet.
 
 
 ---

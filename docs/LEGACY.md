@@ -1,0 +1,193 @@
+# Legacy surface this server carries
+
+**What this file is for.** The commissioning instruction for the RTC work was *"only the newest
+default standard — legacy and such need not be supported in Lattice"*. That instruction holds as the
+default, and this file is where the exceptions to it are kept. A compatibility reading that is not
+written down here should be treated as a bug, and one that is written down here is a debt with a
+name, a price, and a way out.
+
+The machine-readable form of the same ledger is served at `GET /_lattice/legacy` (admin token), and
+`internal/service/legacy.go` holds the rows. A unit test
+(`tests/unit/legacy_test.go`) refuses a row that names no code, or code that no longer exists, so
+this ledger cannot quietly drift away from the source it describes.
+
+**The rule for adding one.** Say what the field measurement was, not what a client might do; name
+the exit; name who has to change for that exit; and count its use if the reading is on a hot path.
+**The rule for dropping one** is at the bottom of this file.
+
+| Row | Kind | What is accepted | Since | Where |
+| --- | --- | --- | --- | --- |
+| [L1](#l1--the-legacy-call-membership-event) | legacy | `org.matrix.msc3401.call.member` as a call-membership claim | 0.2.40 | `internal/persist/sticky.go`, `internal/service/livekitwebhook.go`, `internal/service/livekit.go` |
+| [L2](#l2--the-unhashed-sfu-participant-identity) | legacy | the plain `membershipID` as an SFU participant identity | 0.2.40 | `internal/service/livekitwebhook.go` (`liveKitIdentityMatches`) |
+| [L3](#l3--msc4354s-unstable-stickiness-name) | unstable | `org.matrix.msc4354.sticky_duration_ms` beside `sticky_duration_ms` | 0.2.33 | `internal/api/events.go` |
+| [L4](#l4--msc4140s-unstable-shape-and-synapses-stored-field-names) | unstable | delayed events on the unstable path, `org.matrix.msc4140.delay`, Synapse's stored field names | 0.2.38 | `internal/api/delayed.go`, `internal/persist/delayed.go` |
+| [L5](#l5--the-receipt-edu-shape-a-synapse-peer-parses) | interop | the receipt EDU shaped for Synapse's `on_receipt_edu` | 0.2.30 | `internal/service/fedsend.go` |
+| [L6](#l6--sliding-syncs-unstable-path) | unstable | sliding sync under `org.matrix.simplified_msc3575` beside `/v4/sync` | 0.2.19 | `internal/api/routes.go`, `internal/api/sliding.go` |
+
+---
+
+## L1 — the legacy call membership event
+
+**What is read.** A state event of type `org.matrix.msc3401.call.member` at the key
+`_<user_id>_<device_id>_m.call`, whose content may carry `membershipID` (or `membership_id`),
+`device_id`, `expires`, `membership`, and `application` either as the string `m.call` or as
+`{"type": "m.call"}`. It counts as a claim on a call seat when it does not say `leave`, has not run
+past its own `expires` (measured from the event's `origin_server_ts`), and its author is still joined
+to the room.
+
+**Why it is here.** Measured, not assumed. The operator's federation partner holds **35** of these
+events and **zero** `m.rtc.member`; the clients in use (Element Web with matrix-js-sdk/Element Call,
+Element X with the rust-sdk) write the legacy event. A gate that read only MSC4143 therefore removed
+every caller in a live call, once a minute, in this server's own log:
+
+```
+14:31:32 livekit: removed @tim:lattice.cybertim.net:pj8QOet5T1 from 0QotORou…: no live m.rtc.member event in this slot names that participant
+14:31:32 livekit: removed @enimatek:matrix.enimatek.nl:DMLUGAXTSQ from 0QotORou…: no live m.rtc.member …
+14:31:32 livekit: reconcile removed 3 participant(s) whose Matrix membership had ended
+```
+
+The SFU's own close reasons for that window: **16× `SERVICE_REQUEST_REMOVE_PARTICIPANT`** (us) against
+4× `CLIENT_REQUEST_LEAVE` (the user hanging up) and 5× `IDLE_TIMEOUT`, all connections `udp`. What the
+operator reported — "reconnecting", "connection lost", "waiting for media" — was this server ending
+calls the room permitted.
+
+**Where.** `persist.LegacyCallMemberOf`, `matrix.TypeLegacyCallMember`, and in the service:
+`legacyCallClaims`, `legacyClaimLivesOn`, `legacyCallMemberHere` (asked by SFU identity, which is what
+the webhook and the reconcile pass carry) and `legacyClaimJoins` (asked by sender and member id, which
+is what `LiveKitParticipantAllowed`/`RTCMemberIsJoined` carry — the two shapes must agree, or an
+operator's check contradicts the server's own removals).
+
+**What stays strict.** MSC4143's sticky `m.rtc.member` is asked **first** and is the primary claim. A
+`membership: leave` ends the legacy claim, a claim past its own `expires` ends, and a person who left
+the room is removed — each of those is tested. `expires` is not courtesy: the legacy dialect has no
+other way to end a session whose browser never sent its leave.
+
+**How to tell whether it is still needed.** It counts. `service.LegacyCallMembershipUses()`, on
+`/_lattice/legacy` as `uses`, and in the log:
+
+```
+livekit: a call seat rests on the legacy org.matrix.msc3401.call.member claim; this server reads that dialect only until the clients write m.rtc.member (docs/LEGACY.md)
+livekit: 4 call seat(s) so far rest on the legacy org.matrix.msc3401.call.member claim (docs/LEGACY.md: the count is what says when the reading can go)
+```
+
+**Exit.** The counter stops growing over a period of real calls **and** the room's state holds no
+legacy event whose author is joined. A zero since a restart only says "no call since this restart",
+so read it across days, not minutes.
+
+**Who to chase, and what to ask.** matrix-js-sdk / Element Call and matrix-rust-sdk / Element X: write
+`m.rtc.member` (MSC4143) and stop writing `org.matrix.msc3401.call.member`. One sentence for the
+conversation: *a homeserver that is told to remove whoever is not entitled can only act on the state
+you write, so a server that must serve both dialects is a server that can be blamed for ending a call
+it could not see.*
+
+---
+
+## L2 — the unhashed SFU participant identity
+
+**What is accepted.** A participant whose identity equals the plain `membershipID` (the
+`<user_id>:<device_id>` string), next to MSC4195's
+`base64(sha256(canonical JSON [sender, memberID]))`, which is what this server mints.
+
+**Why.** The standalone LiveKit JWT service this server replaces issues the member id in the clear.
+One LiveKit room therefore holds participants admitted by either issuer — measured as both shapes in
+the operator's room. Refusing the plain form is not strictness either: those participants are named
+by the same room state, so the entitlement check does not need the hash to know them.
+
+**Exit.** This server is the only token issuer for the LiveKit deployment — every homeserver sharing
+that SFU runs Lattice or another MSC4195 server. Then match the hash alone.
+
+**Who to chase.** Whoever runs the homeservers that share `livekit.vaulteq.com`, and whoever runs the
+standalone JWT service: retire it or give it MSC4195's derivation.
+
+---
+
+## L3 — MSC4354's unstable stickiness name
+
+**What is accepted.** `sticky_duration_ms` **and** `org.matrix.msc4354.sticky_duration_ms`, in the
+query string and in the body.
+
+**Why.** The MSC is unreleased, so clients send the prefixed name. A non-sticky `m.rtc.member` means
+MSC4195 removes the participant — reading only the stable name would end calls as they start.
+
+**Deliberately not emitted.** The unstable *response* names (`msc4354_sticky` section,
+`unsigned.msc4354_sticky_duration_ttl_ms`): a client that cannot see a running session is the first
+thing to settle if that ever shows up in a call.
+
+**Exit.** MSC4354 lands in a released specification; keep the plain name, drop the prefixed one after
+a release in which both are read and no client writes the prefix.
+
+---
+
+## L4 — MSC4140's unstable shape, and Synapse's stored field names
+
+**What is accepted.** Delayed events on
+`/_matrix/client/unstable/org.matrix.msc4140/…`, `org.matrix.msc4140.delay` on `/send` and `/state`
+with the older `delay` parameter beside it, and a scheduled event answered with `delay` and
+`running_since` beside `delay_ms` and `delayed_since_ts`.
+
+**Why.** Element X asks the unstable path and sends `org.matrix.msc4140.delay` today — measured on a
+live call with `delay=3600000`. The field pair in the answer follows the server already in this field
+so a client that reads its own scheduled event back sees what it expects; the error code
+`ORG.MATRIX.MSC4140_DELAY_TOO_LARGE` is byte-equal to Synapse's for the same reason.
+
+**Exit.** Delayed events are released: serve the stable path and stable field, keep the unstable pair
+for one release, then drop it together with the Synapse-shaped column pair.
+
+---
+
+## L5 — the receipt EDU shape a Synapse peer parses
+
+**What is sent.** `room → receipt type → user → {event_ids, data}`, which is what Synapse's
+`on_receipt_edu` reads, rather than the sketch in the specification (which omits the event id
+altogether).
+
+**Why.** The federation partner in this deployment is Synapse. This row exists so the choice reads as
+a known accommodation rather than as an oversight.
+
+**Exit.** Realistically none while peers parse the other shape — the honest status is permanent, and
+the specification's EDU sketch is what would have to be corrected.
+
+---
+
+## L6 — sliding sync's unstable path
+
+**What is served.** `POST /_matrix/client/unstable/org.matrix.simplified_msc3575/sync` beside the
+stable `POST /_matrix/client/v4/sync`, advertised in `/versions` as both `org.matrix.simplified_msc3575`
+and `org.matrix.simplified_msc3575.stable`.
+
+**Why.** Clients written before MSC4186 was merged ask the unstable path. One handler answers both, so
+the cost is a route registration rather than a second dialect.
+
+**Exit.** No request on the unstable path in the access log over a period of use; then delete the
+route and the unstable `/versions` entry.
+
+---
+
+## Not carried, on purpose
+
+Saying what was refused is as much a part of this ledger as what was accepted — it is what "only the
+newest standard" bought.
+
+- **`/sfu/get` and `/sfu/match`**, the client API of the standalone LiveKit JWT service. Clients talk
+  MSC4143's `/_matrix/client/v1/rtc/*`. Consequence, stated plainly: a client old enough to know only
+  `/sfu/get` cannot call on this server.
+- **Legacy 1:1 VoIP call control.** `m.call`, `m.call.invite`, `m.call.candidates` are delivered as
+  ordinary events and `GET /_matrix/client/v3/voip/turnServer` is answered, but this server implements
+  no legacy call state machine: `livekit-eturnal` stays in the deployment for that path.
+- **`LIVEKIT_FULL_ACCESS_HOMESERVERS`.** Not needed: room membership is a local row here, so the
+  check is a query rather than a list of trusted servers.
+- **Synapse's database tables that have no Lattice counterpart** (`user_ips`, `user_directory`,
+  `profile_updates`, `push_rules_stream`, third-party IDs, media, room history) — see
+  `docs/IMPORT-PLAN.md` for the measured list and the reason each is left.
+
+## How to drop a row
+
+1. **Read the evidence, over days.** `GET /_lattice/legacy` (`uses`), the log lines named in the row,
+   and for state-shaped rows a look at what the rooms actually hold.
+2. **Confirm the upstream change landed**, not just was promised: a release note, a version, and a
+   client that writes the new thing in a room on this server.
+3. **Delete the reading, its tests, its row here, and its row in `internal/service/legacy.go` in one
+   commit.** A row that survives its code is worse than no ledger: it teaches people that this file
+   lies.
+4. **Say what breaks, for whom** in the release note. Anyone whose client still writes the old thing
+   will meet a refusal, and the refusal should name the reason rather than be a 500.

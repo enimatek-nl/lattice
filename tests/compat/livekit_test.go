@@ -1407,3 +1407,80 @@ func TestACallerWhoLeftTheRoomIsRemovedCoversBothDialects(t *testing.T) {
 		t.Errorf("a person who left the room still holds a seat in its call: %v", removed)
 	}
 }
+
+// TestTheSendershapeAnswerAgreesWithTheWebhookGateOnALegacyClaim keeps the two readings of the same
+// question from parting company.
+//
+// The webhook gate is what removes people; RTCMemberIsJoined is what an operator or a check asks
+// when it wants the answer in the shape MSC4143 writes it, with a sender and a member id. If only
+// the first learned the legacy dialect, a caller could be seated by one answer and refused by the
+// other - which reads as a server that contradicts itself, and would send whoever is chasing the
+// legacy event (docs/LEGACY.md row L1) looking in the wrong place.
+func TestTheSendershapeAnswerAgreesWithTheWebhookGateOnALegacyClaim(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("twoshapes", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+
+	memberID := session.UserID + ":" + session.DeviceID
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/state/org.matrix.msc3401.call.member/"+
+			"_"+session.UserID+"_"+session.DeviceID+"_m.call", session.As(), map[string]any{
+			"application":  "m.call",
+			"device_id":    session.DeviceID,
+			"expires":      14400000,
+			"membershipID": memberID,
+			"scope":        "m.room",
+		}, http.StatusOK)
+
+	allowed, reason, err := server.svc.RTCMemberIsJoined(context.Background(), roomID, "m.call#room",
+		session.UserID, memberID)
+	if err != nil {
+		t.Fatalf("asking whether the caller may be in the call: %v", err)
+	}
+	if !allowed {
+		t.Errorf("the sender-shaped answer refuses a caller the room speaks for: %s", reason)
+	}
+
+	// And it still refuses the person the room let go, which is the half that must not be lost
+	// while being generous about a dialect.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/leave", session.As(), nil, http.StatusOK)
+	allowed, reason, err = server.svc.RTCMemberIsJoined(context.Background(), roomID, "m.call#room",
+		session.UserID, memberID)
+	if err != nil {
+		t.Fatalf("asking again after the leave: %v", err)
+	}
+	if allowed {
+		t.Error("the sender-shaped answer still seats a person who left the room")
+	}
+	if reason == "" {
+		t.Error("a refusal without a reason cannot be told apart from a bug")
+	}
+}
+
+// TestTheLegacyCallClaimIsCounted is what turns "may we drop this now?" into a question about the
+// log rather than about judgement: docs/LEGACY.md row L1 may go when this number stops growing.
+func TestTheLegacyCallClaimIsCounted(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("counted", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+
+	memberID := session.UserID + ":" + session.DeviceID
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/state/org.matrix.msc3401.call.member/"+
+			"_"+session.UserID+"_"+session.DeviceID+"_m.call", session.As(), map[string]any{
+			"application":  "m.call",
+			"device_id":    session.DeviceID,
+			"expires":      14400000,
+			"membershipID": memberID,
+			"scope":        "m.room",
+		}, http.StatusOK)
+
+	before := service.LegacyCallMembershipUses()
+	if _, _, err := server.svc.RTCMemberIsJoined(context.Background(), roomID, "m.call#room",
+		session.UserID, memberID); err != nil {
+		t.Fatalf("asking whether the caller may be in the call: %v", err)
+	}
+	if after := service.LegacyCallMembershipUses(); after != before+1 {
+		t.Errorf("a call seat resting on the legacy claim was not counted: %d before, %d after", before, after)
+	}
+}

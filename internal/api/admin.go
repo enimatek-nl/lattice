@@ -168,3 +168,25 @@ func (a *App) handleFederationQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, matrix.Object{"destinations": rows})
 }
+
+// handleLegacy implements GET /_lattice/legacy.
+//
+// The ledger of everything this server accepts that the specification does not write, with the
+// reason it was added and what would have to change upstream before it can go. `uses` is counted
+// since this process started, so a row that reads zero after a week of calls is a row that can be
+// deleted; -1 means nothing counts it and the row says where else to look.
+//
+//	@Summary	Which legacy and unstable surface this server still reads
+//	@Description	One row per compatibility reading: what it accepts, why it was added, where it
+//	@Description	lives, and the condition for deleting it.
+//	@Tags		admin
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Success	200	"the ledger"
+//	@Router		/_lattice/legacy [get]
+func (a *App) handleLegacy(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, matrix.Object{
+		"doc":  "docs/LEGACY.md",
+		"rows": service.LegacyAudit(),
+	})
+}
