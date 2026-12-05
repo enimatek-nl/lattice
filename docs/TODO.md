@@ -27,60 +27,49 @@ the open item). CI is `.github/workflows/ci.yml`: `vet`, `gofmt`, lint and `go t
 every push and pull request, ~100 s, and it has been green on every commit since it landed.
 `image.yml` publishes only on a tag.
 
-**Where the live server is.** `v0.2.30` is tagged and published: `image.yml` run `47355688515` built both
-architectures in 2 minutes and `ghcr.io/enimatek-nl/lattice` now serves `0.2.30`, `0.2` and `latest`
-(checked against the registry: the manifest for `0.2.30` lists `linux/amd64` and `linux/arm64`), and
-`ci.yml` run `47355681514` is green on the same commit `e80fe62`.
-
-**It is running.** Reached `enimatek@vaulteq.com` (`genius`), where podman works and `lattice.service` is a
-quadlet unit on host networking, image `ghcr.io/enimatek-nl/lattice:latest`, volume `lattice-data`, port
-`:8009` behind Caddy. Pulled `0.2.30` and `latest` (both `aff3395986d7`, 31.6 MB; the running image before
-was `a0d3c472ef8a`, which stays on the host as the rollback), restarted the unit, and read it back:
+**Where the live server is.** `v0.2.31` is tagged on `5590b522`, published, and running. `image.yml` built
+both architectures and `ghcr.io/enimatek-nl/lattice` serves `0.2.31`, `0.2` and `latest` (the manifest lists
+`linux/amd64` and `linux/arm64`). Deployed on `enimatek@vaulteq.com` (`genius`), where podman works and
+`lattice.service` is a quadlet unit on host networking with image `ghcr.io/enimatek-nl/lattice:latest`,
+volume `lattice-data`, port `:8009` behind Caddy: pull `0.2.31` **and** `latest` (both `e6c54b335ba5`),
+then `systemctl --user restart lattice.service`; a restart alone does not pull. `0.2.30` (`aff3395986d7`)
+stays on the host as the rollback.
 
 ```console
-GET https://lattice.cybertim.net/_matrix/client/versions  → server_version "Lattice/0.2.30", 12 versions, top v1.11
-GET /_matrix/federation/v1/version                        → {"server":{"name":"Lattice","version":"0.2.30"}}
-GET /_matrix/key/v2/server                                → 200;  /.well-known/matrix/client → 200;  /publicRooms → 200
-podman inspect ghcr.io/enimatek-nl/lattice:latest          → org.opencontainers.image.revision e80fe62f63cd…
-systemctl --user show lattice.service                     → active running, NRestarts=0; no panic or fatal in the log
+GET https://lattice.cybertim.net/_matrix/client/versions  → server_version "Lattice/0.2.31", 12 versions, top v1.11
+GET /_matrix/federation/v1/version                        → {"server":{"name":"Lattice","version":"0.2.31"}}
+GET /_matrix/key/v2/server                                → 200;  /publicRooms → 200
+podman inspect ghcr.io/enimatek-nl/lattice:latest          → org.opencontainers.image.revision 5590b522ef54…
+podman exec lattice lattice import-synapse -h              → the import command ships in the released image
+systemctl --user show lattice.service                     → active running, NRestarts=0
 ```
 
-The image's own revision label naming `e80fe62` is the part that closes the loop: it says the bytes serving
-the name are the bytes the tag was cut from, not an earlier build that happened to be cached.
+The image's own revision label naming `5590b522` is the part that closes the loop: it says the bytes serving
+the name are the bytes the tag was cut from, not an earlier build that happened to be cached. An
+authenticated read-back is not possible here and was not faked: registration on this server asks for
+additional authentication, and an account is not something to invent against a homeserver real people use.
 
-What the log still says, and said just as much before the restart, is the peer backlog rather than a fault
-of this server: `qwatrix.cybertim.net:8448` refuses connections (164 attempts in the previous 24 h) and
-`matrix.enimatek.nl` answers `M_UNKNOWN: Error handing EDU of type m.device_list_update` (163), with 951
-queued transactions from earlier runs waiting. That is a queue draining against two peers that do not
-want what is sent, not a regression to chase here.
+Two standing notes for whoever deploys next. The log's noise is a peer backlog rather than a fault of this
+server — `qwatrix.cybertim.net:8448` refuses connections, and `matrix.enimatek.nl` answers `M_UNKNOWN: Error
+handing EDU of type m.device_list_update` (163 in a day), which is the same EDU the import's announce step
+owes, so treat that line as evidence for the open item below rather than as unrelated chatter. And nothing
+about a takeover of `matrix.enimatek.nl` happens from this deployment: the live Lattice has no import source
+configured, and `docs/MIGRATE.md` is written for the operator to run it.
 
-An authenticated read-back of this release's own fixes — the nested `summary` block in `/sync`, a backward
-`/messages` starting at its token, `/keys/query` answering `{}` — was not done, and cannot be: registration
-on this server asks for additional authentication, and an account is not something to fabricate against a
-homeserver real people use. Those three are covered by the own tests that shipped with them; the live
-surface confirmed above is what an unauthenticated look can show.
+**What this release is.** One feature: `lattice import-synapse`, built as ten steps in
+[IMPORT-PLAN.md](IMPORT-PLAN.md) and run from [MIGRATE.md](MIGRATE.md). What came before it — the `/messages`
+token rule, receipts keyed per thread, MSC3771, device-key validation, the nested room summary, power levels
+at 0, and the CI gate — is in `git tag -n v0.2.30`.
 
-**What today added**, newest first, each its own commit:
 
-| Commit | What it settled |
-|---|---|
-| `aa0252e` | federation `GET /event/{id}` carries `origin_server_ts` |
-| `262e1f5` | `/keys/upload` refuses an incomplete or impersonating device key; `/keys/query` answers a deviceless local user as `{}` |
-| `b7403f0` | `/sync`'s room summary nests in the `summary` block; lazy state carries the heroes' memberships |
-| `be496d2` | receipts keyed by (room, user, type, thread); `/sync` sends one `m.receipt` per room **and** thread |
-| `96d3bb3` | MSC3771 `unread_thread_notifications`, and unread measured from what was read rather than from the cursor |
-| `0018d96`…`9c25d96` | Complement in CI for a day: three names confirmed and promoted, `TestThreadedReceipts` still red, `TestNetworkPartitionOrdering` found red; CI now runs only this repository's own tests, upstream suite on `workflow_dispatch` (`docs/COMPLEMENT.md`) |
-| `03a9057` | the `/messages` token rule: a token names an event, a backward walk starts at it, a forward walk starts past it — and the forward `+1` cursor that lost a message every other page |
+### After the merge: what the import feature still owes
 
-### In flight: branch `import-synapse`, and what a fresh session should do with it
-
-Nine steps of [IMPORT-PLAN.md](IMPORT-PLAN.md) are built there and rehearsed against the operator's
-live Synapse — including `rooms`, the section the acceptance criterion asked for (*no re-login, and
-still in their channels*): memberships, each room's current state as the source's own bytes, and every
-member's row so a message has somewhere to go. `main` has none of it, and the live
-`lattice.cybertim.net` is `v0.2.30` without any import code. The branch is `import-synapse`, its work is in `internal/synapseimport/` (read*/write*
-per section, plus `verify.go`), `internal/cli/import_synapse.go`, and the fixtures in
-`tests/fixtures/synapse.go` and `keys.go`. Three things are open on it, in the order that unblocks a
+All ten steps of [IMPORT-PLAN.md](IMPORT-PLAN.md) are on `main` and live in `v0.2.31`, rehearsed against
+the operator's live Synapse — including `rooms`, the section the acceptance criterion asked for (*no
+re-login, and still in their channels*): memberships, each room's current state as the source's own bytes,
+and every member's row so a message has somewhere to go. The code is in `internal/synapseimport/`
+(`read*`/`write*` per section, plus `verify.go`), `internal/cli/import_synapse.go`, and the fixtures in
+`tests/fixtures/synapse.go` and `keys.go`. Three things are still open, in the order that unblocks a
 cutover:
 
 1. **M4's announce step** — queue `m.device_list_update` EDUs for the imported device keys, behind an
@@ -91,8 +80,13 @@ cutover:
 2. **The `uq_otk_user_device_key` migration**, so a one-time key and a fallback key may share an id.
    The import currently gives the id to the pool and reports the fallback it left behind — 7 of 20
    fallback keys on the live source — which is honest but is a hole in the storage, not in the import.
-3. **Merging `import-synapse` to `main`**, and deciding what release it goes in. The feature is not
-   usable from the published image until then.
+3. **Past events**, so that scrolling up in a migrated room is not empty (queue `import-synapse` below).
+   The runbook says this out loud before the cutover, which is the right place for it — but the room's past
+   is the one thing a migrated person will notice first.
+
+And one thing no test in this repository can do: the lab takeover with Element on the operator's side —
+old password, no re-login, rooms present, SSSS unlock and key-backup restore on a new device, cross-signing
+verified. `docs/MIGRATE.md` §4 and §5 are written as that checklist.
 
 Two more things stand between this and the criterion being *observable* rather than probable, both
 open in the queue below: a migrated room opens empty when the person **scrolls up** — reading an event
