@@ -3185,6 +3185,13 @@ een **sticky `m.rtc.member`**, en die schrijven deze clients niet: de volgende m
 dus „no live m.rtc.member event in this slot names that participant”. Zie RTC-PLAN L8; dat is een
 keuze (legacy-lidmaatschap erbij eren, of nieuwere clients eisen), geen slordigheid.
 
+**Wanneer een kopie van de database te oud is om waar te zijn** (tweede keer deze dag dat dit
+speelt): `podman cp lattice:/data/lattice.db` kopieert het hoofd-bestand maar niet `lattice.db-wal`.
+Een SQLite in WAL-modus schrijft nieuwe commits in die `-wal`, dus de kopie toont rijen alsof ze
+onverdeeld zijn terwijl de server ze allang vergeten is. De waarheid: copieer beide bestanden en open
+de kopie — of, voor een Synapse, gebruik de online-backup-API. Wat deze dag twice aantoonde: een
+„row is not deleted” uit een `-wal`-loze kopie is geen bevinding, maar een kopie.
+
 **Nog een verschil dat hierbij hoort:** `/_matrix/client/versions` van Lattice eindigt op `v1.11`,
 dat van Synapse op `v1.17`. Beide adverteren `org.matrix.msc4143.stable`; alleen Synapse zet er ook
 `org.matrix.msc4143: false` naast (de unstable-vlag expliciet dicht, zodat een client niet op de
