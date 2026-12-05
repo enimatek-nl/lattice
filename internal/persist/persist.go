@@ -36,6 +36,7 @@ type Database struct {
 	RemoteDeviceRepo RemoteDeviceRepo
 	FilterRepo       FilterRepo
 	KeyBackupRepo    KeyBackupRepo
+	LiveKitRoomRepo  LiveKitRoomRepo
 	MediaRepo        MediaRepo
 	MembershipRepo   MembershipRepo
 	MetaRepo         MetaRepo
@@ -104,6 +105,7 @@ func models() []any {
 		&CrossSigningKey{},
 		&KeyBackupVersion{},
 		&BackupRoomKey{},
+		&LiveKitRoom{},
 	}
 }
 
@@ -274,6 +276,7 @@ func NewFromGORM(gdb *gorm.DB) *Database {
 		FilterRepo:       NewFilterRepo(gdb),
 		SlidingSyncRepo:  NewSlidingSyncRepo(gdb),
 		KeyBackupRepo:    NewKeyBackupRepo(gdb),
+		LiveKitRoomRepo:  NewLiveKitRoomRepo(gdb),
 		MediaRepo:        NewMediaRepo(gdb),
 		MembershipRepo:   NewMembershipRepo(gdb),
 		MetaRepo:         NewMetaRepo(gdb),

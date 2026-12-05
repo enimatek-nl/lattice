@@ -91,6 +91,9 @@ func main() {
 			"comma separated server=URL pairs that pin where a peer is reached, bypassing well-known delegation; for tunnels and tests")
 		federationAdvertise = flag.String("federation-advertise", "",
 			"host:port published under /.well-known/matrix/server as where peers reach this server, including for its signing key; empty means the server name, which means port 8448")
+		livekitURL    = flag.String("livekit-url", "", "LiveKit SFU clients reach, as wss://host[:port]; with -livekit-key and -livekit-secret it turns on MatrixRTC calling")
+		livekitKey    = flag.String("livekit-key", "", "the LiveKit API key id whose secret the SFU trusts, one entry of its keys: map")
+		livekitSecret = flag.String("livekit-secret", "", "the secret of -livekit-key; it signs the tokens the SFU admits, so it is a credential and never logged")
 		synapsePepper = flag.String("synapse-pepper", "",
 			"the pepper the imported Synapse password hashes were made with; needed until every imported account has signed in once")
 		keyPerspectives = flag.String("key-perspectives", "matrix.org",
@@ -160,6 +163,15 @@ func main() {
 		log.Print("no --jwt-secret given; generated one and stored it in the database, where it stays across restarts")
 	}
 	tokens := auth.NewTokenService(secret, auth.WithTTL(*tokenTTL))
+	// The SFU's three settings are checked now rather than at the first call, because half a
+	// configuration - a key with no secret, a URL nobody can dial - shows up as media that never
+	// arrives, in a call, in front of people who were trying to talk. The value of the secret is
+	// never printed: the environment line below names the flag, as it does for every other
+	// credential.
+	livekit, err := service.ValidateLiveKit(*livekitURL, *livekitKey, *livekitSecret)
+	if err != nil {
+		log.Fatalf("LiveKit: %v", err)
+	}
 	svc, err := service.New(db, *serverName, tokens,
 		service.WithMaxUploadSize(*maxUpload),
 		service.WithMediaReservationWindow(*reservationWindow),
@@ -167,6 +179,7 @@ func main() {
 		service.WithPublicBaseURL(*publicBaseURL),
 		service.WithFederation(*federationOn),
 		service.WithSynapsePasswordPepper(*synapsePepper),
+		service.WithLiveKit(livekit),
 	)
 	if err != nil {
 		log.Fatalf("starting service: %v", err)
@@ -312,6 +325,17 @@ func main() {
 
 	// Housekeeping runs until the process is asked to stop; the returned function
 	// cancels the loop and waits for it, so no goroutine outlives the database.
+	// Saying that calling is on, and where it goes, because an operator comparing two deployments
+	// should be able to see it: the announced URL is exactly what was typed, and it is the URL
+	// the tokens were minted for. A deployment whose announced address differs from the SFU's real
+	// one produces a call that connects to nothing.
+	if livekit != nil {
+		log.Printf("MatrixRTC calling on: LiveKit SFU announced to clients as %s with key id %s", livekit.URL, livekit.Key)
+		log.Printf("LiveKit: the SFU needs %q in its keys: map with this same secret, and webhook.urls pointing at "+
+			"POST /_lattice/livekit/webhook on this server - without the webhook a participant removed from a room "+
+			"can rejoin the call on the token they already hold until it expires", livekit.Key)
+	}
+
 	stopMaintenance := svc.StartMaintenance(ctx, *maintenancePeriod)
 	// Federation traffic is queued rather than sent inline, so something has to put it on
 	// the wire. A peer that is down is retried with backoff from this loop; the interval
@@ -322,6 +346,11 @@ func main() {
 	if waiting, err := db.OutboxRepo.Count(); err == nil && waiting > 0 {
 		log.Printf("federation: %d queued transaction(s) from an earlier run are waiting for peers", waiting)
 	}
+	// The reconcile pass is what keeps an SFU and a room in step when a webhook was lost - which
+	// is not exceptional, because LiveKit delivers webhooks at most once and to whoever was
+	// listening. It costs nothing when calling is off: the loop does not start.
+	stopLiveKit := svc.StartLiveKitReconcile(ctx, 0)
+
 	stopOutbox := svc.StartFederationOutbox(ctx, *federationFlush)
 	// Push delivery is a queue of its own for the same reason the outbox is: a push gateway
 	// belongs to somebody else, and a phone's notification endpoint must never be able to
@@ -361,6 +390,7 @@ func main() {
 		}
 	}
 	stopPush()
+	stopLiveKit()
 	stopOutbox()
 	stopMaintenance()
 }

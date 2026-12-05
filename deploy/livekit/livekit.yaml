@@ -1,0 +1,75 @@
+# The SFU configuration Lattice expects.
+#
+# Every value here is a decision with a reason, and the reasons are the ones MSC4195 states; the
+# field names are LiveKit's own (see its config-sample.yaml).
+#
+# What has to match Lattice is exactly one thing: the pair under `keys:`, which is the same pair
+# given to `-livekit-key` and `-livekit-secret`. Nothing else in this file is a secret, and nothing
+# else Lattice needs is configured here at all.
+
+port: 7880
+
+# The signalling port clients connect to, behind TLS at the reverse proxy. `-livekit-url` announces
+# the proxy's wss:// address, never this one: what the container reports for itself is an address
+# nobody outside the host can dial.
+bind_addresses:
+  - ""
+
+room:
+  # A call is a handful of people talking. The limit is a guard against one room being used to
+  # exhaust the SFU, not a policy about how big a meeting may be.
+  max_participants: 50
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: video/vp8
+    - mime: video/h264
+  # LiveKit's default. It is named because Lattice creates rooms explicitly (MSC4195 requires the
+  # room to exist before a token is handed out) and the client tokens keep `roomCreate` false —
+  # that grant also allows deleting any room, which is a denial of service against every call here.
+  empty_timeout: 300
+
+webhook:
+  # MSC4195's enforcement point. A token cannot be revoked on a self-hosted LiveKit, so the person
+  # removed from a Matrix room can walk back into the call on the JWT in their pocket; Lattice
+  # re-checks membership on every join and removes them again.
+  #
+  # Without this line the homeserver still removes participants when a room says they left, and its
+  # reconcile pass still clears the SFU every minute, but the re-join in between goes unnoticed for
+  # up to a minute instead of not at all.
+  urls:
+    - https://lattice.example.org/_lattice/livekit/webhook
+  timeout: 5s
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: true
+  # A candidate that only means "this machine" is not a route to a peer, and it makes a client
+  # that has no real address believe it has one.
+  enable_loopback_candidate: false
+
+keys:
+  # The pair `-livekit-key` and `-livekit-secret` name. Two entries are allowed, which is what
+  # makes a rotation possible: add the new pair, restart Lattice with it, remove the old one once
+  # no token minted under it can still be alive - at most an hour.
+  API000000: "000000000000000000000000000000000000000000000000"
+
+# TURN is LiveKit's job, not the homeserver's, and clients get their relay credentials from the SFU
+# over their existing signalling connection. Two options, both LiveKit-side:
+#
+#   turn:
+#     enabled: true
+#     domain: turn.example.org
+#     udp_port: 3478
+#     tls_port: 5349
+#     cert_file: /etc/livekit/tls/livekit.crt
+#     key_file: /etc/livekit/tls/livekit.key
+#     relay_range_start: 203.0.113.10
+#     relay_range_end: 203.0.113.20
+#     per_user_relay_allocation_limit: 1
+#     ttl_seconds: 300
+#
+# or a coturn beside it, under `rtc.turn_servers:` with a shared `secret`. What is *not* needed is
+# anything in Matrix: Lattice's `GET /_matrix/client/v3/voip/turnServer` belongs to legacy 1:1 VoIP,
+# which MSC4531 deprecates, and it plays no part in a MatrixRTC call.

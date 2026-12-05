@@ -1,0 +1,56 @@
+# One SFU, one command. Works with `docker compose` and with `podman-compose`; under podman the
+# `:Z` suffixes on the volumes are what SELinux needs on a Red Hat host, and are harmless elsewhere.
+#
+# Before starting it: put the generated pair into .env next to this file (KEY_ID=… SECRET=…), and
+# start Lattice with the same pair. Nothing else connects the two — the homeserver signs tokens,
+# the SFU trusts that signature, and the webhook URL in livekit.yaml is the one path back.
+#
+#   printf 'KEY_ID=%s\nSECRET=%s\n' "API$(openssl rand -hex 6)" "$(openssl rand -hex 24)" > .env
+#
+# The firewall, which is where most failed calls actually are:
+#
+#   7880/tcp   signalling, through the reverse proxy that terminates TLS. This is what -livekit-url
+#              announces, as wss://sfu.example.org.
+#   7881/tcp   ICE over TCP, for a client whose UDP is blocked.
+#   50000-60000/udp   the media. A narrow range works too, at the cost of fewer concurrent calls:
+#              set rtc.port_range_start/end in livekit.yaml and open exactly that.
+#   3478/5349  only when `turn.enabled` is on in livekit.yaml.
+#
+# `use_external_ip: true` means the SFU asks a public service which address it is reachable on, and
+# announces that to clients. On a host with one public address that is correct and needs nothing.
+# Behind NAT with a port-forward, the announced range has to be the one the firewall forwards, and
+# that is `net.external_address` in the LiveKit config rather than anything in Lattice.
+
+services:
+  livekit:
+    image: docker.io/livekit/livekit-server:latest
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit/livekit.yaml"]
+    environment:
+      # The same pair as Lattice's -livekit-key and -livekit-secret. LiveKit reads the key ids from
+      # the config file's `keys:` map, so this is here only to make the pairing visible to whoever
+      # reads `podman compose config`.
+      KEY_ID: ${KEY_ID}
+      SECRET: ${SECRET}
+    volumes:
+      - ./livekit.yaml:/etc/livekit/livekit.yaml:ro,Z
+    ports:
+      - "7881:7881/tcp"
+      - "7881:7881/udp"
+      - "50000-60000:50000-60000/udp"
+    # 7880 is deliberately not published: clients reach it through the TLS reverse proxy that
+    # already fronts Lattice, and a plain 7880 open to the internet is a call server whose tokens
+    # cross the network in the clear.
+    networks: [livekit]
+
+  # Redis is what LiveKit uses to find each other across several instances. One SFU does not need
+  # it, and the config above does not name it. Leave this out until there is a second instance.
+  #
+  # redis:
+  #   image: docker.io/library/redis:7-alpine
+  #   restart: unless-stopped
+  #   networks: [livekit]
+
+networks:
+  livekit:
+    name: livekit

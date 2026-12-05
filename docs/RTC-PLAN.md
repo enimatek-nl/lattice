@@ -135,6 +135,39 @@ One thing is missing structurally: `EventDraft` is (room, type, state_key, sende
 content), so **there is no place for a top-level `sticky` object** and the current
 event path cannot carry MSC4354 at all. That is the largest piece of work below.
 
+### What is built (2026-12-06), and the one thing that was dropped on purpose
+
+Branch `rtc-livekit`. L1, L2, L3, L4 and L5 are in, in that spirit if not in that order: stickiness
+came first because the webhook's authorisation check reads it.
+
+| Step | Where it lives |
+|---|---|
+| L1 | `internal/service/livekit.go` (derivations, grants, validation), `internal/api/rtc.go`, `/versions` flags in `capabilities.go`, `-livekit-url -livekit-key -livekit-secret` |
+| L2 | `internal/persist/sticky.go` and the `sticky_expires_ts` column, `sticky_duration_ms` on `/send`, the `sticky.events` sync section, `pushStickyEventsToPeers` |
+| L3 | `rtcSlotForCreation` in `internal/service/rooms.go` — a room is born with its `m.call#room` slot open, except a `public_chat` one |
+| L4 | `internal/service/livekitfed.go`, plus `POST /_matrix/federation/v1/rtc/livekit/get_token` |
+| L5 | `internal/service/livekitsfu.go` (three hand-rolled Twirp calls), `internal/service/livekitwebhook.go`, `StartLiveKitReconcile`, `persist.LiveKitRoom` |
+| L6 | **not built.** MSC4195 marks the delegated delayed leave "Optional", and MSC4140 is a feature of its own; the client-side deadman switch works without it. Left here as the step it is, not as a gap pretending to be finished. |
+
+**Dropped, by the operator's instruction: legacy is not supported.** That is a decision with three
+consequences, all of them visible to a client:
+
+- no `/sfu/get`, no `/get_token` on a service URL, no MSC3861 OpenID exchange, no
+  `org.matrix.msc4143.rtc_foci` key in `.well-known`. The measured field (above) is on that path, so
+  **a takeover on this host needs the client upgraded** or calling stays where it is.
+- no unstable twins. The routes are `GET /_matrix/client/v1/rtc/transports` and
+  `POST /_matrix/client/v1/rtc/livekit/get_token` and nothing else, and `/versions` says so with
+  `org.matrix.msc4143.stable` and `org.matrix.msc4195.stable`, which is precisely what the two MSCs
+  prescribe for a server serving stable paths before the spec revision that carries them.
+- the transport type is `m.livekit`, the specification's spelling. MSC4195's own list of
+  implementation differences records that the reference implementations still send `livekit`; a
+  client that filters on the shorter name will find no transport here. That is the known cost of
+  "only the newest standard", stated rather than discovered.
+
+What is *not* proven by any test in this repository is the thing M1 asks for: a browser, Element
+Call, two accounts, a real SFU, and audio coming out. The stand-in SFU in `tests/compat/livekit_test.go`
+records what Lattice asks for, which is the right level for decisions and the wrong level for media.
+
 ### The steps (numbered L1.. so they do not collide with the release plan above)
 
 Work them in the order **L1, L2, L3, L5, L4, L6**: everything up to and including L5
@@ -143,7 +176,7 @@ delegated leave add a second failure domain to every one of them.
 
 #### L1. Announce the SFU and sign tokens for local users
 
-- [ ] `internal/service/livekit.go`: the two derivations above, and `JoinToken`
+- [x] `internal/service/livekit.go`: the two derivations above, and `JoinToken`
       building the MSC4195 grant set. Pin the derivations against vectors from outside
       this repo, and they already line up: with `matrix.CanonicalJSON` and
       `base64.RawStdEncoding`, verified 2026-11-03,
@@ -168,7 +201,7 @@ delegated leave add a second failure domain to every one of them.
       fails an hour later. The startup line that reports settings taken from the
       environment prints flag names — `livekit-secret` appears there, its value never
       does — and that is the rule to keep.
-- [ ] Routes: `GET /_matrix/client/v1/rtc/transports` (plus the
+- [x] Routes: `GET /_matrix/client/v1/rtc/transports` (plus the
       `unstable/org.matrix.msc4143/rtc/transports` twin) answering
       `{"transports":[{"type":"m.livekit","url":…}]}`, empty when unconfigured; and
       `POST /_matrix/client/v1/rtc/livekit/get_token` plus the
@@ -184,20 +217,20 @@ delegated leave add a second failure domain to every one of them.
       is supposed to authorise. Slot and member validity are enforced where the MSC
       puts them — at the SFU's participant-joined webhook, in L5 — with the short
       `exp` bounding the window in between.
-- [ ] Identity comes from the access token. The `member_id` in the body says which of
+- [x] Identity comes from the access token. The `member_id` in the body says which of
       the requester's own memberships to derive the participant identity for; the
       sender half of that derivation is the authenticated user, never anything in the
       request. Same rule on the federation endpoint, where `user_id` must match the
       origin server's name. A test that one user cannot obtain a token for another
       user's `member_id` is the one that keeps this true.
-- [ ] `/versions`: advertise `org.matrix.msc4143` and `org.matrix.msc4195` in
+- [x] `/versions`: advertise `org.matrix.msc4143` and `org.matrix.msc4195` in
       `unstable_features`, and only while configured. `org.matrix.msc4354` waits for
       L2 — advertising stickiness the server cannot yet deliver invites clients to use
       a path that silently drops their member events.
 - [ ] `deploy/livekit/`: a compose file and a `livekit.yaml` whose `keys:` match the
       flags, `room.auto_create: true` for now, and the port list below. Flags without
       a runnable SFU are not easy, so this belongs in the step and not in a footnote.
-- [ ] `tests/compat/livekit_test.go`: the transports body with and without
+- [x] `tests/compat/livekit_test.go`: the transports body with and without
       configuration; a table over the get_token accept/reject matrix; the issued JWT
       parsed back and its grants asserted field by field; and the impersonation case
       above.
@@ -217,10 +250,10 @@ joins late: `m.rtc.member` reaches them only through the timeline window, and MS
 tells clients not to connect to the transports of a member whose stickiness they cannot
 compute.
 
-- [ ] `EventDraft.Sticky` carrying `duration_ms`, written into the PDU as `sticky`
+- [x] `EventDraft.Sticky` carrying `duration_ms`, written into the PDU as `sticky`
       (unstable `msc4354_sticky` while that is what clients send). The hash covers it
       without a change: `hashWithout(event, "unsigned", "signatures", "hashes")`.
-- [ ] `sticky_duration_ms` on the send endpoint (unstable
+- [x] `sticky_duration_ms` on the send endpoint (unstable
       `org.matrix.msc4354.sticky_duration_ms`), strictly positive, clamped to
       3 600 000; store the expiry next to the event, computed from
       `min(received_ts, origin_server_ts)` so a forged future origin timestamp cannot
@@ -235,7 +268,7 @@ compute.
       clients key memberships on `(sender, type, content.sticky_key)`, keeping the last
       to expire, so several devices of one user are several memberships and collapsing
       them by user ID empties a call when someone's second device joins.
-- [ ] A `sticky.events` section per joined room in the sync response: deduplicated
+- [x] A `sticky.events` section per joined room in the sync response: deduplicated
       against the timeline, the RoomFilter's timeline filter applied **before** that
       dedupe, ignored users omitted, history visibility not applied, capped (100 is the
       suggested limit), each entry carrying
@@ -272,12 +305,12 @@ compute.
 
 #### L4. Federation: tokens for users on other servers
 
-- [ ] `POST /_matrix/federation/v1/rtc/livekit/get_token` (plus the unstable twin),
+- [x] `POST /_matrix/federation/v1/rtc/livekit/get_token` (plus the unstable twin),
       behind the existing X-Matrix middleware: reject when `user_id` is not of the
       origin server, when this server is not in the room, or when that user is not
       joined; 400 when `url` is not one of ours. Relay a peer's 403 and 400 to the
       client, and turn anything else into 502 `M_UNKNOWN`.
-- [ ] The client half: when `server_name` names someone else, sign the federation
+- [x] The client half: when `server_name` names someone else, sign the federation
       request, drop `server_name`, add `user_id`.
 - [ ] Publishing from remote users: MSC4195 recommends allowing it, and the upstream
       service allows it by default. Allow, and name the flag here if it is ever
@@ -296,14 +329,14 @@ compute.
 
 #### L5. Room creation, and getting rid of participants
 
-- [ ] Create the LiveKit room before answering get_token — MSC4195 requires it to exist
+- [x] Create the LiveKit room before answering get_token — MSC4195 requires it to exist
       — then set `room.auto_create: false` in the example config. With auto-create on,
       any holder of any token can create rooms on the SFU, which is also why
       `roomCreate` must stay false in the grants. Make the creation idempotent: two
       users asking at once both find no room, and one of them will get an
       already-exists error back. That case continues after checking the room is the one
       expected; every other creation error is a failure, not evidence of a race.
-- [ ] Remove the participant from the LiveKit room when a user leaves or is banned,
+- [x] Remove the participant from the LiveKit room when a user leaves or is banned,
       with `revoke_token_ts` set to now. Removing a participant is not revoking their
       token: self-hosted LiveKit cannot revoke yet, so a removed participant can walk
       back in on the same unexpired JWT. That is why the enforcement point is the
@@ -315,7 +348,7 @@ compute.
       `-livekit-key` — which is exactly what the reference service's webhook receiver
       does. Handlers then have to be idempotent and safe against duplicate and
       out-of-order deliveries, and off the request-serving goroutines.
-- [ ] Reconcile rather than trust: webhooks are not a durable log, so one missed
+- [x] Reconcile rather than trust: webhooks are not a durable log, so one missed
       delivery must not leave someone connected for the rest of the hour. Periodically
       list the SFU's participants and compare them against MatrixRTC state, removing
       participants whose Matrix membership or open slot no longer holds and reporting

@@ -1,0 +1,293 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/enimatek-nl/lattice/internal/matrix"
+	"github.com/enimatek-nl/lattice/internal/persist"
+)
+
+// Keeping the SFU and the room in step.
+//
+// Matrix and LiveKit hold the same fact - who is in the call - in two places, and the two
+// drift: a client disappears without saying goodbye, a webhook is delivered to a process that
+// is not listening, Lattice restarts while a call is up. This file is the three ways back into
+// agreement: the SFU's webhook, which is the fast path; the removal that follows a Matrix leave
+// or ban, which is the polite one; and a reconcile pass, which is the one that works when the
+// other two did not happen.
+//
+// What all three share is the same question, answered from Matrix state rather than from what
+// the SFU believes: does this participant have a live, sticky, joined member event in an open
+// slot of a room this server is in?
+
+// LiveKitWebhookEvent is the shape LiveKit POSTs to `webhook.urls`.
+//
+// The envelope is small and stable: an event name, a room, and for participant events a
+// participant. Everything else in it - tracks, quality, metadata - is either not a decision
+// this server makes or not worth decoding, and a webhook handler that dies because the SFU
+// added a field is a handler that stops enforcing.
+type LiveKitWebhookEvent struct {
+	Event string `json:"event"`
+	ID    string `json:"id"`
+	Room  struct {
+		SID  string `json:"sid"`
+		Name string `json:"name"`
+	} `json:"room"`
+	Participant struct {
+		SID      string `json:"sid"`
+		Identity string `json:"identity"`
+	} `json:"participant"`
+}
+
+// HandleLiveKitWebhook answers one webhook event from the SFU.
+//
+// `participant_joined` is the one MSC4195 asks a homeserver to act on: the SFU admits anybody
+// with a valid token, and a token cannot be revoked on a self-hosted SFU, so the person who was
+// removed from the room an hour ago can walk back in with the JWT they still hold. The answer
+// is to remove them again, immediately, and to keep tokens short.
+//
+// The handler is idempotent and tolerant of duplicates by construction: every action is
+// derived from current Matrix state, so a delivery repeated or arriving out of order does the
+// same thing twice or answers the question now. Both are safe.
+func (s *Service) HandleLiveKitWebhook(ctx context.Context, event LiveKitWebhookEvent) error {
+	sfu := s.sfu()
+	if sfu == nil {
+		return fmt.Errorf("no LiveKit SFU is configured")
+	}
+	switch event.Event {
+	case "participant_joined":
+		allowed, reason, err := s.liveKitParticipantMayBeHere(ctx, event.Room.Name, event.Participant.Identity)
+		if err != nil {
+			return err
+		}
+		if allowed {
+			return nil
+		}
+		log.Printf("livekit: removing %s from the LiveKit room of %s (%s)",
+			event.Participant.Identity, event.Room.Name, reason)
+		return sfu.removeParticipant(ctx, event.Room.Name, event.Participant.Identity)
+	default:
+		// room_started, room_finished and participant_left need nothing: the SFU owns those
+		// facts, and Matrix state does not change because a socket closed. The reconcile pass
+		// is what notices the cases where it should.
+		return nil
+	}
+}
+
+// liveKitParticipantMayBeHere answers the webhook's question from a LiveKit room name and a
+// LiveKit identity - neither of which is reversible, so the answer is found by deriving
+// identities forward from the room's live memberships and looking for a match.
+//
+// A room name this server never created is left alone rather than emptied: this server's
+// authority covers the Matrix rooms it is in, and a LiveKit room it did not make belongs to a
+// decision it was not part of. The line is logged, because it is not something that should be
+// happening on an SFU configured for one homeserver.
+func (s *Service) liveKitParticipantMayBeHere(ctx context.Context, liveRoom, identity string) (bool, string, error) {
+	record, err := s.db.LiveKitRoomRepo.Get(liveRoom)
+	if err != nil {
+		if persist.IsNotFound(err) {
+			return true, "this server did not create that LiveKit room", nil
+		}
+		return false, "", matrix.ErrInternal(err)
+	}
+	// The name has to still mean what it said: an identity derived from one slot is not valid
+	// in another, and a stale row must not be allowed to grant entry.
+	if derived, plainErr := LiveKitRoomName(record.RoomID, record.SlotID); plainErr != nil {
+		return false, "", matrix.ErrInternal(plainErr)
+	} else if derived != liveRoom {
+		return false, "the LiveKit room name does not match the slot this server recorded", nil
+	}
+	open, reason, slotErr := s.rtcSlotOpen(ctx, record.RoomID, record.SlotID)
+	if slotErr != nil {
+		return false, "", slotErr
+	}
+	if !open {
+		return false, reason, nil
+	}
+	events, err := s.db.EventRepo.Sticky(record.RoomID, s.NowMS(), 0, stickySyncLimit)
+	if err != nil {
+		return false, "", matrix.ErrInternal(err)
+	}
+	for _, event := range events {
+		if event.Type != matrix.TypeRTCMember {
+			continue
+		}
+		facts, ok := persist.RTCMemberOf(event.Content)
+		if !ok || facts.SlotID != record.SlotID || facts.MemberID == "" {
+			continue
+		}
+		candidate, plainErr := LiveKitParticipantIdentity(event.Sender, facts.MemberID)
+		if plainErr != nil {
+			continue
+		}
+		if candidate != identity {
+			continue
+		}
+		if facts.Membership != matrix.MembershipJoin {
+			return false, fmt.Sprintf("their member event says %q", facts.Membership), nil
+		}
+		mayStay, joinErr := s.roomJoined(ctx, record.RoomID, event.Sender)
+		if joinErr != nil {
+			return false, "", joinErr
+		}
+		if !mayStay {
+			return false, "their room membership is no longer join", nil
+		}
+		return true, "", nil
+	}
+	return false, "no live m.rtc.member event in this slot names that participant", nil
+}
+
+// removeLiveKitParticipants takes a person's identities out of every LiveKit room of one Matrix
+// room. MSC4195 asks for this on a leave and on a ban.
+//
+// It runs off the request path: throwing somebody out of a room must not fail because an SFU is
+// unreachable, and the removal is not what ends their ability to speak - the room's state does,
+// and the webhook plus the reconcile pass finish the job if this call does not.
+func (s *Service) removeLiveKitParticipants(ctx context.Context, roomID, sender string) {
+	sfu := s.sfu()
+	if sfu == nil {
+		return
+	}
+	events, err := s.db.EventRepo.StickyOfSender(roomID, sender, s.NowMS())
+	if err != nil || len(events) == 0 {
+		return
+	}
+	done := map[string]bool{}
+	for _, event := range events {
+		if event.Type != matrix.TypeRTCMember {
+			continue
+		}
+		facts, ok := persist.RTCMemberOf(event.Content)
+		if !ok || facts.MemberID == "" {
+			continue
+		}
+		identity, plainErr := LiveKitParticipantIdentity(sender, facts.MemberID)
+		if plainErr != nil {
+			continue
+		}
+		liveRoom, plainErr := LiveKitRoomName(roomID, facts.SlotID)
+		if plainErr != nil {
+			continue
+		}
+		if done[liveRoom+identity] {
+			continue
+		}
+		done[liveRoom+identity] = true
+		if err := sfu.removeParticipant(ctx, liveRoom, identity); err != nil {
+			log.Printf("livekit: could not remove %s from %s after %s left %s: %v",
+				identity, liveRoom, sender, roomID, err)
+		}
+	}
+}
+
+// liveKitReconcilePeriod is how often the SFU is asked who is connected.
+//
+// It is a minute: short enough that a webhook lost to a restart costs a participant a minute
+// rather than the rest of their token's hour, and long enough that listing participants is not
+// a load an SFU has to be sized for.
+const liveKitReconcilePeriod = time.Minute
+
+// stickySyncLimit is MSC4354's suggested cap on the `sticky.events` section, and the same
+// ceiling keeps a webhook check from reading a room's whole membership.
+const stickySyncLimit = 100
+
+// StartLiveKitReconcile keeps the SFU's participant list in step with Matrix state.
+//
+// Webhooks are not a durable log. One delivery that lands nowhere is otherwise enough to leave
+// somebody connected for the remaining life of their token, and the operator's only clue is
+// that a person who left a call can still be heard in it. So the loop asks the SFU who is
+// there, compares that with what the rooms say, and removes the ones whose membership, slot or
+// stickiness no longer holds. The same pass forgets the LiveKit rooms nobody has asked about in
+// a day, which is what keeps this server's ledger the size of the calls in progress.
+//
+// It runs on the maintenance cadence rather than in the request path, and it never blocks a
+// call: an SFU that will not answer costs a log line here, not a homeserver.
+func (s *Service) StartLiveKitReconcile(ctx context.Context, period time.Duration) func() {
+	if s.livekit == nil {
+		return func() {}
+	}
+	if period <= 0 {
+		period = liveKitReconcilePeriod
+	}
+	return every(ctx, period, func(context.Context) {
+		removed, forgotten, err := s.reconcileLiveKitRooms(ctx)
+		if err != nil {
+			log.Printf("livekit: reconcile pass did not finish: %v", err)
+			return
+		}
+		if removed > 0 || forgotten > 0 {
+			log.Printf("livekit: reconcile removed %d participant(s) whose Matrix membership had ended and forgot %d finished LiveKit room(s)",
+				removed, forgotten)
+		}
+	})
+}
+
+// ReconcileLiveKitRooms is the loop's body, exported so a test and an operator command can run
+// one pass without waiting for a timer.
+func (s *Service) ReconcileLiveKitRooms(ctx context.Context) (int, int64, error) {
+	return s.reconcileLiveKitRooms(ctx)
+}
+
+func (s *Service) reconcileLiveKitRooms(ctx context.Context) (int, int64, error) {
+	sfu := s.sfu()
+	if sfu == nil {
+		return 0, 0, fmt.Errorf("no LiveKit SFU is configured")
+	}
+	now := s.NowMS()
+	// A LiveKit room is only interesting while a token issued into it might still be alive, and
+	// a token lives at most an hour - which is also MSC4354's ceiling on the membership that
+	// justifies it. Asking about rooms idle longer than that answers nothing.
+	records, err := s.db.LiveKitRoomRepo.Active(now-tokenTTLMS(s.livekit), 200)
+	if err != nil {
+		return 0, 0, matrix.ErrInternal(err)
+	}
+	removed := 0
+	for _, record := range records {
+		if err := ctx.Err(); err != nil {
+			return removed, 0, err
+		}
+		identities, err := sfu.participants(ctx, record.Name)
+		if err != nil {
+			// The SFU not answering about one room says nothing about the others, and says
+			// nothing that should stop a call in progress on a working SFU.
+			log.Printf("livekit: cannot list the participants of %s: %v", record.Name, err)
+			continue
+		}
+		for _, identity := range identities {
+			allowed, reason, err := s.liveKitParticipantMayBeHere(ctx, record.Name, identity)
+			if err != nil {
+				return removed, 0, err
+			}
+			if allowed {
+				continue
+			}
+			if err := sfu.removeParticipant(ctx, record.Name, identity); err != nil {
+				log.Printf("livekit: cannot remove %s from %s (%s): %v", identity, record.Name, reason, err)
+				continue
+			}
+			removed++
+			log.Printf("livekit: removed %s from %s: %s", identity, record.Name, reason)
+		}
+	}
+	// Rooms nobody has asked about in a day are finished: the SFU closed them when they emptied,
+	// and a name kept past that is only a name that could be matched against a future call.
+	forgotten, err := s.db.LiveKitRoomRepo.Forget(now - 24*int64(time.Hour/time.Millisecond))
+	if err != nil {
+		return removed, 0, matrix.ErrInternal(err)
+	}
+	return removed, forgotten, nil
+}
+
+// tokenTTLMS is the configured token lifetime in milliseconds, with the default applied. A
+// reconcile pass asks about rooms for at least that long, because a token can still be alive for
+// all of it.
+func tokenTTLMS(cfg *LiveKitConfig) int64 {
+	if cfg == nil || cfg.TokenTTL <= 0 {
+		return int64(DefaultLiveKitTokenTTL / time.Millisecond)
+	}
+	return int64(cfg.TokenTTL / time.Millisecond)
+}

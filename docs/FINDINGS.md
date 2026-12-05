@@ -2687,3 +2687,75 @@ plan (`rooms`), and the walk to it produced four things worth not rediscovering.
   `!CcWjxySPScWJEleZKD:matrix.org as join` at exit 1. What the rehearsal could not show is the thing the
   runbook now says out loud: scrolling up in a migrated room meets an empty room until this server can
   ask a peer for a room's past.
+
+## Findings of 2026-12-06 — calling is a signature, and the SFU is a peer with opinions
+
+MatrixRTC over LiveKit, built from MSC4143, MSC4195, MSC4196 and MSC4354. The media never touches
+this server; every interesting failure does, because all of it is decisions.
+
+- **A `*matrix.Error` handed back as an `error` is not nil when it is nil.** This one cost the whole
+  federation suite a connection close per message send:
+
+  ```go
+  stickyDuration, err := stickyDurationParam(r)   // err is now *matrix.Error, boxed into `error`
+  ...
+  if err != nil { a.writeError(w, r, err) }        // true, every time, with nothing behind it
+  ```
+
+  `readRawBody` had already given `err` the interface type, so the assignment stored a typed nil and
+  the next check believed it. It does not panic at the check — it panics inside `writeError`, unwrapping
+  nothing, and Go's HTTP server turns that into a closed connection with no status line. The rule: a
+  helper returning `*matrix.Error` gets its **own** variable name. Worth knowing because the symptom
+  (EOF, no log, no status) points at the network and not at eleven lines of handler.
+- **MSC4354's order of operations is the bug, not the fields.** The timeline filter is applied
+  *before* the dedupe against `timeline.events`; inverted, an event the filter removed disappears from
+  the response entirely — not in the timeline (filtered), not in `sticky.events` (it "was" there). The
+  other two easy ones: a non-positive `sticky_duration_remaining_ms` is forbidden, so an event expiring
+  while a response is built must be dropped rather than sent with 0; and history visibility is *not*
+  applied to sticky events, which reads like an oversight until you remember the guarantee is about
+  reliable delivery rather than about reading a room's past.
+- **Stickiness is a column or it is a lie.** The live set has to survive a restart, a restore, and a
+  sync resuming from an old token, and it has to answer three callers that must agree: a sync, a
+  webhook deciding whether a caller stays on an SFU, and a reconcile pass. Timers do none of that.
+- **`sticky` is not protected from redaction**, so a redacted event is an ordinary event — and the
+  expiry has to be cleared in the same update, because a redacted event that still answered the sticky
+  query would go on being delivered eagerly, to everyone, forever.
+- **LiveKit's Twirp gateway refuses unknown fields.** It is JSON, so the temptation is to add the
+  field that "obviously" expresses intent (`revoke_token_ts` was the one wanted here) and read the
+  400 later. Only fields the message defines, and errors compared by their `code` member: `CreateRoom`
+  is idempotent in practice, and `room_already_exists`/`participant_not_found` are successes wearing a
+  4xx coat.
+- **The official server SDK is not worth it for three calls.** `livekit/server-sdk-go/v2` pulls
+  pion/webrtc, a cgo `opus` binding, grpc, psrpc, protobuf and cel-go — a few hundred modules and a C
+  toolchain in the graph, while the release image builds `CGO_ENABLED=0`. Two RoomService writes and
+  one listing are forty lines over an `http.Client` and the JWT signing already in the tree.
+- **A webhook is authenticated by a JWT the SFU mints**, `Authorization: Bearer`, signed with the
+  operator's API key and carrying that key id as `iss`. Verifying means exactly that — algorithm
+  pinned, issuer compared against `-livekit-key`, signature checked — not a comparison of a shared
+  secret string, and not the Matrix auth middleware: the SFU has no Matrix token and never will.
+- **Removing a participant does not revoke their token** on a self-hosted LiveKit (the upstream PR
+  has landed nowhere yet), so the enforcement point is the participant-joined webhook plus a reconcile
+  pass, and the token's `exp` is the backstop. Two of the three must be able to fail without the
+  homeserver noticing: a lost webhook costs a minute, and a missing participant removal must never
+  make leaving a room fail — hence off the request path, on the maintenance cadence.
+- **`nbf` is now, not a minute ago.** The access-token helper elsewhere in this repository signs
+  tokens with an hour of clock leeway on purpose; copying that habit here would break the only
+  revocation mechanism LiveKit Cloud has, because revocation keys off `nbf`.
+- **`iss` is the key id, and the pair is one entry of the SFU's `keys:` map.** Three flags, not the
+  two the question implied: URL, key id, secret. Half a pair is the failure worth refusing at
+  start-up — it shows up as media that never arrives, an hour into a call, and no log line on either
+  side that says "signature".
+- **A room that can hold a call is born able to.** MSC4196: put the open `m.rtc.slot` in
+  `initial_state`, because MSC4143 gates the slot behind `state_default` and `private_chat` gives that
+  to the creator alone. A room where only the creator can start a call is a room where calls do not
+  happen. `public_chat` is excluded, and the `encryption` block appears exactly when the room also
+  declares `m.room.encryption` — mandatory in an encrypted room, forbidden in an unencrypted one.
+- **Measured against the running stack** (`livekit`, `livekit-redis`, `livekit-eturnal`,
+  `synapse-livekit` on the same host): the SFU has `turn.enabled: false` and two key ids, so Lattice
+  takes one pair and the SFU's config otherwise stands; `jwt.matrix.enimatek.nl` is the sidecar,
+  CORS-open, which is what a browser-calls-the-service legacy flow needs and a homeserver endpoint
+  does not. `LIVEKIT_FULL_ACCESS_HOMESERVERS` exists only because that service has to ask a
+  homeserver whether a user is in a room — in Lattice that is a row.
+- **What the tests do not prove**: no test here puts audio on the wire. The stand-in SFU records that
+  the room was created *before* the token was handed out and that a removed identity is the derived
+  one, which is the decision layer; two browsers in a real call is M1, and M1 is a person's afternoon.

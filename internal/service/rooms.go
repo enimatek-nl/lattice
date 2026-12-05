@@ -359,6 +359,26 @@ func (s *Service) writeInitialState(ctx context.Context, roomID string, params C
 			return err
 		}
 	}
+	// MSC4196: a room built for a small group of people gets its `m.call` slot already open.
+	//
+	// The slot is what lets a MatrixRTC session run in a room, and MSC4143 keeps it behind the
+	// room's state power level - which under the `private_chat` preset means the creator alone.
+	// A room where only the person who made it can start a call is a room where calls do not
+	// happen, so the specification's answer is to put the slot in at creation, where nobody has
+	// to be powerful later. The `public_chat` preset is left out deliberately: a room anybody can
+	// walk into is not a room where calling should be on by default.
+	//
+	// Encryption follows the room rather than the other way round. MSC4143 makes media
+	// encryption mandatory in an encrypted room and forbidden in an unencrypted one, so the
+	// `encryption` block appears exactly when the room also declares `m.room.encryption` among
+	// its initial state - and the only type there is `m.per_member`.
+	if slot := rtcSlotForCreation(params); slot != nil {
+		if err := s.appendStateKey(ctx, roomID, params.Creator, matrix.TypeRTCSlot, *slot.StateKey,
+			matrix.MustParseObject(matrix.Encode(slot.Content))); err != nil {
+			return err
+		}
+	}
+
 	if params.Alias != "" {
 		// The event names the alias in full. A bare localpart is not an identifier:
 		// a client, a public room list or another server cannot resolve it, and the
@@ -580,4 +600,36 @@ func (s *Service) normaliseAlias(alias string) (matrix.Alias, error) {
 		return "", matrix.ErrInvalidParam("invalid alias %q", alias)
 	}
 	return matrix.Alias(alias), nil
+}
+
+// rtcSlotForCreation decides whether a room being created is born with an open `m.call` slot,
+// and with which content. A nil answer means "no slot": the public preset.
+func rtcSlotForCreation(params CreateRoomParams) *matrix.Event {
+	if params.Preset == PresetPublicChat {
+		return nil
+	}
+	content := matrix.Object{
+		"status": "open",
+		"application": matrix.Object{
+			"type": LiveKitSlotApplication,
+		},
+	}
+	// The caller's own initial_state is the place encryption is declared; the room's slot has
+	// to agree with it, because a slot without an encryption type in an encrypted room is a slot
+	// clients must refuse.
+	encrypted := false
+	for _, event := range params.InitialStates {
+		if event.Type == matrix.TypeEncryption {
+			encrypted = true
+			break
+		}
+	}
+	if encrypted {
+		content["encryption"] = matrix.Object{"type": "m.per_member"}
+	}
+	return &matrix.Event{
+		Type:     matrix.TypeRTCSlot,
+		StateKey: StateKeyOf(LiveKitDefaultSlot),
+		Content:  matrix.Encode(content),
+	}
 }

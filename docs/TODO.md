@@ -1256,13 +1256,20 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 
 ### G. Video calls
 
-- [ ] The LiveKit / MatrixRTC plan and its L-steps: [RTC-PLAN.md](RTC-PLAN.md). Nothing of it is built — no
-      `/rtc/*` route exists — and the operator's Synapse already runs the stack Lattice would absorb: a
-      LiveKit SFU at `https://livekit.vaulteq.com` plus `lk-jwt-service` (`synapse-livekit`), whose only real
-      need for Synapse is asking whether a user is in a room. Measure before coding L1: the client in this
-      field speaks the **legacy** `/sfu/get` flow (participant ids carry a device id, the service runs the
-      deadman FSM itself, and Caddy opens CORS on the token host), so decide there whether the client is
-      upgraded or Lattice answers the legacy endpoint too.
+- [x] The LiveKit / MatrixRTC plan and its L-steps: [RTC-PLAN.md](RTC-PLAN.md). **L1..L5 are built on
+      branch `rtc-livekit`** (2026-12-06): the SFU is announced, tokens are signed with the MSC4195
+      grants, `sticky_duration_ms` and the `sticky.events` sync section carry MSC4354, a room is born
+      with its `m.call#room` slot open, the LiveKit room is created before a token is handed out, the
+      participant-joined webhook re-checks membership, and a reconcile pass clears the SFU every
+      minute. Legacy is not supported by decision: no `/sfu/get`, no `rtc_foci` in `.well-known`, no
+      unstable route twins — which means **the Element Call on this host has to be new enough** or
+      calling stays on `synapse-livekit`.
+- [ ] The same branch's M1 gate: two accounts and one browser each, in a real call against a real
+      SFU — audio, a late joiner seeing them, a ban ending it mid-call, and a restart of each side.
+      Nothing in this repository puts media on a wire; the stand-in SFU proves the decisions, not the
+      RTP.
+- [ ] L6 (MSC4140 delayed events, and MSC4195's delegated leave). Optional in the MSC, and the
+      client-side deadman switch works without it; it is a feature of its own, listed as such.
 
 ### H. Questions the `retry` audit left open
 

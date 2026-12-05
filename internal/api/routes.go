@@ -16,11 +16,16 @@ func (a *App) registerRoutes() {
 	a.registerKeysRoutes()
 	a.registerKeyBackupRoutes()
 	a.registerThirdPartyRoutes()
+	a.registerRTCRoutes()
 	// The server-server routes come last, and only when the flag is on: with it off
 	// those paths are not registered at all, which is how they keep answering
 	// M_UNRECOGNIZED.
 	if a.cfg.Federation {
 		a.registerFederationRoutes()
+		// The MatrixRTC token endpoint a peer needs, mounted with the rest of the
+		// server-server API: with federation off there is nobody to answer, and with no SFU
+		// there is nothing to sign.
+		a.registerLiveKitFederationRoute()
 	}
 }
 

@@ -1,0 +1,579 @@
+// MatrixRTC over LiveKit: what this server signs, and what it says about the SFU.
+//
+// MSC4143 put the RTC session in room events, and MSC4195 put the LiveKit transport's
+// token endpoint on the homeserver. That second move is why this file is here rather
+// than in a sidecar: the media never passes through Lattice, but the decision about who
+// may publish it does, and the two facts that decision rests on - who is asking, and
+// whether they are in the room - are already rows in this database. A deployment is
+// therefore Lattice plus one LiveKit instance, with no application service, no admin
+// API hop and no OpenID exchange between them.
+//
+// What Lattice does not do is run the SFU, or pretend to know what one is capable of.
+// Without the three flags of [LiveKitConfig] nothing in here is mounted at all: the
+// transport is not announced, the endpoints do not exist, and the server behaves exactly
+// as it did before calling was wired up.
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/enimatek-nl/lattice/internal/matrix"
+	"github.com/enimatek-nl/lattice/internal/persist"
+)
+
+// LiveKitTransportType is the transport identifier MSC4195 announces.
+//
+// The reference implementations still say "livekit"; the specification says
+// "m.livekit", and the type has to follow the Common Namespaced Identifier Grammar,
+// which "livekit" does not. Lattice answers the question as the specification asks it.
+const LiveKitTransportType = "m.livekit"
+
+// LiveKitSlotApplication is the application type of the call application MSC4196
+// defines, and LiveKitDefaultSlot its default slot: the slot id is the state key of the
+// m.rtc.slot event, "{application}#{application_slot_id}".
+const (
+	LiveKitSlotApplication = "m.call"
+	LiveKitDefaultSlot     = "m.call#room"
+)
+
+// DefaultLiveKitTokenTTL bounds a join token's life.
+//
+// MSC4195 wants a short `exp` because a self-hosted LiveKit cannot revoke a token yet:
+// removing a participant does not invalidate the JWT they walked in on, so the expiry is
+// the only thing that ends a token's power. An hour is the lifetime the MSC's own example
+// uses, and it is also the ceiling MSC4354 puts on the stickiness that says a member is
+// still present - so a token does not outlive the membership that justifies it.
+const DefaultLiveKitTokenTTL = time.Hour
+
+// LiveKitConfig is the whole of what an operator says about an SFU: where clients reach
+// it, and the key pair it trusts tokens signed with.
+type LiveKitConfig struct {
+	// URL is announced to clients exactly as it was typed. What the container reports for
+	// itself is not this: an SFU behind a reverse proxy answers on an address nobody
+	// outside the host can dial, and a deployment whose announced URL differs from the one
+	// its tokens were minted for shows up as media that never arrives.
+	URL string
+	// Key and Secret are one entry of the SFU's `keys:` map. The key id goes into the
+	// token's `iss`; the secret is what signs it.
+	Key    string
+	Secret string
+	// TokenTTL bounds an issued token. Zero means [DefaultLiveKitTokenTTL].
+	TokenTTL time.Duration
+	// APIURL is where Lattice itself reaches the SFU, when that is not the address clients
+	// use - an SFU published through a proxy, called directly inside the container network.
+	// Empty means URL.
+	APIURL string
+}
+
+// normalised returns the URL with its scheme's transport spelling, for comparing a URL a
+// client sent against the one the operator typed.
+//
+// A client asks for `wss://sfu.example`, an operator writes `https://sfu.example/` because
+// that is what a proxy listens on and what a browser's developer tools show. They name the
+// same SFU, and rejecting one of them for spelling the other would refuse a join rather
+// than a forgery. Only scheme and host are compared: the path of a LiveKit signalling URL
+// is not the operator's to choose.
+func (c *LiveKitConfig) matches(candidate string) bool {
+	want := liveKitURLKey(c.URL)
+	got := liveKitURLKey(candidate)
+	return want != "" && got != "" && subtle.ConstantTimeCompare([]byte(want), []byte(got)) == 1
+}
+
+// liveKitURLKey reduces a LiveKit URL to the form that says which SFU it names:
+// lower-cased host and port, scheme folded onto its WebSocket spelling, no trailing slash.
+func liveKitURLKey(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		// Not a URL at all. Comparing the trimmed text is still the right answer for a
+		// bare host:port, which is how an operator may name an SFU on its own network.
+		return strings.ToLower(strings.TrimRight(raw, "/"))
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "https":
+		scheme = "wss"
+	case "http":
+		scheme = "ws"
+	}
+	return scheme + "://" + strings.ToLower(parsed.Host)
+}
+
+// WithLiveKit points this server at an SFU.
+//
+// The option takes an already validated [LiveKitConfig]: [ValidateLiveKit] is what a start-up
+// calls, and a configuration that reaches here unvalidated is a programming error rather than
+// an operator's mistake. Passing nil, or a config with nothing in it, leaves calling off.
+func WithLiveKit(config *LiveKitConfig) Option {
+	return func(s *Service) {
+		if config == nil || config.URL == "" || config.Key == "" || config.Secret == "" {
+			return
+		}
+		s.livekit = config
+	}
+}
+
+// LiveKitEnabled reports whether this server has an SFU to speak of.
+func (s *Service) LiveKitEnabled() bool { return s.livekit != nil }
+
+// LiveKitURL is the SFU address announced to clients, empty when there is none.
+func (s *Service) LiveKitURL() string {
+	if s.livekit == nil {
+		return ""
+	}
+	return s.livekit.URL
+}
+
+// ValidateLiveKit checks what an operator named about the SFU at the moment the server
+// starts, where a mistake is a line they read instead of a call that fails an hour later
+// in somebody's living room.
+//
+// Half a configuration is the mistake worth catching: a key with no secret, or a secret
+// with no key, makes every token this server signs one the SFU refuses, and the client's
+// complaint is about media, not about signatures.
+func ValidateLiveKit(rawURL, key, secret string) (*LiveKitConfig, error) {
+	rawURL, key, secret = strings.TrimSpace(rawURL), strings.TrimSpace(key), strings.TrimSpace(secret)
+	if rawURL == "" && key == "" && secret == "" {
+		return nil, nil
+	}
+	if rawURL == "" {
+		return nil, errors.New("a LiveKit key and secret were given without -livekit-url: clients would have no address to connect to")
+	}
+	if key == "" || secret == "" {
+		return nil, fmt.Errorf("-livekit-url is set but %s is not: the SFU trusts only a token signed with the secret of the key id it knows, so an incomplete pair means every call fails",
+			func() string {
+				if key == "" {
+					return "-livekit-key"
+				}
+				return "-livekit-secret"
+			}())
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return nil, fmt.Errorf("-livekit-url %q is not a URL a client can dial: name the SFU as wss://host[:port]", rawURL)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "wss", "https", "ws", "http":
+	default:
+		return nil, fmt.Errorf("-livekit-url %q has the scheme %q; clients reach a LiveKit SFU over wss:// (or https://, which is the same proxy port)", rawURL, parsed.Scheme)
+	}
+	if strings.ToLower(parsed.Scheme) == "ws" {
+		return nil, fmt.Errorf("-livekit-url %q is plain ws: the token this server signs would cross the network in the clear, and the media key material with it", rawURL)
+	}
+	return &LiveKitConfig{URL: rawURL, Key: key, Secret: secret}, nil
+}
+
+// RTCTransports answers GET /_matrix/client/v1/rtc/transports: the transports this
+// server supports, in the order it would prefer a client to use them.
+//
+// The answer is empty rather than absent when no SFU is configured - but the route is not
+// registered then either, so an empty list means "this server speaks MatrixRTC discovery
+// and has no infrastructure of its own", which is a real state for a deployment whose
+// users publish on somebody else's SFU.
+func (s *Service) RTCTransports() matrix.Array {
+	transports := matrix.Array{}
+	if s.livekit != nil {
+		transports = append(transports, matrix.Object{
+			"type": LiveKitTransportType,
+			"url":  s.livekit.URL,
+		})
+	}
+	return transports
+}
+
+// LiveKitRoomName derives the LiveKit room name of one MatrixRTC slot.
+//
+//	livekit_room_name = base64url_unpadded( SHA256( CanonicalJSON([ room_id, slot_id ]) ) )
+//
+// Two rules hang off this function, both MUSTs in MSC4195: different slots must never map
+// to the same LiveKit room, and all members of one slot must map to the same one. Getting
+// the first wrong puts two calls in one room; getting the second wrong splits one call
+// across rooms, and what the participants see is a call where nobody answers.
+//
+// The pseudonymisation is the point of hashing at all: the SFU should not learn which
+// Matrix room is being talked about, nor which slot of it.
+func LiveKitRoomName(roomID, slotID string) (string, error) {
+	return liveKitHash(roomID, slotID)
+}
+
+// LiveKitParticipantIdentity derives the LiveKit identity of one member of one slot, from
+// the sender of their m.rtc.member event and that event's member.id.
+//
+// The sender is in the hash because a member id is not owned by anybody: without it,
+// reading someone else's member id out of an event would be enough to take their identity
+// on the SFU. With it, a member id can only be impersonated by the user whose event named
+// it, which harms nobody but them.
+func LiveKitParticipantIdentity(sender, memberID string) (string, error) {
+	return liveKitHash(sender, memberID)
+}
+
+// liveKitHash is the derivation both of the above share: canonical JSON of a two-element
+// array, hashed with SHA-256, encoded in unpadded base64.
+func liveKitHash(first, second string) (string, error) {
+	encoded, err := matrix.CanonicalJSON(matrix.Array{first, second})
+	if err != nil {
+		return "", fmt.Errorf("canonicalising %q and %q: %w", first, second, err)
+	}
+	sum := sha256.Sum256(encoded)
+	return base64.RawStdEncoding.EncodeToString(sum[:]), nil
+}
+
+// liveKitVideoGrant is the `video` claim of a LiveKit access token. Only the fields
+// MSC4195 prescribes are ever written, and each of them is prescribed for a reason:
+//
+//   - roomCreate doubles as the right to delete any room, which is a denial of service
+//     against every call on the SFU, so it stays false and the homeserver creates the room
+//     itself;
+//   - hidden would let a participant sit in the room subscribing to everyone without ever
+//     being seen, which is the opposite of a call;
+//   - canSubscribe is true for every token, so that one token per SFU covers publishing
+//     and subscribing, which is what keeps a session's connection count down.
+type liveKitVideoGrant struct {
+	Room                 string `json:"room"`
+	RoomCreate           bool   `json:"roomCreate"`
+	RoomJoin             bool   `json:"roomJoin"`
+	CanPublish           bool   `json:"canPublish"`
+	CanSubscribe         bool   `json:"canSubscribe"`
+	CanUpdateOwnMetadata bool   `json:"canUpdateOwnMetadata"`
+	Hidden               bool   `json:"hidden"`
+	// RoomAdmin is the right to call the SFU's RoomService API for that room - creating it,
+	// listing and removing participants. It never goes into a client token: only into the
+	// tokens Lattice signs for the SFU itself.
+	RoomAdmin bool `json:"roomAdmin,omitempty"`
+}
+
+// liveKitClaims is the payload of a LiveKit access token: the registered claims LiveKit
+// reads, plus the video grant.
+type liveKitClaims struct {
+	jwt.RegisteredClaims
+	Video liveKitVideoGrant `json:"video"`
+}
+
+// joinToken signs the token a client presents to the SFU to join one LiveKit room as one
+// participant.
+//
+// `nbf` is now, not a minute ago: LiveKit uses the not-before timestamp for token
+// revocation, and a token valid before it was issued is a token that cannot be revoked by
+// that mechanism. `exp` is the fallback for a self-hosted SFU, which cannot revoke at all
+// yet - see [DefaultLiveKitTokenTTL].
+func (c *LiveKitConfig) joinToken(identity, room string, canPublish bool, now time.Time, ttl time.Duration) (string, error) {
+	if ttl <= 0 {
+		ttl = DefaultLiveKitTokenTTL
+	}
+	claims := liveKitClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    c.Key,
+			Subject:   identity,
+			NotBefore: jwt.NewNumericDate(now),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+		},
+		Video: liveKitVideoGrant{
+			Room:         room,
+			RoomCreate:   false,
+			RoomJoin:     true,
+			CanPublish:   canPublish,
+			CanSubscribe: true,
+			Hidden:       false,
+		},
+	}
+	return c.sign(claims)
+}
+
+// apiToken signs a token for the SFU's own RoomService API: Lattice asking the SFU to
+// create a room, list its participants or remove one. The grant is the room plus
+// RoomAdmin, and nothing else.
+func (c *LiveKitConfig) apiToken(room string, now time.Time) (string, error) {
+	claims := liveKitClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    c.Key,
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),
+		},
+		Video: liveKitVideoGrant{Room: room, RoomAdmin: true},
+	}
+	return c.sign(claims)
+}
+
+// sign writes the HS256 JWT. The algorithm is pinned on the way out the same way it would
+// be pinned on the way in: a token whose algorithm is whatever the header says is a token
+// whose verification is the attacker's choice.
+func (c *LiveKitConfig) sign(claims jwt.Claims) (string, error) {
+	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(c.Secret))
+	if err != nil {
+		return "", fmt.Errorf("signing a LiveKit token: %w", err)
+	}
+	return signed, nil
+}
+
+// VerifyWebhookToken checks the `Authorization: Bearer <jwt>` an SFU puts on its webhook
+// POSTs.
+//
+// It is not a comparison of a shared secret: the SFU mints that token from one of its own
+// API keys, so the checks are the ones any token gets - the algorithm, the key id it
+// claims against the one configured, and the signature - plus the expiry the SFU wrote.
+func (c *LiveKitConfig) VerifyWebhookToken(raw string) error {
+	token, err := jwt.ParseWithClaims(raw, &liveKitClaims{}, func(tok *jwt.Token) (any, error) {
+		if _, ok := tok.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("the webhook token is signed with %v, not an HMAC", tok.Method.Alg())
+		}
+		issuer, err := tok.Claims.GetIssuer()
+		if err != nil {
+			return nil, fmt.Errorf("the webhook token names no issuer: %w", err)
+		}
+		if issuer != c.Key {
+			return nil, fmt.Errorf("the webhook token claims to come from %q, which is not the configured LiveKit key", issuer)
+		}
+		return []byte(c.Secret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	if err != nil {
+		return fmt.Errorf("the webhook token does not verify: %w", err)
+	}
+	if !token.Valid {
+		return errors.New("the webhook token does not verify")
+	}
+	return nil
+}
+
+// LiveKitWebhookAuthorized checks the `Authorization` header of a webhook POST from the SFU.
+// It is the whole of the request's authentication: there is no Matrix token in play, and the
+// SFU proves itself with a JWT minted from the same key pair the tokens it admits are signed
+// with. An unconfigured server refuses, because a webhook arriving at a server with no SFU is
+// somebody's misconfiguration and the answer to that is a refusal, not a shrug.
+func (s *Service) LiveKitWebhookAuthorized(authorization string) error {
+	if s.livekit == nil {
+		return errors.New("this server has no LiveKit SFU, so no webhook from one is expected")
+	}
+	raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(authorization), "Bearer "))
+	if raw == "" || raw == authorization && strings.TrimSpace(authorization) != "" {
+		return errors.New("the webhook carries no bearer token")
+	}
+	return s.livekit.VerifyWebhookToken(raw)
+}
+
+// LiveKitTokenRequest is the body of POST /_matrix/client/v1/rtc/livekit/get_token, plus
+// the `user_id` that only the federation form carries.
+type LiveKitTokenRequest struct {
+	// ServerName is the server whose SFU the token is for. Empty means this server.
+	ServerName string
+	// URL is the SFU address the client got from /rtc/transports or from another member's
+	// m.rtc.member event.
+	URL string
+	// RoomID and SlotID name the MatrixRTC session.
+	RoomID string
+	SlotID string
+	// MemberID is the `member.id` of the requester's own m.rtc.member event. It is never
+	// taken as the identity of the requester: the sender half of the derivation is whoever
+	// authenticated, whatever this field says.
+	MemberID string
+	// UserID is present only on the federation endpoint, where the peer asks on behalf of
+	// one of its own users.
+	UserID string
+}
+
+// LiveKitToken answers a token request for a local user, or relays it to the server that
+// owns the SFU being asked for.
+//
+// The rejections are the MSC's, and no more than the MSC's. In particular this does not
+// require an open slot or a live m.rtc.member event: the MSC's own sequence has the client
+// get its token, connect to the SFU, and only then publish the member event that records
+// the connection, so a gate here would refuse the join it exists to authorise. Slot and
+// membership validity are enforced where the decision is actually made - at the SFU's
+// participant-joined webhook, in [LiveKitParticipantAllowed] - and the short expiry bounds
+// the window in between.
+func (s *Service) LiveKitToken(ctx context.Context, userID string, req LiveKitTokenRequest) (string, *matrix.Error) {
+	if s.livekit == nil {
+		return "", matrix.ErrUnrecognized("this server supports no LiveKit transport")
+	}
+	if err := requireRTCCallFields(req); err != nil {
+		return "", err
+	}
+	serverName := strings.TrimSpace(req.ServerName)
+	if serverName == "" {
+		serverName = s.serverName
+	}
+	if serverName != s.serverName {
+		return s.relayLiveKitToken(ctx, userID, req, serverName)
+	}
+	if !s.livekit.matches(req.URL) {
+		// The client was told which URL to ask for. A URL that is not ours is a client that
+		// has been told something else - or is asking this server to sign for an SFU it has
+		// no business vouching for.
+		return "", matrix.ErrInvalidParam("url %q is not this server's LiveKit SFU", req.URL)
+	}
+	return s.issueLiveKitToken(ctx, userID, req)
+}
+
+// requireRTCCallFields checks the four properties MSC4195 marks REQUIRED, naming the one
+// that is missing rather than answering a bare 400.
+func requireRTCCallFields(req LiveKitTokenRequest) *matrix.Error {
+	for _, field := range []struct{ name, value string }{
+		{"url", req.URL},
+		{"room_id", req.RoomID},
+		{"slot_id", req.SlotID},
+		{"member_id", req.MemberID},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			return matrix.ErrMissingParam("%s", field.name)
+		}
+	}
+	return nil
+}
+
+// issueLiveKitToken derives the LiveKit room and identity, makes sure the room exists, and
+// signs.
+func (s *Service) issueLiveKitToken(ctx context.Context, userID string, req LiveKitTokenRequest) (string, *matrix.Error) {
+	joined, err := s.roomJoined(ctx, req.RoomID, userID)
+	if err != nil {
+		return "", err
+	}
+	if !joined {
+		// The MSC's own reason, verbatim in kind: a token is a key to a room, and somebody
+		// who left or was kicked must not hold one.
+		return "", matrix.ErrForbidden("you are not joined to %s", req.RoomID)
+	}
+	roomName, plainErr := LiveKitRoomName(req.RoomID, req.SlotID)
+	if plainErr != nil {
+		return "", matrix.ErrInternal(err)
+	}
+	identity, plainErr := LiveKitParticipantIdentity(userID, req.MemberID)
+	if plainErr != nil {
+		return "", matrix.ErrInternal(err)
+	}
+	// The room has to exist before the client is pointed at it: joining a LiveKit room that
+	// is not there fails, and an SFU configured to create on demand would let any token
+	// holder create rooms. So the homeserver creates it, and the grants keep `roomCreate`
+	// false.
+	// The room has to exist before a client is pointed at it: joining a LiveKit room that is
+	// not there fails, and an SFU left to create rooms on demand lets any holder of any token
+	// create them. So the homeserver creates it, and the grants keep `roomCreate` false.
+	if err := s.ensureLiveKitRoom(ctx, roomName); err != nil {
+		// The SFU being down costs calls, not the homeserver: this fails the token request
+		// and says why, and every other endpoint keeps answering.
+		return "", matrix.NewError(matrix.ErrCodeUnknown, http.StatusBadGateway,
+			fmt.Sprintf("the LiveKit SFU could not prepare the room for %s", req.RoomID)).WithCause(err)
+	}
+	// Which Matrix room and slot this LiveKit room stands for is the question a webhook and a
+	// reconcile pass have to answer, and only this server knows it.
+	if err := s.recordLiveKitRoom(ctx, roomName, req.RoomID, req.SlotID); err != nil {
+		return "", matrix.ErrInternal(err)
+	}
+	token, tokenErr := s.livekit.joinToken(identity, roomName, true, s.Now(), s.livekit.TokenTTL)
+	if tokenErr != nil {
+		return "", matrix.ErrInternal(tokenErr)
+	}
+	return token, nil
+}
+
+// LiveKitParticipantAllowed re-answers the question the SFU just asked: may this
+// participant be in this room right now.
+//
+// It is the enforcement point MSC4195 puts on the SFU's webhook, and it checks the four
+// things MSC4143 says make a member joined: the room membership is join, an open slot
+// exists, the member's own sticky member event says join for that slot, and that event is
+// still sticky. A fifth answer comes from the SFU's own name for the room: an identity
+// derived from a sender and a member id is only valid inside the room those came from.
+func (s *Service) LiveKitParticipantAllowed(ctx context.Context, roomID, slotID, sender, memberID string) (bool, string, error) {
+	joined, err := s.roomJoined(ctx, roomID, sender)
+	if err != nil {
+		return false, "", err
+	}
+	if !joined {
+		return false, "sender is not joined to the room", nil
+	}
+	open, reason, slotErr := s.rtcSlotOpen(ctx, roomID, slotID)
+	if slotErr != nil {
+		return false, "", slotErr
+	}
+	if !open {
+		return false, reason, nil
+	}
+	return s.rtcMemberJoined(ctx, roomID, slotID, sender, memberID)
+}
+
+// rtcSlotOpen asks the room whether a slot is open: an m.rtc.slot state event at that
+// state key whose status is "open".
+func (s *Service) rtcSlotOpen(ctx context.Context, roomID, slotID string) (bool, string, error) {
+	state, err := s.db.StateRepo.Get(roomID, matrix.TypeRTCSlot, slotID)
+	if err != nil {
+		if persist.IsNotFound(err) {
+			return false, "the room holds no m.rtc.slot event for this slot", nil
+		}
+		return false, "", matrix.ErrInternal(err)
+	}
+	var content struct {
+		Status string `json:"status"`
+	}
+	if err := matrix.DecodeContent(matrix.RawMessage(state.Content), &content); err != nil {
+		return false, "the slot event's content cannot be read", nil
+	}
+	if content.Status != "open" {
+		return false, fmt.Sprintf("the slot is %q, not open", content.Status), nil
+	}
+	return true, "", nil
+}
+
+// roomJoined answers the question every RTC decision starts from: is this user joined to this
+// room right now.
+//
+// It is here rather than in the caller because three endpoints and one webhook ask it, and a
+// fourth reading of "joined" - counting a invite, a knock or a leave as good enough - would be
+// a different bug in each of them.
+func (s *Service) roomJoined(ctx context.Context, roomID, userID string) (bool, *matrix.Error) {
+	if err := ctx.Err(); err != nil {
+		return false, matrix.ErrInternal(err)
+	}
+	row, err := s.db.MembershipRepo.Get(roomID, userID)
+	if err != nil {
+		if persist.IsNotFound(err) {
+			return false, nil
+		}
+		return false, matrix.ErrInternal(err)
+	}
+	return row.Membership == matrix.MembershipJoin, nil
+}
+
+// rtcMemberJoined asks whether a member's own sticky m.rtc.member event still joins them to a
+// slot. It is the third of the three checks MSC4143 makes a joined participant, after room
+// membership and an open slot.
+//
+// A leave is not a membership: MSC4143 says a member leaves by sending a member event with
+// `membership: leave`, and what ends their presence is that event arriving, not the old join
+// event ceasing to be the newest thing. So the event found here has to say join.
+func (s *Service) rtcMemberJoined(ctx context.Context, roomID, slotID, sender, memberID string) (bool, string, error) {
+	if err := ctx.Err(); err != nil {
+		return false, "", err
+	}
+	event, err := s.db.EventRepo.StickyOfMember(roomID, slotID, sender, memberID, s.NowMS())
+	if err != nil {
+		return false, "", matrix.ErrInternal(err)
+	}
+	if event == nil {
+		return false, "no unexpired m.rtc.member event joins this member to the slot", nil
+	}
+	if facts, ok := persist.RTCMemberOf(event.Content); ok && facts.Membership != matrix.MembershipJoin {
+		return false, fmt.Sprintf("the member event says %q, not join", facts.Membership), nil
+	}
+	return true, "", nil
+}
+
+// RTCMemberIsJoined is the webhook's question in one call: may this participant still be in
+// this room, and if not, why not. The reason is for the log and the operator, never for the
+// SFU, which gets a remove either way.
+func (s *Service) RTCMemberIsJoined(ctx context.Context, roomID, slotID, sender, memberID string) (bool, string, error) {
+	return s.LiveKitParticipantAllowed(ctx, roomID, slotID, sender, memberID)
+}

@@ -47,10 +47,25 @@ var UnstableFeatures = map[string]bool{
 }
 
 // unstableFeaturesCopy returns a copy suitable for serialisation.
+//
+// Two of the flags are conditional, and the condition is a fact about the deployment rather
+// than about the code: MatrixRTC discovery and the LiveKit transport are advertised only by a
+// server that has an SFU to announce. Advertising them without one invites a client to ask for
+// a token from an endpoint that does not exist, which is a call that fails in a way nobody can
+// read.
+//
+// Both flags are the `.stable` spelling. MSC4143 and MSC4195 say a server that serves the
+// stable paths before the spec revision carrying them should say so with exactly these names,
+// so a client that has to ask before using the endpoints finds them at the unprefixed path -
+// which is the whole of Lattice's MatrixRTC surface: no unstable twins, no legacy service.
 func (s *Service) unstableFeaturesCopy() map[string]bool {
-	features := make(map[string]bool, len(UnstableFeatures))
+	features := make(map[string]bool, len(UnstableFeatures)+2)
 	for name, enabled := range UnstableFeatures {
 		features[name] = enabled
+	}
+	if s.livekit != nil {
+		features["org.matrix.msc4143.stable"] = true
+		features["org.matrix.msc4195.stable"] = true
 	}
 	return features
 }

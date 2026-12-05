@@ -209,6 +209,31 @@ func (s *Service) AppendEvent(ctx context.Context, draft *EventDraft) (*persist.
 	// specification's transaction rules make the unit of delivery a queued batch rather
 	// than an event.
 	s.queueEventForPeers(ctx, created, version)
+	if draft.Type == matrix.TypeMember && draft.StateKey != nil {
+		if membershipIsJoin(created.Content) {
+			// MSC4354: when a new server joins a room, the servers already in it owe it all of
+			// their own unexpired sticky events. Nothing else carries them - they are message
+			// events, so state resolution never mentions them - and the case that breaks without
+			// this is the one sticky events exist for: somebody joining a room where a call is
+			// already running, and being shown an empty call.
+			s.pushStickyEventsToPeers(ctx, draft.RoomID)
+		} else if s.LiveKitEnabled() {
+			// MSC4195: a leave or a ban takes the person's LiveKit identities with it. Off this
+			// request, because an SFU that will not answer must not make a room's own state
+			// change fail - and the webhook re-check and the reconcile pass are what make the
+			// removal stick on a self-hosted SFU, which cannot revoke the token in their pocket.
+			go func(roomID, sender string) {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						log.Printf("livekit: removing the participants of %s after they left %s panicked: %v", sender, roomID, recovered)
+					}
+				}()
+				callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveKitSFUTimeout)
+				defer cancel()
+				s.removeLiveKitParticipants(callCtx, roomID, sender)
+			}(draft.RoomID, *draft.StateKey)
+		}
+	}
 	if err := s.notifyParticipants(ctx, draft.RoomID, created); err != nil {
 		log.Printf("push rule evaluation for %s failed: %v", created.EventID, err)
 	}

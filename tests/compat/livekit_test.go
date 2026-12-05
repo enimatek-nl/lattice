@@ -1,0 +1,776 @@
+package compat
+
+// The calling stack, tested: what a server announces, what it signs, what it refuses, and what
+// it does to the SFU when somebody's presence in a room ends.
+//
+// The SFU itself is a stand-in here, and deliberately: what is under test is the decisions
+// Lattice makes - who gets a key to a call, which room that key opens, when a participant gets
+// thrown out - not LiveKit's behaviour. The stand-in records every call made to it, because
+// "the homeserver created the room before handing out a token for it" is a property of the
+// sequence, and a sequence is only visible in a log.
+//
+// MSC4143, MSC4195 and MSC4354 are the specifications this file works through.
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/enimatek-nl/lattice/internal/api"
+	"github.com/enimatek-nl/lattice/internal/service"
+)
+
+// liveKitTestKey and liveKitTestSecret are the pair the stand-in SFU and the server agree on.
+// They are test values, and the test that decodes a token uses them to verify the signature,
+// which is the only way to know the server signed with the secret rather than something else.
+const (
+	liveKitTestKey    = "APItestkey"
+	liveKitTestSecret = "0123456789abcdef0123456789abcdef"
+	liveKitTestURL    = "wss://livekit.example.org"
+)
+
+// fakeSFU stands in for a LiveKit instance and remembers what it was asked to do.
+type fakeSFU struct {
+	mu       sync.Mutex
+	server   *httptest.Server
+	created  []string
+	removed  []string
+	requests int
+	// failCreate makes CreateRoom refuse, which is how a test says "the SFU is down".
+	failCreate bool
+}
+
+func newFakeSFU(t *testing.T) *fakeSFU {
+	t.Helper()
+	fake := &fakeSFU{}
+	fake.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.mu.Lock()
+		fake.requests++
+		fail := fake.failCreate
+		fake.mu.Unlock()
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"unauthenticated","msg":"no token"}`))
+			return
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/CreateRoom"):
+			name, _ := body["name"].(string)
+			if fail {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"code":"internal","msg":"the SFU is having a day"}`))
+				return
+			}
+			fake.mu.Lock()
+			fake.created = append(fake.created, name)
+			fake.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "sid": "RM_test"})
+		case strings.HasSuffix(r.URL.Path, "/RemoveParticipant"):
+			identity, _ := body["identity"].(string)
+			fake.mu.Lock()
+			fake.removed = append(fake.removed, identity)
+			fake.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		case strings.HasSuffix(r.URL.Path, "/ListParticipants"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"participants": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"code":"not_found","msg":"no such method"}`))
+		}
+	}))
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func (f *fakeSFU) snapshot() (created, removed []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.created...), append([]string(nil), f.removed...)
+}
+
+// liveKitServer starts a homeserver wired to the stand-in SFU. The URL announced to clients is
+// the one typed here, while the server itself calls the stand-in - which is exactly the split a
+// deployment behind a reverse proxy has, and it is why the announced URL is never inferred.
+func liveKitServer(t *testing.T) (*Server, *fakeSFU) {
+	t.Helper()
+	sfu := newFakeSFU(t)
+	server := NewServerWith(t, api.Config{AllowGuests: true}, service.WithLiveKit(&service.LiveKitConfig{
+		URL:      liveKitTestURL,
+		Key:      liveKitTestKey,
+		Secret:   liveKitTestSecret,
+		APIURL:   sfu.server.URL,
+		TokenTTL: time.Hour,
+	}))
+	return server, sfu
+}
+
+// startCallRoom creates a room whose `m.call` slot the creator can join, and returns it with the
+// member id the client would have generated for this join.
+func startCallRoom(t *testing.T, server *Server, session *Session, memberID string) string {
+	t.Helper()
+	roomID := server.CreateRoom(session, map[string]any{})
+	body := map[string]any{
+		"slot_id": "m.call#room",
+		"member":  map[string]any{"id": memberID, "membership": "join"},
+	}
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/send/m.rtc.member/rtcjoin?sticky_duration_ms=600000",
+		session.As(), body, http.StatusOK)
+	return roomID
+}
+
+// TestRTCTransportsAreAnnouncedOnlyWithAnSFU pins both halves of the announcement: an SFU is
+// listed with the type and URL the specification names, and a server without one does not even
+// have the route.
+func TestRTCTransportsAreAnnouncedOnlyWithAnSFU(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("announcer", "hunter22")
+
+	response := server.MustDo(http.MethodGet, "/_matrix/client/v1/rtc/transports", session.As(), nil, http.StatusOK)
+	transports, _ := response.Body["transports"].([]any)
+	if len(transports) != 1 {
+		t.Fatalf("one SFU configured, %d announced: %v", len(transports), transports)
+	}
+	announced, _ := transports[0].(map[string]any)
+	if announced["type"] != "m.livekit" {
+		t.Errorf("the transport type is %v; MSC4195 names m.livekit", announced["type"])
+	}
+	if announced["url"] != liveKitTestURL {
+		t.Errorf("the announced URL is %v, the operator typed %s: what clients are told is what the tokens were minted for",
+			announced["url"], liveKitTestURL)
+	}
+
+	// A deployment without an SFU keeps answering M_UNRECOGNIZED, like every endpoint it has
+	// not implemented: the route does not exist.
+	plain := NewServer(t)
+	bare := plain.Register("quiet", "hunter22")
+	absent := plain.MustDo(http.MethodGet, "/_matrix/client/v1/rtc/transports", bare.As(), nil, http.StatusNotFound)
+	if absent.ErrCode() != "M_UNRECOGNIZED" {
+		t.Errorf("a server with no SFU answers %s; it should say it has no such endpoint", absent.ErrCode())
+	}
+}
+
+// TestVersionsSayCallingIsStable checks the flags MSC4143 and MSC4195 prescribe for a server that
+// serves the stable paths before a spec revision carries them - and that they are absent when
+// there is no SFU, because advertising an endpoint that does not exist is a call that fails for
+// a reason nobody can read.
+func TestVersionsSayCallingIsStable(t *testing.T) {
+	server, _ := liveKitServer(t)
+	withSFU := server.MustDo(http.MethodGet, "/_matrix/client/versions", "", nil, http.StatusOK)
+	features := versionsFeatures(withSFU)
+	for _, flag := range []string{"org.matrix.msc4143.stable", "org.matrix.msc4195.stable"} {
+		if features[flag] != true {
+			t.Errorf("%s is not advertised while an SFU is configured: %v", flag, features)
+		}
+	}
+
+	plain := NewServer(t)
+	without := versionsFeatures(plain.MustDo(http.MethodGet, "/_matrix/client/versions", "", nil, http.StatusOK))
+	for _, flag := range []string{"org.matrix.msc4143.stable", "org.matrix.msc4195.stable"} {
+		if without[flag] {
+			t.Errorf("%s is advertised by a server with no SFU", flag)
+		}
+	}
+}
+
+func versionsFeatures(response Response) map[string]bool {
+	out := map[string]bool{}
+	features, _ := response.Body["unstable_features"].(map[string]any)
+	for name, value := range features {
+		out[name], _ = value.(bool)
+	}
+	return out
+}
+
+// TestLiveKitTokenGrants reads the token back and checks it field by field.
+//
+// This is the test that keeps the grants honest, and each of them has a reason MSC4195 states:
+// `roomCreate` is false because that grant also allows deleting any room; `hidden` is false
+// because a hidden participant could subscribe to everybody without being seen;
+// `canUpdateOwnMetadata` is false because nothing uses it; `canSubscribe` is true so that one
+// token per SFU covers publishing and listening. `nbf` is now rather than a minute ago because
+// LiveKit uses it for revocation, and a token valid before it was issued cannot be revoked that
+// way.
+func TestLiveKitTokenGrants(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("caller", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberAlice")
+
+	response := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url":       liveKitTestURL,
+		"room_id":   roomID,
+		"slot_id":   "m.call#room",
+		"member_id": "memberAlice",
+	}, http.StatusOK)
+	claims := decodeLiveKitToken(t, response.String("jwt"))
+
+	wantRoom, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	wantIdentity, err := service.LiveKitParticipantIdentity(session.UserID, "memberAlice")
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
+	if claims.Issuer != liveKitTestKey {
+		t.Errorf("`iss` is %q, the SFU knows this token only as signed by key %q", claims.Issuer, liveKitTestKey)
+	}
+	if claims.Subject != wantIdentity {
+		t.Errorf("`sub` is %q, the derived participant identity is %q", claims.Subject, wantIdentity)
+	}
+	video := claims.Video
+	if video.Room != wantRoom {
+		t.Errorf("`video.room` is %q, derived room name is %q", video.Room, wantRoom)
+	}
+	if video.RoomCreate {
+		t.Error("`video.roomCreate` is true: that grant also deletes any room, which is a denial of service against every call on the SFU")
+	}
+	if !video.RoomJoin {
+		t.Error("`video.roomJoin` is false, so the token admits nobody")
+	}
+	if !video.CanPublish || !video.CanSubscribe {
+		t.Errorf("canPublish=%t canSubscribe=%t: a caller must be able to speak and to hear", video.CanPublish, video.CanSubscribe)
+	}
+	if video.CanUpdateOwnMetadata {
+		t.Error("`video.canUpdateOwnMetadata` is true; no MatrixRTC application uses it")
+	}
+	if video.Hidden {
+		t.Error("`video.hidden` is true, which lets a participant lurk and subscribe unseen")
+	}
+	if video.RoomAdmin {
+		t.Error("`video.roomAdmin` is true: that is the right to call the SFU's own API, and it never belongs to a client")
+	}
+	if claims.ExpiresAt == nil || !claims.ExpiresAt.After(claims.IssuedAt.Time) {
+		t.Errorf("the token does not expire after it was issued: issued=%v expires=%v", claims.IssuedAt, claims.ExpiresAt)
+	}
+	if claims.NotBefore == nil || claims.NotBefore.Time.After(time.Now().Add(time.Minute)) {
+		t.Errorf("`nbf` must be now: LiveKit's revocation mechanism keys off it. Got %v", claims.NotBefore)
+	}
+
+	// MSC4195 requires the room to exist before the token is handed out, and the stand-in
+	// records the order because nothing else in the response says so.
+	created, _ := sfu.snapshot()
+	if len(created) != 1 || created[0] != wantRoom {
+		t.Fatalf("the SFU was asked to create %v; the token's room %s has to exist before a client is pointed at it", created, wantRoom)
+	}
+}
+
+// TestLiveKitTokenRefusals walks the rejections MSC4195 states, and no others. In particular a
+// token is issued before any member event exists - the MSC's own sequence has the client connect
+// to the SFU and only then publish the event that records the connection - so an open slot is not
+// asked for here.
+func TestLiveKitTokenRefusals(t *testing.T) {
+	server, _ := liveKitServer(t)
+	insider := server.Register("insider", "hunter22")
+	outsider := server.Register("outsider", "hunter22")
+	roomID := server.CreateRoom(insider, map[string]any{})
+
+	cases := []struct {
+		name   string
+		token  string
+		body   map[string]any
+		status int
+		code   string
+	}{
+		{
+			name:   "a member of the room is served",
+			token:  insider.As(),
+			body:   map[string]any{"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "m1"},
+			status: http.StatusOK,
+		},
+		{
+			name:   "somebody outside the room is refused",
+			token:  outsider.As(),
+			body:   map[string]any{"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "m1"},
+			status: http.StatusForbidden,
+			code:   "M_FORBIDDEN",
+		},
+		{
+			name:   "an SFU that is not ours is refused",
+			token:  insider.As(),
+			body:   map[string]any{"url": "wss://livekit.somebody-else.org", "room_id": roomID, "slot_id": "m.call#room", "member_id": "m1"},
+			status: http.StatusBadRequest,
+			code:   "M_INVALID_PARAM",
+		},
+		{
+			name:   "the same SFU spelled as an https origin is the same SFU",
+			token:  insider.As(),
+			body:   map[string]any{"url": "https://livekit.example.org/", "room_id": roomID, "slot_id": "m.call#room", "member_id": "m1"},
+			status: http.StatusOK,
+		},
+		{
+			name:   "a missing member_id is named",
+			token:  insider.As(),
+			body:   map[string]any{"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room"},
+			status: http.StatusBadRequest,
+			code:   "M_MISSING_PARAM",
+		},
+		{
+			name:   "a missing slot_id is named",
+			token:  insider.As(),
+			body:   map[string]any{"url": liveKitTestURL, "room_id": roomID, "member_id": "m1"},
+			status: http.StatusBadRequest,
+			code:   "M_MISSING_PARAM",
+		},
+		{
+			name:   "a room this server does not hold is refused",
+			token:  insider.As(),
+			body:   map[string]any{"url": liveKitTestURL, "room_id": "!nowhere:elsewhere.org", "slot_id": "m.call#room", "member_id": "m1"},
+			status: http.StatusForbidden,
+			code:   "M_FORBIDDEN",
+		},
+		{
+			name:   "a token for another server's SFU cannot be signed here",
+			token:  insider.As(),
+			body:   map[string]any{"server_name": "elsewhere.org", "url": "wss://livekit.elsewhere.org", "room_id": roomID, "slot_id": "m.call#room", "member_id": "m1"},
+			status: http.StatusBadGateway,
+			code:   "M_UNKNOWN",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			response := server.Do(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", tc.token, tc.body)
+			if response.Status != tc.status {
+				t.Fatalf("got %d (%s), want %d: %s", response.Status, response.ErrCode(), tc.status, string(response.Raw))
+			}
+			if tc.code != "" && response.ErrCode() != tc.code {
+				t.Errorf("error code %s, want %s", response.ErrCode(), tc.code)
+			}
+			if tc.status == http.StatusOK && response.String("jwt") == "" {
+				t.Error("a 200 with no token in it")
+			}
+		})
+	}
+}
+
+// TestLiveKitIdentityFollowsTheRequester is the test that keeps a forgery out: the `member_id`
+// names which of the requester's own memberships to derive an identity for, and never who the
+// token is issued to. Alice holding Bob's member id gets Alice's identity, hashed with her own
+// user id - so the most she can do is impersonate herself.
+func TestLiveKitIdentityFollowsTheRequester(t *testing.T) {
+	server, _ := liveKitServer(t)
+	alice := server.Register("alice", "hunter22")
+	bob := server.Register("bob", "hunter22")
+	roomID := server.CreateRoom(alice, map[string]any{})
+	// Bob is in the room too, and has published a member event under this member id.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/invite", alice.As(),
+		map[string]any{"user_id": bob.UserID}, http.StatusOK)
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/join/"+roomID, bob.As(), map[string]any{}, http.StatusOK)
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/send/m.rtc.member/bobjoin?sticky_duration_ms=600000",
+		bob.As(), map[string]any{
+			"slot_id": "m.call#room",
+			"member":  map[string]any{"id": "stolenMember", "membership": "join"},
+		}, http.StatusOK)
+
+	response := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", alice.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "stolenMember",
+	}, http.StatusOK)
+	claims := decodeLiveKitToken(t, response.String("jwt"))
+
+	bobIdentity, err := service.LiveKitParticipantIdentity(bob.UserID, "stolenMember")
+	if err != nil {
+		t.Fatalf("deriving bob's identity: %v", err)
+	}
+	if claims.Subject == bobIdentity {
+		t.Fatalf("alice was issued bob's LiveKit identity %q: the sender half of the derivation must be whoever authenticated", bobIdentity)
+	}
+	aliceIdentity, err := service.LiveKitParticipantIdentity(alice.UserID, "stolenMember")
+	if err != nil {
+		t.Fatalf("deriving alice's identity: %v", err)
+	}
+	if claims.Subject != aliceIdentity {
+		t.Errorf("the token carries %q, alice's own derivation of the same member id is %q", claims.Subject, aliceIdentity)
+	}
+}
+
+// TestLiveKitWebhookNeedsTheSFUsToken checks the webhook's authentication, which is not a Matrix
+// token at all: the SFU mints a JWT from the operator's API key, and anything else is somebody
+// guessing at a URL.
+func TestLiveKitWebhookNeedsTheSFUsToken(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	const path = "/_lattice/livekit/webhook"
+
+	if response := server.Do(http.MethodPost, path, "", map[string]any{"event": "participant_joined"}); response.Status != http.StatusUnauthorized {
+		t.Errorf("an unauthenticated webhook is answered %d; it must be refused", response.Status)
+	}
+	forged := server.Do(http.MethodPost, path, "", map[string]any{"event": "participant_joined"})
+	if forged.Body["errcode"] == nil {
+		t.Error("the refusal carries no error code")
+	}
+	// A token signed with the wrong secret is the same refusal, and it must not be treated as
+	// a caller who merely forgot the header: the point of verifying is to say no.
+	wrong := signLiveKitTokenForTest(t, liveKitTestKey, "another secret entirely")
+	if response := server.DoRaw(http.MethodPost, path, wrong, contentTypeJSON, liveKitWebhookBody(map[string]any{"event": "participant_joined"})); response.Status != http.StatusUnauthorized {
+		t.Errorf("a webhook signed with the wrong secret is answered %d", response.Status)
+	}
+
+	// A genuine one is accepted, and a participant this server never authorised is removed from
+	// the LiveKit room - which is MSC4195's answer to a token that cannot be revoked.
+	right := signLiveKitTokenForTest(t, liveKitTestKey, liveKitTestSecret)
+	accepted := server.DoRaw(http.MethodPost, path, right, contentTypeJSON, liveKitWebhookBody(map[string]any{
+		"event":       "participant_joined",
+		"room":        map[string]any{"name": "aRoomNobodyCreated"},
+		"participant": map[string]any{"identity": "somebody"},
+	}))
+	if accepted.Status != http.StatusOK {
+		t.Fatalf("a signed webhook is answered %d: %s", accepted.Status, string(accepted.Raw))
+	}
+	// A room this server did not create is left alone; it is not ours to police.
+	_, removed := sfu.snapshot()
+	if len(removed) != 0 {
+		t.Errorf("the SFU was asked to remove %v from a room this server never made", removed)
+	}
+}
+
+// TestLiveKitWebhookRemovesAnExpiredParticipant is the case the webhook exists for: a person
+// whose Matrix presence in the call has ended, still connected because their token is.
+func TestLiveKitWebhookRemovesAnExpiredParticipant(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	caller := server.Register("caller", "hunter22")
+	memberID := "memberExpiring"
+	roomID := startCallRoom(t, server, caller, memberID)
+
+	identity, err := service.LiveKitParticipantIdentity(caller.UserID, memberID)
+	if err != nil {
+		t.Fatalf("deriving the identity: %v", err)
+	}
+	liveRoom, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the room name: %v", err)
+	}
+	token := signLiveKitTokenForTest(t, liveKitTestKey, liveKitTestSecret)
+
+	// While the member event is sticky, the participant stays.
+	if response := server.DoRaw(http.MethodPost, "/_lattice/livekit/webhook", token, contentTypeJSON, liveKitWebhookBody(map[string]any{
+		"event":       "participant_joined",
+		"room":        map[string]any{"name": liveRoom},
+		"participant": map[string]any{"identity": identity},
+	})); response.Status != http.StatusOK {
+		t.Fatalf("the webhook was answered %d: %s", response.Status, string(response.Raw))
+	}
+	if _, removed := sfu.snapshot(); len(removed) != 0 {
+		t.Fatalf("a live, sticky member was removed from the SFU: %v", removed)
+	}
+
+	// Leaving ends it, and MSC4195 asks the homeserver to remove the identity as well.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/leave", caller.As(), map[string]any{}, http.StatusOK)
+	for attempt := 0; attempt < 40; attempt++ {
+		_, removed := sfu.snapshot()
+		if len(removed) > 0 {
+			if removed[0] != identity {
+				t.Fatalf("the SFU was asked to remove %v, expected %q", removed, identity)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_, removed := sfu.snapshot()
+	t.Fatalf("leaving the room did not reach the SFU (removed %v): a person who left a call can still be in it", removed)
+}
+
+// TestStickyEventSurvivesATinyTimeline is MSC4354's promise in one case: an event the timeline
+// window cannot show still arrives, with the time it has left on it.
+func TestStickyEventSurvivesATinyTimeline(t *testing.T) {
+	server := NewServer(t)
+	session := server.Register("sticky", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+
+	// Ten ordinary messages push the sticky one out of a window of one.
+	for i := 0; i < 10; i++ {
+		server.Send(session, roomID, txnID("fill"), "ordinary message")
+	}
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/send/m.rtc.member/sticky1?sticky_duration_ms=600000",
+		session.As(), map[string]any{
+			"slot_id": "m.call#room",
+			"member":  map[string]any{"id": "memberA", "membership": "join"},
+		}, http.StatusOK)
+	for i := 0; i < 10; i++ {
+		server.Send(session, roomID, txnID("after"), "message after the sticky one")
+	}
+
+	// A sync from the beginning with the smallest possible timeline: the sticky event is not in
+	// the timeline, so the specification requires it here.
+	fromStart := server.MustSync(session, "?timeout=0&since=0")
+	room, ok := fromStart.Rooms.Join[roomID]
+	if !ok {
+		t.Fatalf("the room %s is not in the sync at all", roomID)
+	}
+	if room.Sticky == nil || len(room.Sticky.Events) == 0 {
+		t.Fatalf("no sticky section, and the timeline holds %d event(s): MSC4354's promise is that this event is reliably delivered",
+			len(room.Timeline.Events))
+	}
+	found := false
+	for _, event := range room.Sticky.Events {
+		if event.Type != "m.rtc.member" {
+			continue
+		}
+		found = true
+		remaining, ok := event.Unsigned["sticky_duration_remaining_ms"]
+		if !ok {
+			t.Fatalf("the sticky event carries no remaining duration: %v", event.Unsigned)
+		}
+		value, _ := remaining.(float64)
+		if value <= 0 {
+			t.Errorf("the remaining duration is %v; a sticky event must carry a positive one", remaining)
+		}
+		if event.Sticky == nil {
+			t.Error("the event does not carry its own top-level sticky object, which is what makes it one")
+		}
+	}
+	if !found {
+		t.Errorf("the sticky member event is missing from the section: %d event(s) listed", len(room.Sticky.Events))
+	}
+
+	// The same event is not delivered twice: a later sync that shows it in the timeline leaves it
+	// out of the sticky section.
+	repeat := server.MustSync(session, "?timeout=0&since=0&limit=100")
+	if repeatRoom := repeat.Rooms.Join[roomID]; repeatRoom.Sticky != nil {
+		for _, event := range repeatRoom.Sticky.Events {
+			for _, timeline := range repeatRoom.Timeline.Events {
+				if event.ID != "" && event.ID == timeline.ID {
+					t.Errorf("event %s is in both the timeline and the sticky section", event.ID)
+				}
+			}
+		}
+	}
+}
+
+// TestStickyDurationIsRefusedOrClamped checks the two ends of MSC4354's arithmetic: a duration
+// that is not a strictly positive integer is refused rather than ignored, and one over the hour
+// is clamped - the remaining time a client is told agrees with when the server will stop treating
+// the event as sticky.
+func TestStickyDurationIsRefusedOrClamped(t *testing.T) {
+	server := NewServer(t)
+	session := server.Register("clamp", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+	path := "/_matrix/client/v3/rooms/" + roomID + "/send/m.rtc.member/"
+
+	for _, bad := range []string{"0", "-5", "abc", "1.5"} {
+		response := server.Do(http.MethodPut, path+txnID("bad")+"?sticky_duration_ms="+bad, session.As(),
+			map[string]any{"slot_id": "m.call#room", "member": map[string]any{"id": "x", "membership": "join"}})
+		if response.Status != http.StatusBadRequest {
+			t.Errorf("sticky_duration_ms=%q answered %d; a duration that is not strictly positive is a client's mistake", bad, response.Status)
+		}
+	}
+
+	// A day's stickiness, asked for: the hour is the ceiling, and the number the client is given
+	// has to agree with that, or a client will hold a membership open that the server has closed.
+	server.MustDo(http.MethodPut, path+txnID("long")+"?sticky_duration_ms=86400000", session.As(),
+		map[string]any{"slot_id": "m.call#room", "member": map[string]any{"id": "y", "membership": "join"}}, http.StatusOK)
+	// A timeline of one shows the newest event, which is a later message: the sticky event is
+	// only *required* in the sticky section when the timeline does not carry it, and pushing it
+	// out is what makes this a test of the clamp rather than of the dedupe.
+	for i := 0; i < 3; i++ {
+		server.Send(session, roomID, txnID("later"), "after the sticky event")
+	}
+	synced := server.MustSync(session, "?timeout=0&since=0&limit=1")
+	room := synced.Rooms.Join[roomID]
+	if room.Sticky == nil {
+		t.Fatal("the clamped event is missing from the sticky section")
+	}
+	hour := int64(time.Hour / time.Millisecond)
+	for _, event := range room.Sticky.Events {
+		remaining, _ := event.Unsigned["sticky_duration_remaining_ms"].(float64)
+		if remaining > float64(hour) {
+			t.Errorf("the server says this event has %v ms left, and MSC4354's ceiling is %d ms", remaining, hour)
+		}
+		if remaining <= 0 {
+			t.Errorf("a sticky event was delivered with %v ms left", remaining)
+		}
+	}
+}
+
+// TestCallSlotIsBornWithTheRoom is MSC4196's default: a room made for a few people can hold a
+// call without anybody having to be powerful later, and a public room does not get one.
+func TestCallSlotIsBornWithTheRoom(t *testing.T) {
+	server := NewServer(t)
+	session := server.Register("host", "hunter22")
+
+	cases := []struct {
+		name    string
+		body    map[string]any
+		want    bool
+		wantEnc bool
+	}{
+		{name: "private_chat", body: map[string]any{"preset": "private_chat"}, want: true},
+		{name: "trusted_private_chat", body: map[string]any{"preset": "trusted_private_chat"}, want: true},
+		{name: "no preset", body: map[string]any{}, want: true},
+		{name: "public_chat", body: map[string]any{"preset": "public_chat"}, want: false},
+		{
+			name: "encrypted private_chat",
+			body: map[string]any{
+				"preset": "private_chat",
+				"initial_state": []map[string]any{
+					{"type": "m.room.encryption", "state_key": "", "content": map[string]any{"algorithm": "m.megolm.v1.aes-sha2"}},
+				},
+			},
+			want: true, wantEnc: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			roomID := server.CreateRoom(session, tc.body)
+			state := server.MustDo(http.MethodGet, "/_matrix/client/v3/rooms/"+roomID+"/state", session.As(), nil, http.StatusOK)
+			var slot map[string]any
+			for _, entry := range state.Array {
+				event, _ := entry.(map[string]any)
+				if event["type"] == "m.rtc.slot" && event["state_key"] == "m.call#room" {
+					slot, _ = event["content"].(map[string]any)
+				}
+			}
+			if !tc.want {
+				if slot != nil {
+					t.Errorf("a %s room was born with an open call slot: %v", tc.name, slot)
+				}
+				return
+			}
+			if slot == nil {
+				t.Fatalf("a %s room holds no m.rtc.slot for m.call#room: MSC4196 says the room is created with it, so that a plain member can start a call", tc.name)
+			}
+			if slot["status"] != "open" {
+				t.Errorf("the slot's status is %v, not open", slot["status"])
+			}
+			application, _ := slot["application"].(map[string]any)
+			if application["type"] != "m.call" {
+				t.Errorf("the slot's application is %v, expected m.call", application)
+			}
+			encryption, _ := slot["encryption"].(map[string]any)
+			if tc.wantEnc {
+				if encryption["type"] != "m.per_member" {
+					t.Errorf("an encrypted room's slot must name an encryption type, got %v", slot["encryption"])
+				}
+			} else if _, present := slot["encryption"]; present {
+				t.Errorf("an unencrypted room's slot must carry no encryption block: %v", slot["encryption"])
+			}
+		})
+	}
+}
+
+// --- helpers ---
+
+// liveKitTokenClaims is the payload of a LiveKit access token, read back for assertions.
+type liveKitTokenClaims struct {
+	Issuer    string          `json:"iss"`
+	Subject   string          `json:"sub"`
+	IssuedAt  *jwtNumericDate `json:"iat"`
+	ExpiresAt *jwtNumericDate `json:"exp"`
+	NotBefore *jwtNumericDate `json:"nbf"`
+	Video     struct {
+		Room                 string `json:"room"`
+		RoomCreate           bool   `json:"roomCreate"`
+		RoomJoin             bool   `json:"roomJoin"`
+		CanPublish           bool   `json:"canPublish"`
+		CanSubscribe         bool   `json:"canSubscribe"`
+		CanUpdateOwnMetadata bool   `json:"canUpdateOwnMetadata"`
+		Hidden               bool   `json:"hidden"`
+		RoomAdmin            bool   `json:"roomAdmin"`
+	} `json:"video"`
+}
+
+type jwtNumericDate struct{ time.Time }
+
+func (d *jwtNumericDate) UnmarshalJSON(raw []byte) error {
+	var seconds float64
+	if err := json.Unmarshal(raw, &seconds); err != nil {
+		return err
+	}
+	d.Time = time.Unix(int64(seconds), 0)
+	return nil
+}
+
+// decodeLiveKitToken checks the signature with the configured secret and returns the payload.
+// Verifying rather than just base64-decoding matters: an unsigned token would pass a test that
+// only reads the claims, and the SFU would be the one to reject it - in production.
+func decodeLiveKitToken(t *testing.T, token string) liveKitTokenClaims {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("a LiveKit token is three dot separated parts, got %d", len(parts))
+	}
+	if !validLiveKitSignature(t, token, liveKitTestSecret) {
+		t.Fatal("the token is not signed with the configured LiveKit secret")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decoding the token payload: %v", err)
+	}
+	var claims liveKitTokenClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("the token payload is not the payload of a LiveKit grant: %v", err)
+	}
+	return claims
+}
+
+// signLiveKitTokenForTest mints a token the way the SFU would, so the webhook's verification can
+// be exercised from both sides.
+func signLiveKitTokenForTest(t *testing.T, key, secret string) string {
+	t.Helper()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
+	now := time.Now()
+	payloadMap := map[string]any{
+		"iss": key,
+		"iat": now.Unix(),
+		"exp": now.Add(time.Hour).Unix(),
+	}
+	payload, err := json.Marshal(payloadMap)
+	if err != nil {
+		t.Fatalf("encoding the webhook token: %v", err)
+	}
+	encoded := base64.RawURLEncoding.EncodeToString(payload)
+	signingInput := header + "." + encoded
+	return signingInput + "." + liveKitSign(signingInput, secret)
+}
+
+func validLiveKitSignature(t *testing.T, token, secret string) bool {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatalf("decoding the token signature: %v", err)
+	}
+	want, err := base64.RawURLEncoding.DecodeString(liveKitSign(parts[0]+"."+parts[1], secret))
+	if err != nil {
+		t.Fatalf("decoding the signature computed here: %v", err)
+	}
+	return hmac.Equal(signature, want)
+}
+
+// liveKitSign is HS256 over the signing input, which is what a LiveKit access token is.
+func liveKitSign(signingInput, secret string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(signingInput))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// contentTypeJSON is the content type the webhook POSTs carry.
+const contentTypeJSON = "application/json"
+
+// liveKitWebhookBody encodes a webhook envelope, so a test can write the event as a literal.
+func liveKitWebhookBody(event map[string]any) []byte {
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		panic(err)
+	}
+	return encoded
+}
+
+// txnCounter hands out transaction ids, because two sends under one id are the same request and
+// the second is answered from the transaction log.
+var txnCounter atomic.Int64
+
+func txnID(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, txnCounter.Add(1))
+}

@@ -72,6 +72,12 @@ type Service struct {
 	// requests cannot each mint a keypair.
 	signingKeyMu sync.Mutex
 	signingKey   *federation.KeyPair
+	// livekit is the SFU this server signs MatrixRTC tokens for, or nil when calling is not
+	// wired up at all. Every route, announcement and grant in internal/service/livekit.go reads
+	// this one field to decide whether to exist.
+	livekit *LiveKitConfig
+	// sfuClient is the lazily built RoomService client for that SFU.
+	sfuClient *liveKitSFU
 	// now is overridable for tests.
 	now func() time.Time
 	// push is the state of the outbound push loop: its queue, its HTTP client, and
