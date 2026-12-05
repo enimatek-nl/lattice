@@ -2792,3 +2792,47 @@ question was whether the hand-rolled Twirp client speaks LiveKit's language; the
   unset, and setting it points their LiveKit at Lattice, which is a deployment decision and not a
   test), and whether `empty_timeout` and friends are accepted as unknown fields — a field the
   implementation does *not* send, which is the safe side of that question.
+
+## Findings of 2026-12-05 — what a live call asked for that no test had thought of
+
+v0.2.32 was deployed against the operator's SFU and exercised with two accounts on the running
+server. Everything the stand-in SFU had been checking still held — the LiveKit room exists before the
+token is answered, the derived room name and identity match an independent Python derivation of
+`base64raw(SHA256(CanonicalJSON([room_id, slot_id])))`, `sticky.events` arrives with a positive
+remaining duration when the timeline window excludes the event, a non-member is refused with
+`M_FORBIDDEN`, a webhook signed with another secret is refused — and two defects surfaced that every
+local test passed over.
+
+- **A code that must be branched on is a value, not a substring.** The first version of
+  `isLiveKitAbsent` matched `"code":"not_found"` against `err.Error()`. But the error the caller
+  holds is produced by the function that *renders* that body into a sentence —
+  `the LiveKit SFU refused RemoveParticipant with HTTP 404 not_found: participant does not exist` —
+  so the quotes were gone before the comparison and the match never fired. The live SFU therefore
+  reported a failure for a participant who was simply already gone, while the compat suite stayed
+  green: the fake's answer went through the same rendering, and the reconcile pass logs a removal
+  failure and continues, so the test that only asserted "no error" passed for the wrong reason. The
+  fix is a `liveKitAPIError` type carrying `Code` plus `liveKitCodeOf`/`errors.As`, and a test that
+  asserts the *count* of what was removed. The general rule costs nothing to state and is easy to
+  skip: never compare a value against the prose that wraps it.
+- **MSC4354 is not in a spec release, so its clients speak the unstable name.** The proposal's own
+  *Unstable Prefix* section says the query parameter is `org.matrix.msc4354.sticky_duration_ms`.
+  Honouring only the stable `sticky_duration_ms` did not lose an optimisation — it made a member
+  event ordinary, and MSC4195 tells the homeserver to remove any SFU participant that no **live
+  sticky** member event names. A call would have been thrown out at the moment it started, on every
+  client written today. Both spellings are now read, and it is the cheapest kind of interop: one
+  extra name for the same integer.
+- **What was deliberately not duplicated: the unstable *response* names** (`msc4354_sticky` for the
+  sync section, `unsigned.msc4354_sticky_duration_ttl_ms`). A client that reads only those sees
+  sticky events while they are inside the timeline window — which is where a live call's member
+  events are — and misses them only in a gappy sync after a reconnect. Emitting the section twice
+  would double the payload of every room with sticky events, on a bet about which name a client
+  reads. Recorded as the first thing to settle if M1 shows a client that cannot see a running
+  session: it is a few lines, not a redesign.
+- **`/send` is PUT here, as the specification says**, and the error says so (`this endpoint accepts
+  PUT`). Worth writing only because a test script that reaches for POST gets a 404-shaped surprise
+  and reads it as a missing feature.
+- **The MSC4143 member content is `{"slot_id": …, "member": {"id": …, "membership": …}}`**, not the
+  flat `member_id`/`membership` of the legacy `org.matrix.msc3401.call.member` event. A probe that
+  sends the legacy shape is not rejected — it simply names nothing, so the webhook decides the
+  participant is unclaimed and removes them. That is the correct outcome for the wrong input, and it
+  is exactly the kind of failure that reads as "the server is broken" when the client is.

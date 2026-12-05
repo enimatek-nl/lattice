@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -120,7 +121,7 @@ func (c *liveKitSFU) call(ctx context.Context, method, room string, body matrix.
 		return nil, fmt.Errorf("reading the %s answer: %w", method, err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, liveKitAPIError(method, response.StatusCode, payload)
+		return nil, newLiveKitAPIError(method, response.StatusCode, payload)
 	}
 	answer := matrix.Object{}
 	if len(bytes.TrimSpace(payload)) > 0 {
@@ -131,28 +132,38 @@ func (c *liveKitSFU) call(ctx context.Context, method, room string, body matrix.
 	return answer, nil
 }
 
-// liveKitAPIError turns a Twirp error body into an error an operator can act on.
+// liveKitAPIError is a refusal from the SFU, with LiveKit's own code kept as a member.
 //
-// LiveKit reports `{"code":"not_found","msg":"..."}`. The code is what distinguishes the case
-// that must be continued - a room that already exists - from the ones that must stop the
-// request, so it is kept in the message rather than dropped.
-func liveKitAPIError(method string, status int, payload []byte) error {
-	detail := matrix.Object{}
-	_ = json.Unmarshal(payload, &detail)
-	code, _ := detail["code"].(string)
-	message, _ := detail["msg"].(string)
-	if message == "" {
-		message = strings.TrimSpace(string(payload))
+// Keeping the code rather than only its prose is the whole point. The first version matched on
+// `strings.Contains(err.Error(), "\"code\":\"not_found\"")`, which reads the body as it arrives -
+// and the body never reaches the comparison, because this function renders it into a sentence
+// first. The webhook therefore treated "that participant does not exist" as a failure on a live
+// SFU while every test passed: the fake SFU's answer and the real one are rendered by the same
+// code, and both lost the quotes. A code that must be branched on is a value, not a substring.
+type liveKitAPIError struct {
+	Method string
+	Status int
+	Code   string
+	Detail string
+}
+
+func (e *liveKitAPIError) Error() string {
+	return fmt.Sprintf("the LiveKit SFU refused %s with HTTP %d %s: %s", e.Method, e.Status, e.Code, e.Detail)
+}
+
+// liveKitCodeOf returns LiveKit's code for an error, or "" when the error is not a refusal from
+// the SFU at all - a DNS failure and a 404 are different questions and only one of them has a code.
+func liveKitCodeOf(err error) string {
+	refusal := &liveKitAPIError{}
+	if errors.As(err, &refusal) {
+		return refusal.Code
 	}
-	if len(message) > 300 {
-		message = message[:300] + "…"
-	}
-	return fmt.Errorf("the LiveKit SFU refused %s with HTTP %d %s: %s", method, status, code, message)
+	return ""
 }
 
 // IsLiveKitRoomExists reports the one error a room-creation call continues on.
 func IsLiveKitRoomExists(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "room_already_exists")
+	return liveKitCodeOf(err) == "room_already_exists"
 }
 
 // createRoom asks the SFU for a room.
@@ -177,7 +188,24 @@ func (c *liveKitSFU) createRoom(ctx context.Context, name string) error {
 // is gone. Both are tolerated because removal is housekeeping, and housekeeping that errors on
 // "already clean" turns a reconcile pass into a log spammer and an SFU restart into an outage report.
 func isLiveKitAbsent(err error) bool {
-	return err != nil && strings.Contains(err.Error(), `"code":"not_found"`)
+	return liveKitCodeOf(err) == "not_found"
+}
+
+// newLiveKitAPIError reads LiveKit's body - `{"code":"not_found","msg":"..."}` - and keeps the
+// code as a value. The message is capped because it goes into a log line and, for a request that
+// fails, into an operator's terminal.
+func newLiveKitAPIError(method string, status int, payload []byte) error {
+	detail := matrix.Object{}
+	_ = json.Unmarshal(payload, &detail)
+	code, _ := detail["code"].(string)
+	message, _ := detail["msg"].(string)
+	if message == "" {
+		message = strings.TrimSpace(string(payload))
+	}
+	if len(message) > 300 {
+		message = message[:300] + "…"
+	}
+	return &liveKitAPIError{Method: method, Status: status, Code: code, Detail: message}
 }
 
 // removeParticipant takes one participant out of one LiveKit room.

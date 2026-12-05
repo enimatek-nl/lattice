@@ -831,6 +831,15 @@ func txnID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, txnCounter.Add(1))
 }
 
+// rtcMemberBody is the content of one MSC4143 member event, as a client writes it: the slot it
+// belongs to and a member object carrying the id the token request will name.
+func rtcMemberBody(memberID, membership string) map[string]any {
+	return map[string]any{
+		"slot_id": "m.call#room",
+		"member":  map[string]any{"id": memberID, "membership": membership},
+	}
+}
+
 // TestLiveKitAPITokenCarriesBothGrants pins the shape of the token Lattice signs *for the SFU*,
 // which is a different token from the one a client gets and is invisible from the client side.
 //
@@ -918,12 +927,117 @@ func TestReconcileClearsAParticipantWithNoLiveMembership(t *testing.T) {
 		t.Fatalf("the SFU was asked to remove %v", removedIdentities)
 	}
 
-	// And a LiveKit that answers "that participant does not exist" is a success, not an error: the
-	// pass runs every minute, and treating an already-clean room as a failure would fill a log.
+	// And a LiveKit that answers "that participant does not exist" is a success, not an error. The
+	// pass runs every minute: treating an already-clean room as a failure fills a log, and treating
+	// it as "nothing removed" hides that the thing we wanted is true.
+	//
+	// This assertion is here because a live SFU caught the first version of it. The code matched on
+	// the substring `"code":"not_found"`, which is what the body holds - but the error the caller
+	// sees has already been rendered into a sentence by the function that reads that body, so the
+	// match never fired, the live webhook logged a failure for a participant who was simply gone,
+	// and every test still passed because the stand-in SFU's answer went through the same
+	// rendering.
 	sfu.mu.Lock()
 	sfu.absentIdentities = []string{"aStrangerOnTheSFU"}
 	sfu.mu.Unlock()
-	if _, _, err := server.svc.ReconcileLiveKitRooms(context.Background()); err != nil {
-		t.Errorf("a not_found answer to a removal was treated as a failure: %v", err)
+	removed, forgotten, err = server.svc.ReconcileLiveKitRooms(context.Background())
+	if err != nil {
+		t.Fatalf("a not_found answer to a removal was treated as a failure: %v", err)
+	}
+	if removed != 1 || forgotten != 0 {
+		t.Errorf("the pass counted %d removed and %d forgotten; the participant was gone and that is the outcome wanted", removed, forgotten)
+	}
+}
+
+// TestWebhookToleratesAParticipantAlreadyGone is the same fact on the path a live SFU took it: the
+// participant-joined webhook decides somebody must go, and the SFU answers that they already did.
+//
+// The webhook's own answer to the SFU is always 200 - a homeserver that replies 500 tells the SFU
+// nothing it will act on - so what this pins is the handler's error, which is the only place the
+// difference between "removed" and "could not find, which is removal" is visible.
+func TestWebhookToleratesAParticipantAlreadyGone(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("webhookgone", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberGone")
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberGone",
+	}, http.StatusOK)
+	liveRoom, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	sfu.mu.Lock()
+	sfu.absentIdentities = []string{"someoneWithNoMembership"}
+	sfu.mu.Unlock()
+
+	event := service.LiveKitWebhookEvent{Event: "participant_joined"}
+	event.Room.Name = liveRoom
+	event.Room.SID = "RM_probe"
+	event.Participant.Identity = "someoneWithNoMembership"
+	event.Participant.SID = "PA_ghost"
+	if err := server.svc.HandleLiveKitWebhook(context.Background(), event); err != nil {
+		t.Errorf("the webhook reported a failure for a participant who was already gone: %v", err)
+	}
+	// The other answer would be a bug of its own: a participant the room *does* speak for must
+	// never be sent a removal, whatever else this pass decides.
+	_, removals := sfu.snapshot()
+	for _, identity := range removals {
+		if identity != "someoneWithNoMembership" {
+			t.Errorf("the webhook removed %q, which a live member event of this room names", identity)
+		}
+	}
+}
+
+// TestUnstableStickyParameterMakesTheMemberEventSticky is the reason both spellings of MSC4354's
+// parameter are read. The proposal is not in a spec release, and its own Unstable Prefix section
+// names the query parameter `org.matrix.msc4354.sticky_duration_ms`, so that is what a client
+// written today sends - and MSC4195 makes a Lattice homeserver remove any SFU participant that no
+// *live sticky* member event names. Honouring only the stable name therefore did not merely lose an
+// optimisation: it ended calls.
+func TestUnstableStickyParameterMakesTheMemberEventSticky(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("dualname", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberDual")
+	path := "/_matrix/client/v3/rooms/" + roomID + "/send/m.rtc.member/"
+	for i := 0; i < 10; i++ {
+		server.Send(session, roomID, txnID("fill"), "ordinary message")
+	}
+	stable := server.MustDo(http.MethodPut, path+txnID("stable")+"?sticky_duration_ms=600000", session.As(),
+		rtcMemberBody("memberStable", "join"), http.StatusOK)
+	for i := 0; i < 10; i++ {
+		server.Send(session, roomID, txnID("between"), "ordinary message")
+	}
+	unstable := server.MustDo(http.MethodPut, path+txnID("unstable")+"?org.matrix.msc4354.sticky_duration_ms=600000",
+		session.As(), rtcMemberBody("memberUnstable", "join"), http.StatusOK)
+	// Both sticky events have to be behind the timeline window now, because MSC4354 forbids an
+	// event from appearing in both sections - and an event that is the newest thing in the room is
+	// in the timeline, which is not the thing this test is about.
+	for i := 0; i < 10; i++ {
+		server.Send(session, roomID, txnID("tail"), "ordinary message")
+	}
+
+	fromStart := server.MustSync(session, "?timeout=0&since=0")
+	room, ok := fromStart.Rooms.Join[roomID]
+	if !ok {
+		t.Fatalf("the room %s is not in the sync at all", roomID)
+	}
+	if room.Sticky == nil {
+		t.Fatal("no sticky.events section, so neither spelling of the parameter made an event sticky")
+	}
+	remaining := map[string]int64{}
+	for _, event := range room.Sticky.Events {
+		value, _ := event.Unsigned["sticky_duration_remaining_ms"].(float64)
+		remaining[event.ID] = int64(value)
+	}
+	for name, response := range map[string]Response{"stable": stable, "unstable": unstable} {
+		id := response.String("event_id")
+		left, ok := remaining[id]
+		if !ok {
+			t.Errorf("the %s spelling of sticky_duration_ms produced an ordinary event (%s is not in sticky.events)", name, id)
+			continue
+		}
+		if left <= 0 {
+			t.Errorf("the %s spelling produced a sticky event with %d ms left", name, left)
+		}
 	}
 }

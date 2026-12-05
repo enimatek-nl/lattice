@@ -149,6 +149,14 @@ came first because the webhook's authorisation check reads it.
 | L5 | `internal/service/livekitsfu.go` (three hand-rolled Twirp calls), `internal/service/livekitwebhook.go`, `StartLiveKitReconcile`, `persist.LiveKitRoom` |
 | L6 | **not built.** MSC4195 marks the delegated delayed leave "Optional", and MSC4140 is a feature of its own; the client-side deadman switch works without it. Left here as the step it is, not as a gap pretending to be finished. |
 
+**Two things the running server corrected afterwards**, on 2026-12-05, with v0.2.33: an SFU error code
+must be compared as a value rather than as a substring of the sentence the code is wrapped in (the
+"already gone" answer was never recognised, so the webhook reported failures for clean rooms while
+every test passed), and MSC4354's parameter is read under **both** names, because the proposal is not
+in a spec release and its clients send `org.matrix.msc4354.sticky_duration_ms` — honouring only the
+stable name would have made every member event ordinary, and MSC4195 removes any participant no live
+sticky member event names. FINDINGS.md, "Findings of 2026-12-05".
+
 **Dropped, by the operator's instruction: legacy is not supported.** That is a decision with three
 consequences, all of them visible to a client:
 

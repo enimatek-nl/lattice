@@ -82,8 +82,20 @@ func (a *App) handleSendEvent(w http.ResponseWriter, r *http.Request) {
 // stickyDurationParam reads MSC4354's `sticky_duration_ms` off the query string. Absent means
 // an ordinary event; present means strictly positive, which is what the MSC requires and what
 // makes a 0 or a negative number an error rather than a silent no-op.
+//
+// Both spellings are read, and that is a measured decision rather than the usual hedging. The
+// MSC's own *Unstable Prefix* section names the parameter `org.matrix.msc4354.sticky_duration_ms`
+// while the proposal is unstable, and MSC4354 is not in a spec release - so a client written today
+// sends the unstable name, and honouring only the stable one meant the member event of a caller was
+// persisted as an ordinary event. What that costs is not cosmetic: MSC4195 has the homeserver throw
+// out any SFU participant no live sticky member event speaks for, so a call on a Lattice homeserver
+// ends the moment it starts. Reading a second name for the same integer cannot harm anything; not
+// reading it makes calling not work.
 func stickyDurationParam(r *http.Request) (int64, *matrix.Error) {
 	raw := queryValue(r, "sticky_duration_ms", "")
+	if raw == "" {
+		raw = queryValue(r, "org.matrix.msc4354.sticky_duration_ms", "")
+	}
 	if raw == "" {
 		return 0, nil
 	}

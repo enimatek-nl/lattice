@@ -54,12 +54,21 @@ participant does not exist" is `{"code":"not_found"}`, not `participant_not_foun
 the feature would ship signing tokens all day and creating no rooms. FINDINGS.md, "Measured against the
 running SFU".
 
-**Where the live server is.** `v0.2.32`, deployed on `enimatek@vaulteq.com` (`genius`) with calling
+**Where the live server is.** `v0.2.33`, deployed on `enimatek@vaulteq.com` (`genius`) with calling
 enabled against `wss://livekit.vaulteq.com` and the operator's key id `APIhUoBDhu6YBZ3`; the pair's
 acceptance was checked against the running SFU before the release, and its secret lives only in
 `~/.config/lattice.env` (mode 600) on that host — never in this repository. Deploy steps unchanged:
 `podman pull` the pinned tag **and** `:latest`, then `systemctl --user restart lattice.service`; a
 restart alone does not pull. The previous image stays on the host for rollback.
+
+**What a live run on it said.** Two accounts created with `lattice add-user`, a room, a token, a
+simulated SFU webhook signed with the operator's real key pair: `/rtc/transports` announced
+`{"type":"m.livekit","url":"wss://livekit.vaulteq.com"}`, `m.rtc.slot` was in the room from birth
+(`{"application":{"type":"m.call"},"status":"open"}`), the LiveKit room existed on the SFU before the
+token was answered, `sticky.events` carried a member event with a positive remaining duration, a
+non-member was refused with `M_FORBIDDEN`, and a webhook signed with another secret was refused. It
+also found two defects, both fixed in v0.2.33 and described in FINDINGS.md. The probe accounts were
+deactivated afterwards; the two probe rooms stay, because a Matrix room cannot be deleted.
 
 **What a call still needs** is the one gate this repository cannot pass: M1 — two accounts, one
 browser each, real Element Call against the real SFU, audio both ways, a late joiner seeing the person
