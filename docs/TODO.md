@@ -15,39 +15,68 @@ this stays readable.
 | [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
-## Handover of 2026-12-04 — what a fresh session picks up
+## Handover of 2026-12-05 — calling is in, and what a call still needs
 
-Read this first, then the queue below. Nothing here is a guess: every number was rerun today and every
-claim names the file it lives in.
+Read this first, then the queue below. The 2026-12-04 handover further down keeps the numbers it
+measured; only its two paragraphs about the tree and the live server are replaced by this one.
 
 **Where the tree is.** `main`, pushed; local suites green: `go build ./...`, `go vet ./...`,
-`gofmt -s -l` empty, `golangci-lint run ./...` 0 issues, **416 test names passing** (239 client-API
-compatibility, 96 two-server federation, 83 offline unit — of which **2 are skipped on purpose**, see
-the open item). CI is `.github/workflows/ci.yml`: `vet`, `gofmt`, lint and `go test ./tests/...` on
-every push and pull request, ~100 s, and it has been green on every commit since it landed.
-`image.yml` publishes only on a tag.
+`gofmt -s -l` empty, `golangci-lint run ./...` 0 issues, **519 test names passing** (280 client-API
+compatibility, 96 two-server federation, 96 offline unit). CI (`.github/workflows/ci.yml`) runs vet,
+gofmt, lint and `go test ./tests/...` on every push and pull request; `image.yml` publishes only on a
+`v*.*.*` tag; the upstream Complement suite is `workflow_dispatch`-only on purpose (~6 min and ~110
+containers against ~100 s).
 
-**Where the live server is.** `v0.2.31` is tagged on `5590b522`, published, and running. `image.yml` built
-both architectures and `ghcr.io/enimatek-nl/lattice` serves `0.2.31`, `0.2` and `latest` (the manifest lists
-`linux/amd64` and `linux/arm64`). Deployed on `enimatek@vaulteq.com` (`genius`), where podman works and
-`lattice.service` is a quadlet unit on host networking with image `ghcr.io/enimatek-nl/lattice:latest`,
-volume `lattice-data`, port `:8009` behind Caddy: pull `0.2.31` **and** `latest` (both `e6c54b335ba5`),
-then `systemctl --user restart lattice.service`; a restart alone does not pull. `0.2.30` (`aff3395986d7`)
-stays on the host as the rollback.
+**What this release is.** MatrixRTC calling over LiveKit, L1..L5 of [RTC-PLAN.md](RTC-PLAN.md): the SFU
+is announced, tokens are signed with MSC4195's grants, MSC4354 sticky events carry a late joiner's
+running session, a room is born with its `m.rtc.slot` open, the LiveKit room exists before a token is
+handed out, the participant-joined webhook re-checks membership, and a reconcile pass clears the SFU
+every minute. Legacy is out by instruction — no `/sfu/get`, no `rtc_foci`, no unstable twins — so a
+client that still speaks the legacy flow finds no transport here and needs upgrading. L6 (MSC4140
+delayed events, MSC4195's delegated leave) is deliberately not built; the plan says why.
 
-```console
-GET https://lattice.cybertim.net/_matrix/client/versions  → server_version "Lattice/0.2.31", 12 versions, top v1.11
-GET /_matrix/federation/v1/version                        → {"server":{"name":"Lattice","version":"0.2.31"}}
-GET /_matrix/key/v2/server                                → 200;  /publicRooms → 200
-podman inspect ghcr.io/enimatek-nl/lattice:latest          → org.opencontainers.image.revision 5590b522ef54…
-podman exec lattice lattice import-synapse -h              → the import command ships in the released image
-systemctl --user show lattice.service                     → active running, NRestarts=0
+**What three flags turn it on:**
+
+```
+lattice -livekit-url wss://livekit.example.org -livekit-key <key id> -livekit-secret <secret>
 ```
 
-The image's own revision label naming `5590b522` is the part that closes the loop: it says the bytes serving
-the name are the bytes the tag was cut from, not an earlier build that happened to be cached. An
-authenticated read-back is not possible here and was not faked: registration on this server asks for
-additional authentication, and an account is not something to invent against a homeserver real people use.
+The mechanical environment spelling (`LATTICE_LIVEKIT_URL`, `LATTICE_LIVEKIT_KEY`,
+`LATTICE_LIVEKIT_SECRET`) works too, which is how a container is configured. A key and secret without
+a URL is a refused start, not a half-running server: clients would be handed an address nobody gave
+them. Nothing else in the deployment changes, and with the three variables absent the RTC routes do
+not exist at all — which is the switch that turns calling off.
+
+**What was measured rather than trusted**, on the operator's own SFU before any of it shipped:
+`roomAdmin` alone cannot create a LiveKit room and `roomCreate` alone cannot list or remove
+participants, so the homeserver's own API token carries both; `CreateRoom` is idempotent; and "that
+participant does not exist" is `{"code":"not_found"}`, not `participant_not_found`. Without that probe
+the feature would ship signing tokens all day and creating no rooms. FINDINGS.md, "Measured against the
+running SFU".
+
+**Where the live server is.** `v0.2.32`, deployed on `enimatek@vaulteq.com` (`genius`) with calling
+enabled against `wss://livekit.vaulteq.com` and the operator's key id `APIhUoBDhu6YBZ3`; the pair's
+acceptance was checked against the running SFU before the release, and its secret lives only in
+`~/.config/lattice.env` (mode 600) on that host — never in this repository. Deploy steps unchanged:
+`podman pull` the pinned tag **and** `:latest`, then `systemctl --user restart lattice.service`; a
+restart alone does not pull. The previous image stays on the host for rollback.
+
+**What a call still needs** is the one gate this repository cannot pass: M1 — two accounts, one
+browser each, real Element Call against the real SFU, audio both ways, a late joiner seeing the person
+already talking, a ban ending it. `deploy/livekit/README.md` is the operator's half, including the
+port table whose UDP+TCP row is the usual cause of "joined, no audio". Two further things are
+deliberately not done: the operator's `livekit.yaml` has no `webhook.urls`, so membership is enforced
+by token expiry and the reconcile pass rather than at the join itself (pointing it at Lattice means
+restarting the SFU, which drops any call in progress — asked, not assumed), and MSC4140/MSC4195
+delegated leave (L6) is unbuilt, so the deadman switch stays in the client.
+
+The import feature's open items from 2026-12-04 are unchanged and still listed there: M4's announce
+step, the `uq_otk_user_device_key` migration, a room's past, and the Element-side takeover checklist.
+
+## Handover of 2026-12-04 — the state before calling
+
+Kept because it names the numbers measured that day and the two standing notes below. Nothing there is
+a guess: every number was rerun then and every claim names the file it lives in.
 
 Two standing notes for whoever deploys next. The log's noise is a peer backlog rather than a fault of this
 server — `qwatrix.cybertim.net:8448` refuses connections, and `matrix.enimatek.nl` answers `M_UNKNOWN: Error
