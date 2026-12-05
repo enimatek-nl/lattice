@@ -7,7 +7,7 @@ import (
 )
 
 // LatticeVersion is the version string of this homeserver implementation.
-const LatticeVersion = "0.2.40"
+const LatticeVersion = "0.2.41"
 
 // UnstableFeatures lists the spec features this server advertises, keyed by the
 // feature identifier used by /versions.
