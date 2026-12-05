@@ -33,9 +33,9 @@ on:
         required: false
         default: 'csapi'
       run:
-        description: '-test.run regexp over those suites'
+        description: '-test.run regexp over those suites. Empty, or the word "all", runs every test in them.'
         required: false
-        default: 'TestThreadedReceipts'
+        default: ''
 
 permissions:
   contents: read
@@ -123,12 +123,20 @@ jobs:
           COMPLEMENT: ${{ github.workspace }}/complement
           COMPLEMENT_OUT: ${{ runner.temp }}/complement
           COMPLEMENT_SUITES: ${{ github.event.inputs.suites || 'csapi' }}
-          COMPLEMENT_RUN: ${{ github.event.inputs.run || 'TestThreadedReceipts' }}
+          # The input arrives as itself and is translated below, because an input that cannot be
+          # empty cannot mean "everything" - and a fallback name here would quietly turn "leave it
+          # blank" into "run one test and call the suite green", which is the mistake this file has
+          # already made once (2026-12-05: a dispatched run at 20:33 reported success on zero tests).
+          COMPLEMENT_RUN_INPUT: ${{ github.event.inputs.run }}
           COMPLEMENT_TIMEOUT: 40m
         run: |
           set -o pipefail
           mkdir -p "$COMPLEMENT_OUT"
           status=0
+          case "${COMPLEMENT_RUN_INPUT:-}" in
+            ''|all) echo "running every test in $COMPLEMENT_SUITES" ;;
+            *) export COMPLEMENT_RUN="$COMPLEMENT_RUN_INPUT"; echo "running the tests matching: $COMPLEMENT_RUN" ;;
+          esac
           # Keep the checkout's commit next to the numbers: a tally from a different suite commit is a
           # different fact, and diffing names beats diffing counts.
           git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short | tee "$COMPLEMENT_OUT/suite.txt"

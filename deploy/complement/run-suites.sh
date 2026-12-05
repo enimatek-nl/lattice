@@ -102,6 +102,18 @@ for suite in $SUITES; do
   ran=$(wc -l < "$OUT/$suite.results" | tr -d ' ')
   code=$(cat "$OUT/$suite.exit" 2>/dev/null || echo 1)
   [ "$code" = 0 ] || status=1
+  if [ "$ran" = 0 ]; then
+    # A suite that ran nothing is not a pass. It exits 0, it prints a summary that reads like a
+    # clean sheet, and the annotation says only "no results" - which is how a hand-run came back
+    # green at 20:33 on 2026-12-05 having deployed zero homeservers. The usual cause is a
+    # COMPLEMENT_RUN that cannot match: this script anchors the regexp on both ends, so "." asks
+    # for a test whose whole name is one character and everything is skipped by a filter that
+    # never fires. Ask for everything with ".*", or say nothing at all.
+    status=1
+    printf '%-8s ran NOTHING (exit %s) - not a pass. COMPLEMENT_RUN=%s cannot name a test; use ".*" for everything\n' \
+      "$suite" "$code" "${COMPLEMENT_RUN:-}"
+    continue
+  fi
   printf '%-8s %s green, %s red, %s skipped (%s results, exit %s)\n' \
     "$suite" "$green" "$red" "$skipped" "$ran" "$code"
   grep '^FAIL ' "$OUT/$suite.results" | awk '{ printf "         red: %s\n", $2 }'
