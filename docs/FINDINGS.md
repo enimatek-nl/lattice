@@ -3233,6 +3233,12 @@ veld schrijven hun lidmaatschap als state event `org.matrix.msc3401.call.member`
   dienst hem uitgeeft. Een kamer waarin beide diensten tokens gaven, bevat beide soorten deelnemers;
   geen van beide is een vreemde, want de aanspraak komt uit dezelfde state.
 
+**Wat het SFU-boekhoude bevestigt.** De sluitredenen van livekit.vaulteq.com tussen 14:25 en de
+deploy: 16× `SERVICE_REQUEST_REMOVE_PARTICIPANT` (wij, via de API), 5× `IDLE_TIMEOUT`, 4×
+`CLIENT_REQUEST_LEAVE` (opgehangen), en `connectionType` doorweg `udp` — dus geen ICE- of TURN-verhaal
+en geen netwerkraad nodig: alle ongewone afsluitingen waren onze eigen API-aanroep. Sinds de deploy
+staat die teller op 0.
+
 **Wat dit niét soepeler maakt:** verbannen en vertrokken gebruikers gaan er nog steeds uit — een test
 per dialect — en een claim die zijn eigen levenstijd voorbij is, ook. Wat wegvalt is het
 onthoofden van een gesprek dat de kamer wél toestaat.
