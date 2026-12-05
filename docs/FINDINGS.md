@@ -2907,3 +2907,62 @@ event signed by `matrix.enimatek.nl` with `local_current_membership = leave` and
 is exactly what a never-joined room looks like. So when a client reports a 500 leaving a room hosted
 here, the question to ask first is whether their log already contains `%s rejects invite to %s`: if it
 does, the rejection went out and only the repeat died.
+
+## Een EDU zonder device_id legde de hele federatie-queue stil (metingen op de live server, december 2026)
+
+Een uitnodiging voor `@enimatek:matrix.enimatek.nl` kwam aan, een kanaal van Lattice kreeg
+berichtjes die hun kant niet haalden, en Element X van de ontvanger noemde het kanaal ineen
+onversleuteld waarin `m.room.encryption` stond. De oorzaak was een device-list-update zonder
+apparaat en de weigering die daarna volgen werd.
+
+Het vakje in de specificatie dat dit gaat heeft `Required: true` bij `device_id`: een update
+`{user_id, device_id, stream_id, ...}` beschrijft apparuat, en de eigenaar van de lijst is de
+enige die erover mag praten. Synapse leest die sleutel als eerste — `device_id =
+edu_content["device_id"]` in `federa/send.py:311`, in `federation/device_lists.py` — en een
+update zonder die sleutel gooit `KeyError: 'device_id'`: een 500 met `M_UNKNOWN`,
+"Error handing EDU of type m.device_list_update", en geen enkel antwoord op de transactie.
+
+> **De meeting op de live server.** `journalctl -u lattice` laat één transactie zien die
+> 2026-12-04 16:57 voor het eerst stukliep en daarna met teruglopende tijden
+> (30 s, 2 min, 8 min, 32 min, 128 min, 512 min, …) 24 uur lang dezelfde drie updates opnieuw
+> probeerde: `transaction … to matrix.enimatek.nl failed after 8 attempts: … "Error handing EDU of
+> type m.device_list_update"`. De drie waren door de handelaar aangevuld tot `edus=4` en
+> `items=0`: geen enkel event zat erin. Wat er zovaak ging, is te lezen in de volgende alinea.
+
+En het was niet een rare eendaagse gebeurtenis: dezelfde 500 stond 163 keer in de log met
+`device_id` ontbrekend. Die updates werden door de handelaar uitgeschreven voor een **gebruiker
+zonder apparaten**: `queueDeviceListSnapshot` riep voor elke snapshot met `devices == 0` één keer
+de router aan met een lege `device_id`, "the device list as a whole changed". De specificatie
+kent die vorm niet, en een peer die het probeert te lezen crasht erop.
+
+De queue-regel is de helft van het probleem. De specificatie zegt: één transactie per bestemming
+mag open zijn; de zender mag opnieuw proberen "until it gets a response". Een 500 op een EDU is
+geen antwoord op de *content* — de EDU wordt niet in het antwoord genoemd en de specificatie zegt
+dat een EDU niet tot een fout op de transactie mag leiden (ontvanger: gooien over een EDU,
+`federation/send.py:392`). Dus: `Retry`, dezelfde transactie, dezelfde EDU's, dezelfde 500, en
+de events die erachter stonden werden niet meer verstuurd.
+
+**De fix.** Eén regel aan de bron: `queueDeviceListForPeers` slaat een update zonder
+apparaat over en `queueDeviceListSnapshot` doet dat ook (`if deviceID == "" { return }`).
+Een lijst van nul apparaten is niets om mee te delen, en een lege lijst is iets anders dan "de
+hele lijst is verlopen" — als een peer iets moet weten, staat er een apparaat in de update of
+vraagt hij opnieuw (`/user/devices/{userId}`). De anderhalve regel in
+`attemptTransaction`: als een peer een transactie **beoordeeld** heeft (`peerRefusedTheBytes` —
+geen vervoersfout en geen 501/502/503/504) en er zitten EDU's in, worden alleen de EDU's
+gedropped (`DropEphemeral`); de events blijven staan, gaan in de volgende poging op eigen
+titel, en de log noemt het aantal.
+
+> **Het meetende verschil.** De peer die weigerde, weigert dezelfde drie updates 24 uur lang
+> nadat het probleem opgelost is, want zijn outbox is verouderd; en de events die erachter
+> stonden, die hadden de kanaal van de ontvanger gehaald.
+
+Het vakje aan de ontvangende kant blijft zoals het was: een EDU die Lattice niet kan lezen wordt
+opgeruimd en gemeld en raakt de events niet — die kant is vergevingsgezind, alleen zenden doen
+we geen twee keer.
+
+**Wat er nog niet is.** De peer die 500's omdat zijn database omviel, verliest zijn EDU's ook; dat
+is de prijs van de regel. De queue van de peer wordt pas leeggemaakt als *hij* opnieuw
+vraagt (`/user/devices/{userId}`), en de updates die toen achterlopen, zijn niet
+terug te halen. Een kanaal dat in deze staat vastzat, is gerepareerd door de eerste volgende
+device-list-verandering; een nieuwe uitnodiging voor dezelfde gebruiker werkte meteen.
+

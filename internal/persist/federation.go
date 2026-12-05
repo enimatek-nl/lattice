@@ -278,6 +278,15 @@ type OutboxRepo interface {
 	DueDestinations(now int64, limit int) ([]string, error)
 	// Acknowledge retires a transaction and the items it carried.
 	Acknowledge(destination, txnID string) error
+	// DropEphemeral drops the ephemeral items of an outstanding transaction, leaves its events
+	// queued, and reports how many ephemeral items went.
+	//
+	// It exists for a peer that answered a transaction with a refusal. The ephemeral part will
+	// be refused again - a typing indicator, a receipt or a device list update does not become
+	// acceptable by being sent a second time - while a transaction left outstanding holds up
+	// every event queued for that server, because a sender keeps one in flight per destination.
+	// The events are the part this server owes, so they are what is kept.
+	DropEphemeral(destination, txnID string) (int, error)
 	// Retry records a failed attempt and when to make the next one.
 	Retry(destination, txnID string, nextTry int64, lastErr string) error
 	// NextItems lists queued items of a destination in the order they were created,
@@ -392,6 +401,37 @@ func (r *OutboxRepoImpl) Acknowledge(destination, txnID string) error {
 		return err
 	}
 	return r.db.Unscoped().Delete(&OutboundTxn{}, txn.ID).Error
+}
+
+// DropEphemeral implements [OutboxRepo].
+func (r *OutboxRepoImpl) DropEphemeral(destination, txnID string) (int, error) {
+	var txn OutboundTxn
+	if err := r.db.Where("destination = ? AND txn_id = ?", destination, txnID).First(&txn).Error; err != nil {
+		if IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	ids := splitIDs(txn.Items)
+	var ephemeral []OutboxItem
+	if err := r.db.Unscoped().Where("id IN ? AND kind = ?", ids, "edu").Find(&ephemeral).Error; err != nil {
+		return 0, err
+	}
+	if len(ephemeral) == 0 {
+		// Nothing to drop: the caller's refusal was about the events, and those keep waiting.
+		return 0, nil
+	}
+	dropped := make([]uint, 0, len(ephemeral))
+	for _, item := range ephemeral {
+		dropped = append(dropped, item.ID)
+	}
+	if err := r.db.Unscoped().Delete(&OutboxItem{}, dropped).Error; err != nil {
+		return 0, err
+	}
+	if err := r.db.Unscoped().Delete(&OutboundTxn{}, txn.ID).Error; err != nil {
+		return 0, err
+	}
+	return len(dropped), nil
 }
 
 // Retry implements [OutboxRepo].

@@ -618,9 +618,11 @@ func (s *Service) applyToDeviceEDU(peer string, content matrix.Object) error {
 // this server's cache.
 func (s *Service) applyDeviceListEDU(ctx context.Context, peer string, content matrix.Object) error {
 	userID, _ := content["user_id"].(string)
-	// The device is optional. An update that names no device says "the whole list of this user
-	// is no longer what you have", which is what a server sends when it has a list to hand over
-	// rather than one change to it, and what a receiver should read as a reason to ask again.
+	// The specification names the device Required in this EDU, and a peer that is strict about
+	// it refuses an update without one outright. Reading one anyway - by distrusting the copy
+	// this server holds and asking again later - is the forgiving half of the deal: this server
+	// never sends such a thing (queueDeviceListForPeers refuses to queue it) and has no reason
+	// to punish a peer whose implementation differs.
 	deviceID, _ := content["device_id"].(string)
 	if userID == "" {
 		return fmt.Errorf("a device list update must name a user")

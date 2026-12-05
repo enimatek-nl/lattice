@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -510,12 +512,18 @@ func (s *Service) queueDeviceListForPeers(ctx context.Context, userID, deviceID 
 	if len(destinations) == 0 {
 		return
 	}
+	// The update is about one device, and `device_id` is Required in it: Synapse pops that key
+	// before it looks at anything else, so an update without one is refused outright
+	// (KeyError: 'device_id', answered as a 500 for the whole transaction). A whole list that
+	// changed is therefore announced a device at a time, which is what queueDeviceListSnapshot
+	// does; a user with no devices has nothing to announce and is told nothing.
+	if deviceID == "" {
+		return
+	}
 	content := matrix.Object{
 		"user_id":   userID,
+		"device_id": deviceID,
 		"stream_id": streamID,
-	}
-	if deviceID != "" {
-		content["device_id"] = deviceID
 	}
 	if previous, err := s.db.DeviceStreamRepo.Get(userID); err == nil && previous.StreamID > 0 {
 		// The EDU names the update it builds on, so a receiver that missed one knows it
@@ -608,9 +616,10 @@ func (s *Service) deliverQueuedNow(ctx context.Context, destinations []string) {
 // device gets its own update and its own place in the user's sequence, which is what keeps the
 // chain of prev_id values the receiver checks intact.
 //
-// A user with no devices at all - which this server would not normally have - gets one update
-// with no device in it, the form the specification uses to say "this user's list is not what you
-// have"; a peer that reads it goes and asks, which it can now that asking is implemented.
+// A user with no devices is announced to nobody. There is no "the whole list changed" form of
+// this EDU - the id of the device it describes is Required - and an update without it is refused
+// by a strict peer, which is worse than silence: the refusal takes the transaction it travelled
+// in down with it.
 func (s *Service) queueDeviceListSnapshot(ctx context.Context, userID string, destinations []string) {
 	if len(destinations) == 0 {
 		return
@@ -626,9 +635,6 @@ func (s *Service) queueDeviceListSnapshot(ctx context.Context, userID string, de
 	}
 	for _, device := range devices {
 		s.queueDeviceListForPeers(ctx, userID, device.DeviceID, false, int64(s.nextStreamPos()), destinations)
-	}
-	if len(devices) == 0 {
-		s.queueDeviceListForPeers(ctx, userID, "", false, int64(s.nextStreamPos()), destinations)
 	}
 }
 
@@ -760,6 +766,27 @@ func (s *Service) flushDestination(ctx context.Context, transport *federation.Tr
 // attemptTransaction puts one transaction on the wire, and records either the answer or
 // the next attempt. The bytes of a retry are the bytes of the first attempt, which is
 // what lets the receiver's transaction log do its job.
+// peerRefusedTheBytes reports that a peer took the transaction in, looked at it, and said no -
+// which is not the same thing as a peer that is not there.
+//
+// A silence keeps the queue waiting: a transport error says nothing about the bytes, and 502, 503,
+// 504 and 501 say "come back", which is what the retry does. Anything else at 400 or above is an
+// answer about these particular bytes, and asking again asks the same question. That is the
+// distinction a live queue needed: a 500 from a peer whose ephemeral handler threw was retried for
+// days, and the events behind it never went.
+func peerRefusedTheBytes(err error) bool {
+	var peerErr *matrix.Error
+	if !errors.As(err, &peerErr) {
+		return false
+	}
+	switch peerErr.Status {
+	case http.StatusNotImplemented, http.StatusBadGateway, http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return false
+	}
+	return peerErr.Status >= http.StatusBadRequest
+}
+
 func (s *Service) attemptTransaction(ctx context.Context, transport *federation.Transport, txn *persist.OutboundTxn) (int, error) {
 	body, err := matrix.DecodeCanonical([]byte(txn.Payload))
 	if err != nil {
@@ -780,6 +807,26 @@ func (s *Service) attemptTransaction(ctx context.Context, transport *federation.
 		EDUs:           payloadObjects(payload["edus"]),
 	})
 	if err != nil {
+		// A peer that answered has read the bytes and did not take them. Asking again gets the
+		// same answer, and for an ephemeral message that is worse than a lost message: the
+		// transaction stays outstanding, and one outstanding transaction per destination is
+		// what the specification asks a sender to keep - so everything queued behind it waits
+		// too. Measured here: three device list updates this server should never have made were
+		// refused by a real Synapse for days, and the rooms behind them received nothing.
+		//
+		// So a refusal costs the ephemeral part and nothing else. Events are kept, because
+		// events are the part that has to arrive, and they go again in a transaction of their own.
+		if txn.EDUs > 0 && peerRefusedTheBytes(err) {
+			dropped, dropErr := s.db.OutboxRepo.DropEphemeral(txn.Destination, txn.TxnID)
+			if dropErr != nil {
+				log.Printf("federation: %s refused the ephemeral part of a transaction and it "+
+					"could not be dropped: %v", txn.Destination, dropErr)
+			} else if dropped > 0 {
+				log.Printf("federation: %s would not take %d ephemeral message(s); %d event(s) "+
+					"kept for another attempt: %v", txn.Destination, dropped, txn.PDUs, err)
+				return 1, nil
+			}
+		}
 		delay := OutboxRetryDelay(txn.Tries)
 		if markErr := s.db.OutboxRepo.Retry(txn.Destination, txn.TxnID, s.NowMS()+delay.Milliseconds(), truncate(err.Error(), 255)); markErr != nil {
 			log.Printf("federation: could not record the retry of %s to %s: %v", txn.TxnID, txn.Destination, markErr)
