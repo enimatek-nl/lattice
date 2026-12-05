@@ -78,6 +78,28 @@ Optie B: nieuwere clients eisen. De identiteit op de SFU is overigens al MSC4195
 (afzender, `membershipID`) uit het legacy-event. erbij: `/versions` van Lattice eindigt op `v1.11`,
 dat van Synapse op `v1.17`.
 
+### Zesde deel — „niet stabiel” was onszelf: de reconcile-past onthoofdde het gesprek elke minuut
+
+Opnieuw de vraag „ligt dit aan lattice of aan de clients?” — en opnieuw het antwoord in ons eigen log:
+drie deelnemers uit de **juiste** LiveKit-kamer, elke minuut, met
+*„no live m.rtc.member event in this slot names that participant”*. De slotnaam van v0.2.39 werkte;
+wat overbleef was de poort die alleen MSC4143' `m.rtc.member` kende terwijl deze clients
+`org.matrix.msc3401.call.member` schrijven. Een poort die een dialect niet kent is geen strengheid
+maar een ontkenning — vandaar reconnecting, connection lost en „wachten op media”.
+
+**v0.2.40 bouwt RTC-PLAN L8:** sticky `m.rtc.member` blijft de primaire aanspraak; vindt die niemand,
+dan leest de poort het legacy-event — kamer-lidmaatschap moet `join` zijn, een expliciete `leave`
+eindigt het, `expires` telt vanaf `origin_server_ts` (het enige verloop dat de legacy-vorm kent), en de
+SFU-identiteit wordt op beide wijzen herkend: MSC4195' hash en het platte `membershipID` dat de
+staande dienst uitgeeft. Verbannen en vertrokken gebruikers gaan er nog steeds uit (per dialect getest),
+en een claim die zijn eigen levenstijd voorbij is ook. Rood gezien tegen de code zonder die twee
+controles; 498 tests en `golangci-lint` 0 issues.
+
+Wat er overblijft is niet van ons (RTC-PLAN L9): de clients schrijven zelf nog geen `m.rtc.member`,
+`webhook.urls` in `livekit.yaml` staat nog uit (aanzetten herstart de SFU), en `/versions` eindigt op
+`v1.11` terwijl de partner `v1.17` antwoordt — een cliënt die op spec-versie poort in plaats van op
+vlaggen, ziet ons als een server van vóór MatrixRTC.
+
 
 ---
 

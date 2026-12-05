@@ -140,7 +140,77 @@ func (s *Service) liveKitParticipantMayBeHere(ctx context.Context, liveRoom, ide
 		}
 		return true, "", nil
 	}
-	return false, "no live m.rtc.member event in this slot names that participant", nil
+	// The other dialect, which is the one the clients in this field actually write. Their call
+	// membership is an `org.matrix.msc3401.call.member` state event that names no slot, and a
+	// server that reads only MSC4143's removes every caller in the room on its next pass - which is
+	// exactly the instability that was reported: reconnecting, connection lost, a call waiting for
+	// media that never arrives. Measured on the operator's call on 2026-12-05, where this was the
+	// reason three participants were removed once a minute.
+	legacy, reason, legacyErr := s.legacyCallMemberHere(ctx, record.RoomID, identity)
+	if legacyErr != nil {
+		return false, "", legacyErr
+	}
+	if legacy {
+		return true, "", nil
+	}
+	if reason != "" {
+		return false, reason, nil
+	}
+	return false, "no live m.rtc.member or org.matrix.msc3401.call.member event names that participant", nil
+}
+
+// legacyCallMemberHere answers the same question from the pre-MSC4143 membership event, the type
+// `org.matrix.msc3401.call.member` at the state key `_<user_id>_<device_id>_m.call`.
+//
+// What makes a person present here: the event names them, it does not say leave, it has not run past
+// the lifetime the client itself claimed (`expires`, four hours in matrix-js-sdk - the legacy flow had
+// no other way to end a session whose browser never sent its leave), and their room membership is
+// still join. The slot is not asked of the event, because the legacy dialect has no slot: the room's
+// own call is the slot, and the caller of this function has already settled the slot.
+//
+// The identity is matched both ways on purpose. MSC4195 hashes (sender, member id) and this server
+// mints tokens that way; the standalone service this server replaces used the member id in the clear,
+// and a room where both services handed out tokens therefore holds both kinds of participant. Neither
+// is a stranger: the entitlement is the room's state, and both spellings come out of the same event.
+func (s *Service) legacyCallMemberHere(ctx context.Context, roomID, identity string) (bool, string, error) {
+	events, err := s.db.StateRepo.Events(roomID, []string{matrix.TypeLegacyCallMember})
+	if err != nil {
+		return false, "", matrix.ErrInternal(err)
+	}
+	for _, event := range events {
+		facts, ok := persist.LegacyCallMemberOf(event.Sender, string(event.Content))
+		if !ok {
+			continue
+		}
+		if !liveKitIdentityMatches(identity, event.Sender, facts.MemberID) {
+			continue
+		}
+		if facts.Membership != matrix.MembershipJoin {
+			return false, fmt.Sprintf("their call membership event says %q", facts.Membership), nil
+		}
+		if facts.ExpiresMS > 0 && event.OriginServerTS+facts.ExpiresMS <= s.NowMS() {
+			return false, fmt.Sprintf("their call membership event reached the %d ms it claimed", facts.ExpiresMS), nil
+		}
+		mayStay, joinErr := s.roomJoined(ctx, roomID, event.Sender)
+		if joinErr != nil {
+			return false, "", joinErr
+		}
+		if !mayStay {
+			return false, "their room membership is no longer join", nil
+		}
+		return true, "", nil
+	}
+	return false, "", nil
+}
+
+// liveKitIdentityMatches says whether an SFU identity was derived from this sender and member id -
+// either of the two ways a server in this field derives it.
+func liveKitIdentityMatches(identity, sender, memberID string) bool {
+	if identity == memberID {
+		return true
+	}
+	derived, err := LiveKitParticipantIdentity(sender, memberID)
+	return err == nil && derived == identity
 }
 
 // removeLiveKitParticipants takes a person's identities out of every LiveKit room of one Matrix

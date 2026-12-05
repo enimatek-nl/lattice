@@ -1215,8 +1215,8 @@ func TestALiveKitRoomRecordedUnderTheOldSpellingIsForgotten(t *testing.T) {
 	}
 }
 
-// TestACallerWhoseMembershipIsWrittenInTheLegacyDialectIsNotRemoved is RTC-PLAN L8, written as the
-// expectation and skipped, because the answer is a decision and not a detail.
+// TestACallerWhoseMembershipIsWrittenInTheLegacyDialectIsNotRemoved is RTC-PLAN L8: the gate reads
+// the dialect the clients in this field write, not only the one MSC4143 settled.
 //
 // The clients in this field write their calling membership as
 // `org.matrix.msc3401.call.member` - a state event at `_<mxid>_<device_id>_m.call` carrying a
@@ -1228,9 +1228,11 @@ func TestALiveKitRoomRecordedUnderTheOldSpellingIsForgotten(t *testing.T) {
 // one wall further than the slot spelling, and the reason a call still does not come up on a Lattice
 // account with today's Element.
 //
-// Honouring the legacy dialect is what "drop-in replacement" asks for; refusing it is what "only the
-// newest standard" asked for when the RTC work was commissioned. Both readings are defensible, so the
-// test runs and is seen red, and then says what it is waiting for.
+// Honouring it is what "drop-in replacement" asks for, and the cost of not doing it was measured
+// rather than imagined: this server's own reconcile log removed the whole call, once a minute, with
+// "no live m.rtc.member event in this slot names that participant". The MSC4143 path stays the first
+// one asked - a sticky m.rtc.member is still the primary claim - and the legacy event is what a
+// server falls back to when nothing else names the person.
 func TestACallerWhoseMembershipIsWrittenInTheLegacyDialectIsNotRemoved(t *testing.T) {
 	server, sfu := liveKitServer(t)
 	session := server.Register("legacy", "hunter22")
@@ -1278,10 +1280,130 @@ func TestACallerWhoseMembershipIsWrittenInTheLegacyDialectIsNotRemoved(t *testin
 	}
 	_, removed := sfu.snapshot()
 	if contains(removed, identity) {
-		// Not a failure but a decision not yet taken, so it is reported and skipped rather than
-		// held red over the whole gate. The skip says what this build does; when the decision is
-		// taken and the gate honours the legacy event, this branch stops being reached and the
-		// test turns into an ordinary passing one.
-		t.Skipf("RTC-PLAN L8: this build removes a caller whose membership is written the way today's Element writes it (%v), because the gate honours MSC4143's sticky m.rtc.member only. Whether it should also honour org.matrix.msc3401.call.member is the operator's call.", removed)
+		t.Errorf("a caller whose membership is written the way today's Element writes it was removed from the call: %v", removed)
+	}
+
+	// The same person can also be in the SFU room under the identity the standalone service used:
+	// the member id in the clear. A room where both services handed out tokens holds both, and
+	// neither is a stranger - the entitlement is the room's state either way.
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url":       liveKitTestURL,
+			"room_id":   roomID,
+			"slot_id":   "m.call#room",
+			"member_id": "anotherDeviceOfLegacy",
+		}, http.StatusOK)
+	clear := service.LiveKitWebhookEvent{Event: "participant_joined"}
+	clear.Room.Name = claims.Video.Room
+	clear.Room.SID = "RM_legacy"
+	clear.Participant.Identity = legacyMemberID
+	clear.Participant.SID = "PA_legacy_clear"
+	if err := server.svc.HandleLiveKitWebhook(context.Background(), clear); err != nil {
+		t.Fatalf("answering the webhook for the unhashed identity: %v", err)
+	}
+	_, removed = sfu.snapshot()
+	if contains(removed, legacyMemberID) {
+		t.Errorf("the identity the standalone service issues in the clear was removed, although the room speaks for it: %v", removed)
+	}
+}
+
+// TestACallMembershipThatRanOutIsRemoved covers the reason the legacy claim carries a lifetime: a
+// browser that never sent its leave event must not hold a call seat for ever.
+func TestACallMembershipThatRanOutIsRemoved(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("expired", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+
+	memberID := session.UserID + ":" + session.DeviceID
+	// One second of claimed life, so the event is written for real and is simply over by the time
+	// the SFU asks.
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/state/org.matrix.msc3401.call.member/"+
+			"_"+session.UserID+"_"+session.DeviceID+"_m.call", session.As(), map[string]any{
+			"application":  "m.call",
+			"device_id":    session.DeviceID,
+			"expires":      1,
+			"membershipID": memberID,
+			"scope":        "m.room",
+		}, http.StatusOK)
+	time.Sleep(30 * time.Millisecond)
+
+	// The webhook is only asked about a LiveKit room this server vouched for, so the token comes
+	// first: without that row the answer is "somebody else's LiveKit room", and the test would pass
+	// by asking nothing.
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url": liveKitTestURL, "room_id": roomID,
+			"slot_id": "m.call#room", "member_id": memberID,
+		}, http.StatusOK)
+
+	roomName, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	identity, err := service.LiveKitParticipantIdentity(session.UserID, memberID)
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
+	event := service.LiveKitWebhookEvent{Event: "participant_joined"}
+	event.Room.Name = roomName
+	event.Room.SID = "RM_expired"
+	event.Participant.Identity = identity
+	event.Participant.SID = "PA_expired"
+	if err := server.svc.HandleLiveKitWebhook(context.Background(), event); err != nil {
+		t.Fatalf("answering the webhook: %v", err)
+	}
+	_, removed := sfu.snapshot()
+	if !contains(removed, identity) {
+		t.Errorf("a call membership that ran past the lifetime it claimed is still seated on the SFU: %v", removed)
+	}
+}
+
+// TestACallerWhoLeftTheRoomIsRemovedCoversBothDialects is the half MSC4195 asks for hardest: leaving
+// or being thrown out of a room ends the call, whichever dialect the membership came in.
+func TestACallerWhoLeftTheRoomIsRemovedCoversBothDialects(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("leaver", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+
+	memberID := session.UserID + ":" + session.DeviceID
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/state/org.matrix.msc3401.call.member/"+
+			"_"+session.UserID+"_"+session.DeviceID+"_m.call", session.As(), map[string]any{
+			"application":  "m.call",
+			"device_id":    session.DeviceID,
+			"expires":      14400000,
+			"membershipID": memberID,
+			"scope":        "m.room",
+		}, http.StatusOK)
+
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url": liveKitTestURL, "room_id": roomID,
+			"slot_id": "m.call#room", "member_id": memberID,
+		}, http.StatusOK)
+
+	// The room, not the SFU, is what ends the call.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/leave", session.As(), nil, http.StatusOK)
+
+	roomName, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	identity, err := service.LiveKitParticipantIdentity(session.UserID, memberID)
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
+	event := service.LiveKitWebhookEvent{Event: "participant_joined"}
+	event.Room.Name = roomName
+	event.Room.SID = "RM_leaver"
+	event.Participant.Identity = identity
+	event.Participant.SID = "PA_leaver"
+	if err := server.svc.HandleLiveKitWebhook(context.Background(), event); err != nil {
+		t.Fatalf("answering the webhook: %v", err)
+	}
+	_, removed := sfu.snapshot()
+	if !contains(removed, identity) {
+		t.Errorf("a person who left the room still holds a seat in its call: %v", removed)
 	}
 }

@@ -37,6 +37,12 @@ const (
 	TypeCallInvite       = "m.call.invite"
 	// TypeRTCSlot and TypeRTCMember are MSC4143's MatrixRTC events: the state event that
 	// opens a slot for an application, and the sticky room event that says a member is in it.
+	// TypeLegacyCallMember is the membership event of the calling implementation that ran
+	// before MSC4143 settled `m.rtc.member`: a state event at the key
+	// "_<user_id>_<device_id>_m.call". Clients in this field still write it - and a server that
+	// will not read it removes every caller in the room, which is what measured instability
+	// looks like from the outside: reconnecting, connection lost, waiting for media.
+	TypeLegacyCallMember = "org.matrix.msc3401.call.member"
 	// RTCApplicationCall is MSC4196's application type for voice and video calls. Its one
 	// slot literal is `room`, so the slot id is `m.call#room`.
 	RTCApplicationCall   = "m.call"

@@ -191,5 +191,77 @@ func RTCMemberOf(content string) (*RTCMemberFacts, bool) {
 	}, true
 }
 
+// LegacyCallMemberFacts is what this server needs from an
+// `org.matrix.msc3401.call.member` state event to decide whether the person on the SFU is in the
+// call.
+//
+// MemberID is the event's own claim about which session this is - matrix-js-sdk writes it as
+// `membershipID`, already in the form "<user_id>:<device_id>", which is why the legacy SFU flow used
+// it as the participant identity in the clear while MSC4195 hashes a member id. Both readings are
+// kept because both are in the field: a participant is admitted when either the hash this server
+// would derive or the plain string matches the identity the SFU reports.
+//
+// ExpiresMS is the lifetime the client claimed (`expires`, 4 hours in matrix-js-sdk). It is honoured
+// because the legacy flow had no other way to say "my session is over": a browser that never sent
+// its leave event must not hold a call seat for ever.
+type LegacyCallMemberFacts struct {
+	MemberID    string
+	DeviceID    string
+	Membership  string
+	ExpiresMS   int64
+	Application string
+}
+
+// LegacyCallMemberOf reads those facts. It reports false for an event that cannot be a call
+// membership at all: no member claim, an application that is not the call one, or a device the event
+// cannot speak for.
+func LegacyCallMemberOf(sender, content string) (*LegacyCallMemberFacts, bool) {
+	var body struct {
+		Application   any    `json:"application"`
+		DeviceID      string `json:"device_id"`
+		Expires       int64  `json:"expires"`
+		Membership    string `json:"membership"`
+		MembershipID  string `json:"membershipID"`
+		MembershipID2 string `json:"membership_id"`
+	}
+	if err := json.Unmarshal([]byte(content), &body); err != nil {
+		return nil, false
+	}
+	// matrix-js-sdk writes the application as the string "m.call"; MSC4143's shape nests it as
+	// {"type": "m.call"}, and an event that arrived through either is the same claim.
+	application := ""
+	switch typed := body.Application.(type) {
+	case string:
+		application = typed
+	case map[string]any:
+		application, _ = typed["type"].(string)
+	}
+	if application != "" && application != matrix.RTCApplicationCall {
+		return nil, false
+	}
+	memberID := body.MembershipID
+	if memberID == "" {
+		memberID = body.MembershipID2
+	}
+	if memberID == "" && body.DeviceID != "" {
+		memberID = sender + ":" + body.DeviceID
+	}
+	if memberID == "" {
+		return nil, false
+	}
+	membership := body.Membership
+	if membership == "" {
+		// MSC3401: the event's presence in state is the join; only an explicit leave ends it.
+		membership = matrix.MembershipJoin
+	}
+	return &LegacyCallMemberFacts{
+		MemberID:    memberID,
+		DeviceID:    body.DeviceID,
+		Membership:  membership,
+		ExpiresMS:   body.Expires,
+		Application: application,
+	}, true
+}
+
 // IsRTCMemberType is the one place the event type name is compared.
 func IsRTCMemberType(eventType string) bool { return eventType == matrix.TypeRTCMember }

@@ -3197,3 +3197,47 @@ dat van Synapse op `v1.17`. Beide adverteren `org.matrix.msc4143.stable`; alleen
 `org.matrix.msc4143: false` naast (de unstable-vlag expliciet dicht, zodat een client niet op de
 unstable vorm valt). Een client die op spec-versie-poort in plaats van op vlaggen, ziet bij ons een
 server van vóór de MatrixRTC-wereld.
+
+## Findings of 2026-12-05, laatst — „niet stabiel” was onze eigen reconcile-past, één keer per minuut
+
+De vraag was bij wie het lag: Lattice, Element X of de web-cliënt. Het antwoord staat in ons eigen
+log, en het is Lattice:
+
+```
+14:30:32 livekit: removed Aa35tDz… from 0QotORou…: no live m.rtc.member event in this slot names that participant
+14:31:32 livekit: removed @tim:lattice.cybertim.net:pj8QOet5T1 from 0QotORou…: no live m.rtc.member …
+14:31:32 livekit: removed @enimatek:matrix.enimatek.nl:DMLUGAXTSQ from 0QotORou…: no live m.rtc.member …
+14:31:32 livekit: reconcile removed 3 participant(s) whose Matrix membership had ended
+```
+
+Drie deelnemers, elke minuut, in de **juiste** LiveKit-kamer (`0QotORou…` — de slotnaam-fix van
+v0.2.39 werkte). De bel van deze clients leeft van `org.matrix.msc3401.call.member`; de poort van
+Lattice zocht alleen MSC4143' sticky `m.rtc.member`; dus verklaarde elke reconcile-past het hele
+gesprek voor been. Wat de gebruiker davon ziet, is precies wat er gemeld werd: reconnecting, connection
+lost, en een call die op media blijft wachten.
+
+**De les die hier blijft: een poort die een dialect niet kent, is geen strengheid maar een
+ontkenning.** MSC4195 geeft de homeserver de taak „gooit er iemand uit die niet mag"], en die taak is
+niet te doen door één evenement-type te lezen en de rest als afwezig te boekstaven. De cliënten in dit
+veld schrijven hun lidmaatschap als state event `org.matrix.msc3401.call.member` op key
+`_<mxid>_<device_id>_m.call` met `membershipID`, `device_id`, `expires` (4 uur), `scope` en
+`foci_preferred` — en de peers van deze host houden er 35, van geen enkel `m.rtc.member`.
+
+**Wat de poort nu doet** (`internal/service/livekitwebhook.go`):
+- Sticky `m.rtc.member` blijft de eerste en voornaamste aanspraak — MSC4143 eerst, altijd.
+- Vindt die niemand, dan wordt de legacy-event gelezen: zelfde afzender-eisen (kamer-lidmaatschap
+  `join`), expliciete `leave` is uit, en `expires` wordt gehonoreerd vanaf `origin_server_ts` — het
+  legacy-verloop is de enige manier waarop een browser die nooit zijn leave stuurde zijn seat teruggeeft.
+- De identiteit wordt **op beide manieren** herkend: `base64(sha256(canonical [sender, memberID]))`
+  zoals MSC4195 en Lattice hem afleiden, én `membershipID` in het platte text, zoals de staande
+  dienst hem uitgeeft. Een kamer waarin beide diensten tokens gaven, bevat beide soorten deelnemers;
+  geen van beide is een vreemde, want de aanspraak komt uit dezelfde state.
+
+**Wat dit niét soepeler maakt:** verbannen en vertrokken gebruikers gaan er nog steeds uit — een test
+per dialect — en een claim die zijn eigen levenstijd voorbij is, ook. Wat wegvalt is het
+onthoofden van een gesprek dat de kamer wél toestaat.
+
+**Waar de clients wél aan schuldig zijn, en wat er dan nog open blijft:** de twee services geven
+identiteiten op twee wijzen uit voor één LiveKit-kamer, en `m.rtc.member` wordt door geen van beide
+geschreven. Zolang dat zo is, leunt een Lattice-bel op de legacy-vorm; de sprong naar
+`m.rtc.member` is iets voor de clients (matrix-js-sdk en rust-sdk), en de poort is er al klaar voor.
