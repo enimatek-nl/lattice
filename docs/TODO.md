@@ -159,6 +159,17 @@ Beide kanten staan vastgepind in `TestAnAdministratorIsGrantedAndRevokedOnARunni
 tegen een draaiende server schrijft, met een token van vóór en een van ná de beslissing. De command says
 so, opdat de eerstvolgende 403 niet als mislukte run wordt gelezen.
 
+**Wat aangeboden en uitgesteld („misschien later”, 2026-12-05).** `/_lattice/legacy` noemt alle legacy,
+maar meet er één: L1. De andere vijf rijen antwoorden `uses: -1` = „hier kijkt niets naar”, niet
+„ongebruikt”. Drie kleine dingen maken het een meetinstrument in plaats van een lijst: (a) tellers voor
+L3/L4/L6 (treffer op de unstable path, gebruik van de unstable parameter) en L5 (uitgaande receipt-EDUs),
+(b) L1 omzetten van plaatsingen naar stoelen — de reconcile-past van elke minuut makes one live call run
+the counter met ~120 per uur, dus „hoeveel calls" kun je er niet uit lezen, (c) de tellingen in een
+tafeltje `legacy_usage(rij, telling, eerst, laatst)` zodat „al tien dagen geen uses" een besluit kan
+dragen over een deploy heen. Eerder was ook al het idee om kloppen op níét-gedragen legacy (`/sfu/get`,
+`/sfu/match`) als eigen rij met status *refused* te zetten: een client die daar nog aanklopt is het
+sterkste argument in het RTC-gesprek, en nu verdwijnt dat in de 404-afhandeling.
+
 
 ---
 
