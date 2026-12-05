@@ -125,17 +125,24 @@ func (s *Service) JoinRoom(ctx context.Context, idOrAlias, userID string, extra 
 	return room.ID, nil
 }
 
-// InviteRoom invites a user to a room.
-func (s *Service) InviteRoom(ctx context.Context, roomID, inviter, invitee, reason string, extra matrix.Object) error {
+// InviteRoom invites a user to a room, and reports what the other servers did with it.
+//
+// The report is not the room's verdict - that is the membership event, and it stands whatever a
+// peer answers - but the answer the person who invited is owed. A refusal used to be a line in
+// this server's log, which left an inviter staring at a room that looked like it had done nothing
+// while the other server had said no in as many words.
+func (s *Service) InviteRoom(ctx context.Context, roomID, inviter, invitee, reason string,
+	extra matrix.Object) (*InviteReport, error) {
+	report := &InviteReport{}
 	room, err := s.MustRoom(ctx, roomID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.RequireJoined(ctx, room.ID, inviter); err != nil {
-		return err
+		return nil, err
 	}
 	if !s.Allow(ctx, room.ID, inviter, "invite", PowerDefaultInvite) {
-		return matrix.ErrForbidden("you do not have permission to invite users to this room")
+		return nil, matrix.ErrForbidden("you do not have permission to invite users to this room")
 	}
 	// A user this server hosts has to exist: inviting a name that owns no account here is a
 	// typo, and a typo is an error rather than an invitation nobody can use. A user on
@@ -143,10 +150,10 @@ func (s *Service) InviteRoom(ctx context.Context, roomID, inviter, invitee, reas
 	// server that owns the user decides whether it exists - so refusing a remote name is a
 	// room refusing to reach users it has not met yet.
 	if matrix.DomainOf(invitee) == s.serverName && !s.UserExists(ctx, invitee) {
-		return matrix.ErrNotFound("user %s does not exist", invitee)
+		return nil, matrix.ErrNotFound("user %s does not exist", invitee)
 	}
 	if invitee == inviter {
-		return matrix.ErrForbidden("you cannot invite yourself to a room")
+		return nil, matrix.ErrForbidden("you cannot invite yourself to a room")
 	}
 	target := s.MembershipOf(ctx, room.ID, invitee)
 	switch target {
@@ -155,9 +162,9 @@ func (s *Service) InviteRoom(ctx context.Context, roomID, inviter, invitee, reas
 		// for. The specification answers M_FORBIDDEN rather than a conflict, because
 		// the room is not in a state the client can resolve by retrying - the user is
 		// simply already there.
-		return matrix.ErrForbidden("user %s is already joined to this room", invitee)
+		return nil, matrix.ErrForbidden("user %s is already joined to this room", invitee)
 	case matrix.MembershipBan:
-		return matrix.ErrForbidden("user is banned from this room")
+		return nil, matrix.ErrForbidden("user is banned from this room")
 	}
 	// Whether the invitee's server is already part of the room is asked before the invite
 	// is written, because the invite itself puts that server in the room: asked afterwards,
@@ -167,7 +174,7 @@ func (s *Service) InviteRoom(ctx context.Context, roomID, inviter, invitee, reas
 	if !s.LocalUser(invitee) {
 		shares, err := s.roomSharesServer(ctx, room.ID, matrix.DomainOf(invitee))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		needsInvite = !shares
 	}
@@ -184,23 +191,40 @@ func (s *Service) InviteRoom(ctx context.Context, roomID, inviter, invitee, reas
 		Extra: extra,
 	}
 	if err := s.appendMember(ctx, room.ID, inviter, invitee, content); err != nil {
-		return err
+		return nil, err
 	}
 	// An invite to a user whose server is not part of the room has exactly one road: the
 	// invite endpoint, which ships the invite together with the state that authorises it.
 	// The ordinary relay only reaches servers the room already talks to, and a room inviting
 	// somebody new is inviting a server it has never spoken to.
-	if needsInvite {
-		if err := s.InviteRemoteServer(ctx, room.ID, invitee); err != nil {
+	switch {
+	case s.LocalUser(invitee):
+		report.Local = true
+	case needsInvite:
+		delivery, err := s.inviteServer(ctx, room.ID, invitee)
+		if err != nil {
 			// The invite stands here either way: the room has decided, and the event
 			// travels to that server as soon as it can be reached. Refusing the invite
 			// because a peer is not answering would be this server deciding the room's
 			// business on a peer's behalf.
 			log.Printf("service: inviting %s into %s over federation: %v", invitee, room.ID, err)
 		}
+		report.Servers = append(report.Servers, delivery)
+	default:
+		// The membership rides the room's own queue, so nothing is known yet: an outbox item
+		// is a promise rather than an answer, and it is named as one.
+		report.Relay = true
+		servers, err := s.destinationsOfRoom(ctx, room.ID)
+		if err != nil {
+			return report, nil
+		}
+		for _, server := range servers {
+			report.Servers = append(report.Servers, InviteDelivery{Server: server, Outcome: "queued"})
+		}
 	}
-	return nil
+	return report, nil
 }
+
 func (s *Service) KnockRoom(ctx context.Context, idOrAlias, userID, reason string, via []string) (string, error) {
 	room, err := s.MustRoom(ctx, idOrAlias)
 	if err != nil {

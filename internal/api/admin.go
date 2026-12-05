@@ -1,10 +1,10 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/service"
+	"net/http"
+	"strconv"
 )
 
 // adminFlags maps the administrative account flags to their JSON field names.
@@ -133,4 +133,38 @@ func (a *App) handleAdminReports(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, matrix.Object{"reports": reports, "total": total})
+}
+
+// handleFederationQueue implements GET /_lattice/federation/queue.
+//
+// The answer is the queue's own view: one entry per server with what is waiting for it, the
+// transaction in flight if there is one, how often that transaction has been tried, when it will
+// be asked again, and the peer's last words. `server` narrows it to one destination.
+//
+//	@Summary	What the federation queue holds, per server
+//	@Description	Oldest work first. A next_try far in the future is the answer to "why is
+//	@Description	nothing leaving for this server".
+//	@Tags		admin
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param		server	query	string	false	"server name to look at alone"
+//	@Param		limit	query	int		false	"destinations to report, 50 by default"
+//	@Success	200		"the queue"
+//	@Router		/_lattice/federation/queue [get]
+func (a *App) handleFederationQueue(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := queryValue(r, "limit", ""); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || n > 1000 {
+			a.writeError(w, r, matrix.ErrInvalidParam("limit has to be between 1 and 1000"))
+			return
+		}
+		limit = n
+	}
+	rows, err := a.svc.FederationQueue(r.Context(), queryValue(r, "server", ""), limit)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, matrix.Object{"destinations": rows})
 }

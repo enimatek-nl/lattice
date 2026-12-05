@@ -302,24 +302,90 @@ func (s *Service) storeInvitedRoom(ctx context.Context, roomID, version string, 
 // relay to it from, and an invite is the one event a room sends before the receiving
 // server is part of it.
 func (s *Service) InviteRemoteServer(ctx context.Context, roomID, invitee string) error {
+	_, err := s.inviteServer(ctx, roomID, invitee)
+	return err
+}
+
+// InviteDelivery is what one server said about one invitation.
+//
+// It exists because a room's decision and a peer's answer are two different facts. The
+// invitation stands when this server wrote it - that is the room's business, and a peer that is
+// not answering cannot undo it - but the person who invited wants to know whether the other
+// server agrees, and until now that answer only ever reached the log.
+type InviteDelivery struct {
+	Server string `json:"server"`
+	// Outcome is "delivered", "refused" or "unreachable": the peer took it, the peer read it
+	// and said no, or the peer was not there to be told. The difference between the last two
+	// is the whole question when an invitation appears to do nothing.
+	Outcome string `json:"outcome"`
+	// Error is what the peer said, or why it could not be asked.
+	Error string `json:"error,omitempty"`
+}
+
+// InviteReport is the outcome of an invitation, per server.
+type InviteReport struct {
+	// Local says the invited user belongs to this server, so the invitation needs no
+	// journey and no peer has been asked anything.
+	Local bool `json:"local,omitempty"`
+	// Relay says the invited user's server already speaks for this room, so the membership
+	// travels with the room's ordinary outbox rather than the invite endpoint. Nothing is
+	// known about it yet: an outbox item is a promise, not an answer.
+	Relay bool `json:"relay,omitempty"`
+	// Servers holds one entry per server that was asked.
+	Servers []InviteDelivery `json:"servers,omitempty"`
+}
+
+// Refused names the servers that read the invitation and said no.
+func (r InviteReport) Refused() []InviteDelivery {
+	out := make([]InviteDelivery, 0, len(r.Servers))
+	for _, delivery := range r.Servers {
+		if delivery.Outcome == "refused" {
+			out = append(out, delivery)
+		}
+	}
+	return out
+}
+
+// Empty says there is nothing to report: a local invitation, or a relay with no answer yet.
+func (r InviteReport) Empty() bool {
+	return len(r.Servers) == 0
+}
+
+// inviteServer hands the invitation to the invited user's server and says what came back.
+// The error it returns is the old shape - the refusal itself - because the caller that only
+// wants to know whether the peer took it is still a useful question.
+func (s *Service) inviteServer(ctx context.Context, roomID, invitee string) (InviteDelivery, error) {
+	server := matrix.DomainOf(invitee)
+	delivery := InviteDelivery{Server: server, Outcome: "delivered"}
 	transport := s.federationTransport()
 	if transport == nil {
-		return fmt.Errorf("this server does not speak to other servers")
+		delivery.Outcome = "unreachable"
+		delivery.Error = "this server does not speak to other servers"
+		return delivery, fmt.Errorf("%s", delivery.Error)
 	}
 	row, err := s.db.StateRepo.Get(roomID, matrix.TypeMember, invitee)
 	if err != nil {
 		if persist.IsNotFound(err) {
-			return fmt.Errorf("this server holds no invite of %s in %s", invitee, roomID)
+			message := fmt.Sprintf("this server holds no invite of %s in %s", invitee, roomID)
+			delivery.Outcome = "refused"
+			delivery.Error = message
+			return delivery, fmt.Errorf("%s", message)
 		}
-		return matrix.ErrInternal(err)
+		delivery.Outcome = "unreachable"
+		delivery.Error = err.Error()
+		return delivery, matrix.ErrInternal(err)
 	}
 	stored, err := s.db.EventRepo.Get(row.EventID)
 	if err != nil {
-		return matrix.ErrInternal(err)
+		delivery.Outcome = "unreachable"
+		delivery.Error = err.Error()
+		return delivery, matrix.ErrInternal(err)
 	}
 	room, err := s.db.RoomRepo.Get(roomID)
 	if err != nil {
-		return matrix.ErrInternal(err)
+		delivery.Outcome = "unreachable"
+		delivery.Error = err.Error()
+		return delivery, matrix.ErrInternal(err)
 	}
 	version := RoomVersionOf(room)
 	// The room version travels with the invite. A v2 invite event is a v3-format event, and
@@ -329,19 +395,21 @@ func (s *Service) InviteRemoteServer(ctx context.Context, roomID, invitee string
 	// or the new ones.
 	event, err := transportPDU(stored.JSON, version)
 	if err != nil {
-		return fmt.Errorf("the invite event of %s cannot be prepared: %w", roomID, err)
+		message := fmt.Sprintf("the invite event of %s cannot be prepared: %v", roomID, err)
+		delivery.Outcome = "refused"
+		delivery.Error = message
+		return delivery, fmt.Errorf("%s", message)
 	}
 	body := matrix.Object{
 		"event":             event,
 		"invite_room_state": s.inviteStateForPeer(ctx, roomID, invitee),
 		"room_version":      version,
 	}
-	server := matrix.DomainOf(invitee)
 	path := fmt.Sprintf("/_matrix/federation/v2/invite/%s/%s",
 		url.PathEscape(roomID), url.PathEscape(row.EventID))
 	_, v2Err := transport.Put(ctx, server, path, body)
 	if v2Err == nil {
-		return nil
+		return delivery, nil
 	}
 	// The v1 endpoint is tried only for a server that does not have v2 at all. Retrying a
 	// refusal there would be a second question about a different thing - v1 invites carry no
@@ -349,16 +417,32 @@ func (s *Service) InviteRemoteServer(ctx context.Context, roomID, invitee string
 	// refusal of a v11 invite comes back from v1 as `Missing params: ['type', 'depth']`. The
 	// first answer is the one an operator needs, so it is the one kept.
 	if !isUnrecognized(v2Err) {
-		return fmt.Errorf("%s would not take the invite of %s: %w", server, invitee, v2Err)
+		// Whether the peer was there and said no, or was not there at all, is the peer's
+		// answer to a question the inviter is entitled to. The invitation itself stands: a
+		// room does not unmake a membership because a neighbour is unreachable.
+		if peerRefusedTheBytes(v2Err) {
+			delivery.Outcome = "refused"
+		} else {
+			delivery.Outcome = "unreachable"
+		}
+		delivery.Error = fmt.Sprintf("%s would not take the invite of %s: %v", server, invitee, v2Err)
+		return delivery, fmt.Errorf("%s would not take the invite of %s: %w", server, invitee, v2Err)
 	}
 	path = fmt.Sprintf("/_matrix/federation/v1/invite/%s/%s",
 		url.PathEscape(roomID), url.PathEscape(row.EventID))
 	if _, fallbackErr := transport.Put(ctx, server, path, body); fallbackErr != nil {
 		err = fallbackErr
-		return fmt.Errorf("%s would not take the invite of %s: %v; and the older endpoint: %w",
+		if peerRefusedTheBytes(fallbackErr) {
+			delivery.Outcome = "refused"
+		} else {
+			delivery.Outcome = "unreachable"
+		}
+		delivery.Error = fmt.Sprintf("%s would not take the invite of %s: %v; and the older endpoint: %v",
+			server, invitee, v2Err, err)
+		return delivery, fmt.Errorf("%s would not take the invite of %s: %v; and the older endpoint: %w",
 			server, invitee, v2Err, err)
 	}
-	return nil
+	return delivery, nil
 }
 
 // hasHashes says whether an event arrives with the hashes that make it an event rather than

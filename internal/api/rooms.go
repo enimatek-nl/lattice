@@ -91,7 +91,10 @@ func (a *App) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		if body.IsDirect {
 			extra = matrix.Object{"is_direct": true}
 		}
-		if err := a.svc.InviteRoom(r.Context(), room.ID, creator, invitee, "", extra); err != nil {
+		// What the peers made of the invitation is reported by the invite endpoint; a room
+		// that was created with an invite in it is not refused because a neighbour is
+		// unreachable, so the answer is read from the log rather than from this response.
+		if _, err := a.svc.InviteRoom(r.Context(), room.ID, creator, invitee, "", extra); err != nil {
 			a.writeError(w, r, err)
 			return
 		}
@@ -236,11 +239,21 @@ func (a *App) handleInvite(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, matrix.ErrInvalidParam("third-party invites are not supported"))
 		return
 	}
-	if err := a.svc.InviteRoom(r.Context(), r.PathValue("roomId"), auth.GetUserID(r), invitee, reason, extra); err != nil {
+	report, err := a.svc.InviteRoom(r.Context(), r.PathValue("roomId"), auth.GetUserID(r), invitee, reason, extra)
+	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{})
+	// The specification's answer to an invite is an empty object, and clients stop reading
+	// there. What a peer did with the invitation is not a client's question - until the
+	// invitation appears to have done nothing, which is the moment an operator is asked
+	// about it - so it travels under this server's own name, where a client that does not
+	// know it ignores it and a support request can quote it.
+	answer := matrix.Object{}
+	if report != nil && !report.Empty() {
+		answer["net.lattice.federation.invite_result"] = report
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 // handleKick implements POST /_matrix/client/v3/rooms/{roomId}/kick.

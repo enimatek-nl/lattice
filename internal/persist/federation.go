@@ -2,6 +2,7 @@ package persist
 
 import (
 	"errors"
+	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -309,6 +310,32 @@ type OutboxRepo interface {
 	// left behind, because a retry time that far out is never reached by the loop that would
 	// have corrected it.
 	HealBackoffs(now, ceilingMS int64) (int64, error)
+	// States describes what is waiting per destination, oldest work first, which is the
+	// reading an operator needs when a room stopped talking: how much is queued, whether a
+	// transaction is in flight, how often it has been tried, when it will be asked again, and
+	// what the peer last said. A destination asks for one server alone.
+	States(destination string, limit int) ([]OutboxDestination, error)
+}
+
+// OutboxDestination is one server's place in the outbound queue, as an operator reads it.
+//
+// The counts come from the items still waiting rather than from any transaction, because a
+// destination can have both: work packed into a transaction a peer keeps refusing, and newer
+// work behind it that has never been offered.
+type OutboxDestination struct {
+	Destination string `json:"server"`
+	// Items counts the queued items, split into events and ephemeral messages.
+	Items int `json:"items"`
+	PDUs  int `json:"pdus"`
+	EDUs  int `json:"edus"`
+	// OldestTS is when the oldest queued item was written, in server milliseconds.
+	OldestTS int64 `json:"oldest_ts"`
+	// The next four describe the transaction in flight and are empty when none is. A retry
+	// time that is far away is the answer to "why is nothing leaving for this server".
+	TxnID   string `json:"txn_id,omitempty"`
+	Tries   int    `json:"tries,omitempty"`
+	NextTry int64  `json:"next_try,omitempty"`
+	LastErr string `json:"last_err,omitempty"`
 }
 
 // OutboxRepoImpl is the GORM backed OutboxRepo.
@@ -481,7 +508,6 @@ func (r *OutboxRepoImpl) Count() (int64, error) {
 	return count, err
 }
 
-// Prune implements [OutboxRepo].
 // HealBackoffs implements [OutboxRepo].
 func (r *OutboxRepoImpl) HealBackoffs(now, ceilingMS int64) (int64, error) {
 	result := r.db.Model(&OutboundTxn{}).Where("next_try > ?", now+ceilingMS).
@@ -489,6 +515,108 @@ func (r *OutboxRepoImpl) HealBackoffs(now, ceilingMS int64) (int64, error) {
 	return result.RowsAffected, result.Error
 }
 
+// States implements [OutboxRepo].
+func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestination, error) {
+	// One statement rather than a query per destination: this is read while somebody looks
+	// at a room that stopped receiving, and a queue of a thousand items should not cost a
+	// thousand questions to explain itself.
+	query := `SELECT outbox_items.destination AS destination,
+	                   COUNT(*) AS items,
+	                   SUM(CASE WHEN outbox_items.kind = 'pdu' THEN 1 ELSE 0 END) AS pdus,
+	                   SUM(CASE WHEN outbox_items.kind = 'edu' THEN 1 ELSE 0 END) AS edus,
+	                   MIN(outbox_items.created_ts) AS oldest_ts,
+	                   IFNULL(txn.txn_id, '') AS txn_id,
+	                   IFNULL(txn.tries, 0) AS tries,
+	                   IFNULL(txn.next_try, 0) AS next_try,
+	                   IFNULL(txn.last_err, '') AS last_err
+	            FROM outbox_items
+	            LEFT JOIN outbound_txns AS txn ON txn.destination = outbox_items.destination
+	            WHERE outbox_items.destination <> ''`
+	args := []any{}
+	if destination != "" {
+		query += " AND outbox_items.destination = ?"
+		args = append(args, destination)
+	}
+	query += " GROUP BY outbox_items.destination ORDER BY oldest_ts ASC"
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	var queued []OutboxDestination
+	if err := r.db.Raw(query, args...).Scan(&queued).Error; err != nil {
+		return nil, err
+	}
+	// A destination whose items are all inside a transaction has no rows left in
+	// outbox_items, so the question above cannot see it and its retry would be invisible
+	// from the outside. Those are asked for separately and put first, because a transaction
+	// that has already been refused is the more interesting answer. The rows are read as
+	// whole records rather than as a column list: the columns of this table are named by the
+	// rules of the mapper, and naming them here would tie an operator's question to a field
+	// spelling nobody chose on purpose.
+	var flights []OutboundTxn
+	flight := r.db.Model(&OutboundTxn{})
+	if destination != "" {
+		flight = flight.Where("destination = ?", destination)
+	}
+	if err := flight.Order("created asc").Find(&flights).Error; err != nil {
+		return nil, err
+	}
+	inFlight := make([]OutboxDestination, 0, len(flights))
+	for _, txn := range flights {
+		inFlight = append(inFlight, OutboxDestination{
+			Destination: txn.Destination,
+			PDUs:        txn.PDUs,
+			EDUs:        txn.EDUs,
+			OldestTS:    txn.Created,
+			TxnID:       txn.TxnID,
+			Tries:       txn.Tries,
+			NextTry:     txn.NextTry,
+			LastErr:     txn.LastErr,
+		})
+	}
+	// A destination can be in both readings at once: work inside a transaction that is being
+	// retried, and newer work behind it that has never been offered. Those are one row, with
+	// the counts of what waits and the account of what is in flight, because separating them
+	// would make an operator do the joining.
+	byServer := make(map[string]*OutboxDestination, len(queued)+len(inFlight))
+	order := make([]string, 0, len(queued)+len(inFlight))
+	remember := func(row OutboxDestination) {
+		if row.Destination == "" {
+			return
+		}
+		existing, seenBefore := byServer[row.Destination]
+		if !seenBefore {
+			kept := row
+			byServer[row.Destination] = &kept
+			order = append(order, row.Destination)
+			return
+		}
+		existing.Items += row.Items
+		existing.PDUs += row.PDUs
+		existing.EDUs += row.EDUs
+		if existing.OldestTS == 0 || (row.OldestTS > 0 && row.OldestTS < existing.OldestTS) {
+			existing.OldestTS = row.OldestTS
+		}
+		if row.TxnID != "" {
+			existing.TxnID, existing.Tries, existing.NextTry, existing.LastErr =
+				row.TxnID, row.Tries, row.NextTry, row.LastErr
+		}
+	}
+	for _, row := range append(inFlight, queued...) {
+		remember(row)
+	}
+	sort.Strings(order)
+	out := make([]OutboxDestination, 0, len(order))
+	for _, server := range order {
+		out = append(out, *byServer[server])
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// Prune implements [OutboxRepo].
 func (r *OutboxRepoImpl) Prune(beforeTS int64) (int64, error) {
 	result := r.db.Where("created_ts < ?", beforeTS).Unscoped().Delete(&OutboxItem{})
 	return result.RowsAffected, result.Error

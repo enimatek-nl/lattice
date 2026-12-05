@@ -677,6 +677,21 @@ func (s *Service) queueSigningKeysForPeers(ctx context.Context, userID string) {
 	s.queueEDUForDestinations(destinations, "m.signing_key_update", fmt.Sprintf("%d", s.NowMS()), content)
 }
 
+// FederationQueue is what the outbound queue holds, per server, oldest work first.
+//
+// It exists because the queue is the only place that knows why a room stopped talking to a
+// neighbour, and reading it used to mean reading a log: how much is waiting, whether a
+// transaction is in flight, how often it has been refused, when it will be asked again, and what
+// the peer said the last time it was asked. An operator comparing two servers should not have to
+// reconstruct that from lines that scrolled past.
+func (s *Service) FederationQueue(ctx context.Context, server string, limit int) ([]persist.OutboxDestination, error) {
+	rows, err := s.db.OutboxRepo.States(server, limit)
+	if err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
+	return rows, nil
+}
+
 // FlushFederationOutbox delivers what is waiting, and reports how many transactions were
 // attempted. It is called by the background loop and by an operator or a test that wants
 // the queue drained now.
