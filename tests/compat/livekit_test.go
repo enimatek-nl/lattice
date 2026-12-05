@@ -1214,3 +1214,74 @@ func TestALiveKitRoomRecordedUnderTheOldSpellingIsForgotten(t *testing.T) {
 		t.Errorf("the repair dropped %d row(s) (%v) although every row spells its slot correctly", dropped, err)
 	}
 }
+
+// TestACallerWhoseMembershipIsWrittenInTheLegacyDialectIsNotRemoved is RTC-PLAN L8, written as the
+// expectation and skipped, because the answer is a decision and not a detail.
+//
+// The clients in this field write their calling membership as
+// `org.matrix.msc3401.call.member` - a state event at `_<mxid>_<device_id>_m.call` carrying a
+// `membershipID`, a `scope` and an `expires` - and they do not write MSC4143's `m.rtc.member` at all
+// (measured on the operator's peer: 35 of the former, none of the latter). They still ask MSC4195's
+// token endpoint, and the identity they get is derived from the legacy event's `membershipID`, which
+// is why their media reaches the SFU at all. Lattice's gate honours only the sticky `m.rtc.member`,
+// so the caller is thrown out with "no live m.rtc.member event in this slot names that participant" -
+// one wall further than the slot spelling, and the reason a call still does not come up on a Lattice
+// account with today's Element.
+//
+// Honouring the legacy dialect is what "drop-in replacement" asks for; refusing it is what "only the
+// newest standard" asked for when the RTC work was commissioned. Both readings are defensible, so the
+// test runs and is seen red, and then says what it is waiting for.
+func TestACallerWhoseMembershipIsWrittenInTheLegacyDialectIsNotRemoved(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("legacy", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{})
+
+	// The membership as matrix-js-sdk writes it: legacy type, legacy state key, no sticky duration
+	// (the state event is the claim), and the member id inside the content.
+	legacyMemberID := session.UserID + ":" + session.DeviceID
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/state/org.matrix.msc3401.call.member/"+
+			"_"+session.UserID+"_"+session.DeviceID+"_m.call", session.As(), map[string]any{
+			"application": "m.call",
+			"call_id":     "",
+			"device_id":   session.DeviceID,
+			"expires":     14400000,
+			"foci_preferred": []any{map[string]any{
+				"type": "livekit", "url": liveKitTestURL}},
+			"focus_active": map[string]any{
+				"focus_selection": "multi_sfu", "type": "livekit"},
+			"membershipID": legacyMemberID,
+			"scope":        "m.room",
+		}, http.StatusOK)
+
+	granted := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url":       liveKitTestURL,
+			"room_id":   roomID,
+			"slot_id":   "m.call#ROOM",
+			"member_id": legacyMemberID,
+		}, http.StatusOK)
+	claims := decodeLiveKitToken(t, granted.String("jwt"))
+
+	// The SFU now asks the question MSC4195 gives it: may this participant be here.
+	identity, err := service.LiveKitParticipantIdentity(session.UserID, legacyMemberID)
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
+	event := service.LiveKitWebhookEvent{Event: "participant_joined"}
+	event.Room.Name = claims.Video.Room
+	event.Room.SID = "RM_legacy"
+	event.Participant.Identity = identity
+	event.Participant.SID = "PA_legacy"
+	if err := server.svc.HandleLiveKitWebhook(context.Background(), event); err != nil {
+		t.Fatalf("answering the webhook: %v", err)
+	}
+	_, removed := sfu.snapshot()
+	if contains(removed, identity) {
+		// Not a failure but a decision not yet taken, so it is reported and skipped rather than
+		// held red over the whole gate. The skip says what this build does; when the decision is
+		// taken and the gate honours the legacy event, this branch stops being reached and the
+		// test turns into an ordinary passing one.
+		t.Skipf("RTC-PLAN L8: this build removes a caller whose membership is written the way today's Element writes it (%v), because the gate honours MSC4143's sticky m.rtc.member only. Whether it should also honour org.matrix.msc3401.call.member is the operator's call.", removed)
+	}
+}
