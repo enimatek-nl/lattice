@@ -355,12 +355,7 @@ func (r *OutboxRepoImpl) DueDestinations(now int64, limit int) ([]string, error)
 	q := r.db.Model(&OutboxItem{}).
 		Joins("LEFT JOIN outbound_txns ON outbound_txns.destination = outbox_items.destination").
 		Where("outbox_items.destination <> ''").
-		// Work that has never been on the wire is due now, whatever an older transaction of
-		// the same destination is doing. A backoff is a promise about the attempt that failed
-		// - "ask about these bytes again later" - and not a reason to hold a message written
-		// five minutes ago: a peer that refused one batch spent the afternoon refusing it,
-		// while rooms with new things to say waited behind it for nothing.
-		Where("outbound_txns.id IS NULL OR outbound_txns.next_try <= ? OR outbox_items.created_ts > outbound_txns.created", now).
+		Where("outbound_txns.id IS NULL OR outbound_txns.next_try <= ?", now).
 		Group("outbox_items.destination").
 		Order(clause.OrderByColumn{Column: clause.Column{Raw: true, Name: "sum(case when outbox_items.kind = 'pdu' then 1 else 0 end)"}, Desc: true}).
 		Order("min(outbox_items.created_ts) asc")

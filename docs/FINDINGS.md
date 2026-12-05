@@ -2966,42 +2966,45 @@ vraagt (`/user/devices/{userId}`), en de updates die toen achterlopen, zijn niet
 terug te halen. Een kanaal dat in deze staat vastzat, is gerepareerd door de eerste volgende
 device-list-verandering; een nieuwe uitnodiging voor dezelfde gebruiker werkte meteen.
 
-## Een backoff die nieuw werk gijzelt, en een queue die langer slaapt dan zijn eigen plafond (december 2026)
+## Een federatie-queue die te lang slaapt, en de probeering die hem te vaak deed kloppen (december 2026)
 
 De fix voor de device-list-update zonder apparaat maakte de weigering weg, maar niet de stilte:
 `lattice` startte met `federation: 1071 queued transaction(s) from an earlier run are waiting for
 peers` en daarna volgde er minutenlang niets. Een kanaal dat opnieuw geprobeerd werd, kwam nog
 steeds niet door.
 
-Twee dingen waren daar de oorzaak van, en ze staan los van elkaar.
-
-**Een weigering gold voor alles wat daarna kwam.** `DueDestinations` laat een bestemming alleen
-door als `outbound_txns.next_try <= now`, en dat gilt ook voor items die ná die mislukking zijn
-geschreven. De specificatie vraagt om één open transactie per bestemming — „same id, same bytes,
-until it gets a response” — en die uitzondering is een belofte over *die bytes*: over een bericht
-dat vijf minuten later in een kanaal wordt geschreven, zegt hij niets. Op de live server betekende
-dit dat een peer die één batch de hele middag weigerde, ook elk nieuw event van die ruimte vasthield
-tot de backoff verlopen was.
-
-De vraag in de WHERE is daarom: is dit werk ooit op het network geweest?
-`outbox_items.created_ts > outbound_txns.created` maakt een destination weer geschikt voor alles
-wat na het pakken van de transactie ontstond, en laat de backoff gelden voor wat erin zat.
-
-> **Het meetende verschil.** `TestANewEventIsNotHeldByTheBackoffOfAnOlderTransaction` laat de peer
-> één keer falen, herstelt hem, en schrijft daarna een bericht. Met de oude vraag komen beide events
-> niet aan; met de nieuwe gaan de retry en daarna het nieuwe bericht in twee ticks weg.
-
-**Een retry-tijd buiten het eigen plafond is geen keuze van deze server.** `OutboxRetryDelay`
+**Een `next_try` buiten het eigen plafond is geen keuze van deze server.** `OutboxRetryDelay`
 verdubbelt van vijf seconden tot tien minuten en trekt er tot een kwart jitter af — en die jitter
-was ooit in nanoscseconden getrokken en als milliseconden afgetrokken, waarmee de volgende poging
-jaren in het verleden kwam. De rows die daaruit overbleven, hebben een `next_try` die we nooit zelf
-gekozen hebben; de log van de live server liet `retried in 20480000ms` zien, bijna zes uur, en
-`1280000ms`. De lus die zo’n row zou corrigeren, is precies de lus die hem nooit bereikt: de
-bestemming is niet geschikt tot `next_try` voorbij is.
+was ooit in nanoseconden getrokken en als milliseconden afgetrokken, waarmee de volgende poging ver
+in het *verleden* kwam en de backoff nooit ingreep. De rijen die daaruit overbleven, hebben een
+`next_try` die de huidige regel niet had gekozen: de log van de live server liet
+`retried in 20480000ms` zien (bijna zes uur) en `1280000ms`. De lus die zo’n row zou corrigeren, is
+precies de lus die hem nooit bereikt, want een bestemming is niet geschikt tot `next_try` voorbij is.
 
-Daarom `HealBackoffs(now, ceiling)` bij het opstarten, met het plafond van de afzender zelf: alles
-wat verder dan tien minuten in de toekomst staat, is opnieuw Suitable en de log zegt hoeveel.
+Daarom `HealBackoffs(now, ceiling)` bij het opstarten, met het plafond van de afzender zelf
+(`OutboxRetryCeiling`): alles wat verder dan tien minuten in de toekomst staat, wordt Suitable en
+de log zegt hoeveel. `TestAQueueStrandedPastItsOwnCeilingIsDueAgain` legt een `next_try` een jaar
+verder terug en laat zien dat de to-device-boodschap daarna aankomt.
 
-> **Het meetende verschil.** `TestAQueueStrandedPastItsOwnCeilingIsDueAgain` legt een `next_try` een
-> jaar verder terug, geneest, en de to-device-boodschap komt aan.
+**De verleiding daarna was fout, en de live server wees het binnen een minuut.** Het leek onrecht dat
+een bericht dat *ná* een mislukking geschreven is, wacht achter de backoff van een transactie waar het
+niet in zit. `DueDestinations` kreeg daarom `- OR outbox_items.created_ts > outbound_txns.created`.
+Dat is precies de regel die de specificatie verbiedt: „a sender must retry the same id and wait for
+the 200 before sending a different one” — zolang er één open transactie per bestemming is, is er geen
+tweede, en dus is nieuw werk bij een openstaande transactie per definitie wachtgoed.
+
+Het andere bezwaar is meetbaar en was er meteen: `federation-flush` staat op **één seconde**, en een
+bestemming met nieuw werk was daardoor bij elke flush Suitable. `podman logs` liet binnen een minuut
+hetzelfde `transaction l-1795942280501000000--AViqbkiANR6 (0 PDU(s), 2 EDU(s))` naar
+`qwatrix.cybertim.net` zien — om de seconde, met telkens een verse backoff van ~500 s die door dezelfde
+rij ongedaan werd gemaakt. Dode servers kregen zo een bestorming in plaats van een backoff, en namen
+met `outboxDestinationsPerFlush` elke plek in de pass af aan servers die alive zijn — precies het
+geval waar de comment bij `OutboxRetryDelay` al voor waarschuwt.
+
+De regel is dus terug, en `TestABackingOffSenderDoesNotKnockAgain` houdt hem: na één mislukte poging
+worden er drie flushes gedaan terwijl de peer weer bereikbaar is en er nieuw werk staat, en de peer
+mag in dat venster **geen** `/send` zien; daarna moeten beide events alsnog aankomen, oudere eerst.
+Wat er wél aan de hand is met een kanaal dat achterloopt, staat in de paragraaf hierboven: de EDU die
+de transactie vergiftigde, is daar weggehaald, en een geweigerde transactie betaalt zijn ephemeral
+deel in plaats van zijn events.
 

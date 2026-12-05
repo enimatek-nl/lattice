@@ -29,9 +29,12 @@ zelf, en het is in tweeën gefixt (release 0.2.35 en 0.2.36):
   maakt weigering (de peer las het) van afwezigheid (vervoersfout, 501/502/503/504) onderscheiden;
   bij een weigering gaan de EDU's weg (`DropEphemeral`), blijven de events staan, en gaat de
   volgende poging zonder de vergiftring weg.
-- **Een backoff gold voor nieuw werk.** `DueDestinations` liet een bestemming totaal niet meer door
-  zolang `next_try` in de toekomst lag — ook voor events die erna geschreven waren. De vraag is nu
-  of een item ooit op het network is geweest (`outbox_items.created_ts > outbound_txns.created`).
+- **Een backoff mag niet weggegooid worden, en wordt het nu ook niet.** Een poging om nieuw werk
+  langs de backoff van een openstaande transactie te leiden (`created_ts > outbound_txns.created` in
+  `DueDestinations`) is er weer af: de specificatie kent één open transactie per bestemming, en
+  `federation-flush` staat op één seconde, dus werd een dode peer per seconde bestookt terwijl hij
+  elke plek in de pass van levende peers afpakte. `TestABackingOffSenderDoesNotKnockAgain` houdt
+  vast wat wél geldt: geen `/send` tijdens een backoff, en beide events komen daarna aan.
 - **Een `next_try` buiten het eigen plafond is geen keuze van deze server.** `HealBackoffs` zet bij
   het opstarten alles wat verder dan tien minuten in de toekomst staat weer Suitable; de live
   server had transacties met `retried in 20480000ms` (bijna zes uur) uit een eerdere jitter-bug.

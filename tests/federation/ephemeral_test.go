@@ -192,14 +192,16 @@ func deviceListUpdates(t *testing.T, listened *wire) []matrix.Object {
 	return out
 }
 
-// TestANewEventIsNotHeldByTheBackoffOfAnOlderTransaction is the second half of what a day of
-// refusals costs.
-//
-// The peer fails once, the sender backs off as asked, and while it waits a user writes something
-// new. That new event has never been on the wire: the backoff is a promise about the bytes that
-// failed, and keeping a message waiting on it means a room stops working because of a transaction
-// it is not even part of.
-func TestANewEventIsNotHeldByTheBackoffOfAnOlderTransaction(t *testing.T) {
+// TestABackingOffSenderDoesNotKnockAgain is the guard against a fix that looks like speed.
+
+// While a transaction to a destination is waiting out its backoff, nothing new is sent to it -
+// including work queued after the failure. That is the specification's own rule (one outstanding
+// transaction per destination, retried with the same id until there is an answer) and the queue
+// honours it by leaving the destination out of the pass, so the attempt rate stays at one per
+// backoff rather than one per flush. A flush runs once a second: a destination with any new work
+// would otherwise be knocked on every second for as long as its backoff ran, and a handful of
+// servers that stopped existing would take every slot from servers that are alive.
+func TestABackingOffSenderDoesNotKnockAgain(t *testing.T) {
 	c := newCluster(t)
 	one, two := c.one(), c.two()
 	alice := one.register("alice", "hunter2")
@@ -213,16 +215,44 @@ func TestANewEventIsNotHeldByTheBackoffOfAnOlderTransaction(t *testing.T) {
 	c.restore(serverTwo)
 	after := one.send(alice, roomID, "written after the peer came back")
 
-	// Two passes: the first is the retry the backoff was about, the second carries what is new.
-	flush(t, one)
-	flush(t, one)
+	// The peer is back and something new is waiting. The pass may not use that as a reason to
+	// open a second transaction while the first is still being retried.
+	listened := c.watch(serverTwo)
+	for range 3 {
+		flush(t, one)
+	}
+	if knocks := sendAttempts(listened); knocks != 0 {
+		t.Errorf("%d transaction(s) went to %s during its backoff: a backoff that is knocked on "+
+			"every flush is not a backoff", knocks, serverTwo)
+	}
 
-	for _, eventID := range []string{before, after} {
-		if _, err := two.db.EventRepo.Get(eventID); err != nil {
-			t.Errorf("%s never received %s: the destination was held by a backoff instead of "+
-				"being asked about work it has never seen", serverTwo, eventID)
+	// And the promise still holds: both events arrive, the older one first.
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		flush(t, one)
+		gotBefore, errBefore := two.db.EventRepo.Get(before)
+		gotAfter, errAfter := two.db.EventRepo.Get(after)
+		if errBefore == nil && errAfter == nil {
+			if gotAfter.StreamPos < gotBefore.StreamPos {
+				t.Errorf("%s stored the newer event before the older one: %d then %d",
+					serverTwo, gotBefore.StreamPos, gotAfter.StreamPos)
+			}
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Errorf("%s never received both events: the queue kept them and stopped moving", serverTwo)
+}
+
+// sendAttempts counts the transactions a listener was asked to take.
+func sendAttempts(listened *wire) int {
+	attempts := 0
+	for _, request := range listened.requests {
+		if strings.Contains(request.path, "/_matrix/federation/v1/send/") {
+			attempts++
 		}
 	}
+	return attempts
 }
 
 // TestAQueueStrandedPastItsOwnCeilingIsDueAgain is about the backlog a repair does not undo.
