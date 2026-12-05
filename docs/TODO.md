@@ -1256,7 +1256,13 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 
 ### G. Video calls
 
-- [ ] The LiveKit / MatrixRTC plan and its L-steps: [RTC-PLAN.md](RTC-PLAN.md).
+- [ ] The LiveKit / MatrixRTC plan and its L-steps: [RTC-PLAN.md](RTC-PLAN.md). Nothing of it is built — no
+      `/rtc/*` route exists — and the operator's Synapse already runs the stack Lattice would absorb: a
+      LiveKit SFU at `https://livekit.vaulteq.com` plus `lk-jwt-service` (`synapse-livekit`), whose only real
+      need for Synapse is asking whether a user is in a room. Measure before coding L1: the client in this
+      field speaks the **legacy** `/sfu/get` flow (participant ids carry a device id, the service runs the
+      deadman FSM itself, and Caddy opens CORS on the token host), so decide there whether the client is
+      upgraded or Lattice answers the legacy endpoint too.
 
 ### H. Questions the `retry` audit left open
 

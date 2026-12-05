@@ -76,6 +76,45 @@ slot or a live member event, because the MSC's own sequence has the client conne
 the SFU before it publishes the member event that records the connection — the check
 belongs at the SFU's participant-joined webhook, with a short `exp` covering the gap.
 
+### What the calling stack here runs today (measured on `genius`, 2026-12-06)
+
+The operator's Synapse already has the whole thing, in podman on the same host as Lattice, so "what does
+Lattice replace" has a measurable answer rather than a hypothetical:
+
+| Container | Image | Role, and what Lattice would do instead |
+|---|---|---|
+| `livekit` | `livekit/livekit-server:latest` | the SFU, public as `https://livekit.vaulteq.com`. **Stays** — Lattice signs for it. |
+| `synapse-livekit` | `element-hq/lk-jwt-service:latest` | signs JWTs on `127.0.0.1:6880`, published through Caddy as `https://jwt.matrix.enimatek.nl`. **This is the container Lattice replaces** — MSC4195 moved its job onto the homeserver, which is why this plan exists. |
+| `livekit-redis` | `redis:7-alpine` | the SFU's own state. Stays; nothing in Matrix touches it. |
+| `livekit-eturnal` | `processone/eturnal:latest` | a standalone TURN server, unrelated to MatrixRTC: LiveKit's embedded TURN is `enabled: false`, so this serves the legacy 1:1 `m.call` path MSC4531 deprecates. |
+
+`livekit.yaml` (its secrets deliberately not copied here): `port: 7880`, `rtc.tcp_port: 7881`,
+`rtc.port_range_start/end: 50000-60000`, `turn.enabled: false`, `redis.address: localhost:6379`,
+`room.max_participants: 99`, **two key ids** under `keys:`, no `webhook.urls`, and no `room.auto_create`
+key, so it sits at the default (create on demand). That `keys:` map is exactly what `-livekit-key` and
+`-livekit-secret` must name: Lattice uses one of those two pairs and the SFU needs no change at all.
+`lk-jwt-service` is configured the same way — `LIVEKIT_URL=https://livekit.vaulteq.com`, `LIVEKIT_KEY`,
+`LIVEKIT_SECRET` — plus `LIVEKIT_FULL_ACCESS_HOMESERVERS=matrix.enimatek.nl`, and that last variable is the
+thing this plan makes pointless: it exists because the service has to ask a homeserver, over an admin API,
+whether a user is in a room, and room membership is a row in Lattice's own database.
+
+**The client in this field speaks the legacy flow, not the merged MSCs.** Three independent signs, all from
+the service's own log, last call 2026-11-29:
+
+- participant identities read `@enimatek:matrix.enimatek.nl:DMLUGAXTSQ` — `mxid` **plus a device id**, the
+  three-element legacy identity rather than MSC4195's `(sender, member_id)` pair;
+- the service runs a `delayed_event_manager` with its own FSM (`Connected → Aborted`,
+  `DelayedEventTimedOut`), so the deadman switch lives **inside the service** — which is what MSC4140/4195
+  moved to the homeserver, and what L6 would take over;
+- Caddy answers `jwt.matrix.enimatek.nl` with `Access-Control-Allow-Origin: "*"`. CORS matters only when a
+  browser calls a token endpoint **cross-origin**, which is what the legacy `/sfu/get` flow does and a
+  homeserver endpoint does not.
+
+The LiveKit room name in those lines is 43 characters decoding to 32 bytes — the same shape as
+`base64raw(SHA256(CanonicalJSON([room_id, slot_id])))`, so the derivation is not distinguishable from
+MSC4195's by sight, and it does not need to be: a client learns the room name from the token rather than
+computing it. What does need deciding before a cutover is the last bullet of L1.
+
 ### What is already in place
 
 - `PUT /rooms/{roomId}/send/{eventType}/{txnId}` and `/state/{eventType}/{stateKey}`
@@ -163,7 +202,13 @@ delegated leave add a second failure domain to every one of them.
       parsed back and its grants asserted field by field; and the impersonation case
       above.
 - [ ] Done when Element Call in a browser completes a two-user local call against
-      Lattice and a real LiveKit.
+      Lattice and a real LiveKit — and, in this deployment, when it does so with `synapse-livekit` **not
+      running**. Settle that first, and settle it from a log line rather than from a spec: the evidence above
+      says the client here speaks the legacy flow, whose token endpoint is `POST {livekit_service_url}/sfu/get`
+      with an MSC3861 OpenID token on the service — not a homeserver endpoint. Keeping these calls working
+      then takes one of two things: upgrade the client to one that reads `GET /rtc/transports` and posts to
+      `/rtc/livekit/get_token`, or serve the legacy `/sfu/get` next to it and point `rtc_foci` in
+      `.well-known` at Lattice. A takeover that silently breaks calling is worse than one legacy endpoint.
 
 #### L2. Sticky events (MSC4354) — what makes a call reliable
 
@@ -361,6 +406,9 @@ are done, with three things left on the operator's side: `keys:` matching
 - Whether Element Call opens the slot as a plain room member (L3), and whether any
   client still reads `rtc_foci` from `.well-known` in practice: the guides disagree
   with each other, and an operator following either one gets a different answer.
+  Measured here, `matrix.enimatek.nl` still publishes `rtc_foci` and its calls still
+  work, so **this** field is on the old route (section above) — and it is the client's
+  version that decides whether Lattice may drop it or has to answer it.
 - Which unstable prefixes current clients really send — `io.element.msc4195` for the
   token endpoints, `msc4354_*` for the sticky fields, `org.matrix.msc4143` for
   transports. Serve the stable path plus the twin that the client in the field calls,
