@@ -2,6 +2,7 @@ package federation
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -246,4 +247,63 @@ func mustDepth(t *testing.T, s *server, eventID string) int64 {
 		t.Fatalf("reading %s: %v", eventID, err)
 	}
 	return row.Depth
+}
+
+// TestALargeRoomArrivesInOneQuestion asks a late joiner for the whole of a room of a hundred and
+// fifty messages and expects the room, not the first hundred of it.
+//
+// A peer answers a hundred events at a time, so the first hundred landing must not be read as the
+// end of the question: what the client asked for decides whether the walk continues, and the next
+// question starts where the last answer left off. One round here leaves fifty messages on the peer
+// and a client told to come back.
+func TestALargeRoomArrivesInOneQuestion(t *testing.T) {
+	cluster := newCluster(t)
+	hs1, hs2 := cluster.one(), cluster.two()
+	stop := hs2.svc.StartFederationOutbox(context.Background(), 20*time.Millisecond)
+	defer stop()
+
+	alice := hs1.register("alice", "rubberduck")
+	roomID := hs1.createRoom(alice, map[string]any{"preset": "public_chat", "name": "a long room"})
+	const messages = 150
+	for i := range messages {
+		hs1.send(alice, roomID, fmt.Sprintf("history %03d", i))
+	}
+
+	bob := hs2.register("bob", "teatime")
+	if got := joinVia(hs2, bob, roomID, serverOne); got.Status != http.StatusOK {
+		t.Fatalf("bob joining %s via %s: status %d (body %s), want 200", roomID, serverOne, got.Status, got.Raw)
+	}
+	awaitMembership(t, hs1, roomID, bob.UserID, matrix.MembershipJoin)
+
+	asks := service.BackfillAsks()
+	page := hs2.mustDo(http.StatusOK, http.MethodGet,
+		"/_matrix/client/v3/rooms/"+roomID+"/messages?dir=b&limit=300", bob.Token, nil)
+	chunk, _ := page.Body["chunk"].([]any)
+	got := map[string]bool{}
+	for _, entry := range chunk {
+		event, _ := entry.(map[string]any)
+		if event["type"] != matrix.TypeMessage {
+			continue
+		}
+		content, _ := event["content"].(map[string]any)
+		body, _ := content["body"].(string)
+		got[body] = true
+	}
+	missing, firstMissing := 0, ""
+	for i := range messages {
+		body := fmt.Sprintf("history %03d", i)
+		if !got[body] {
+			missing++
+			if firstMissing == "" {
+				firstMissing = body
+			}
+		}
+	}
+	if missing > 0 {
+		t.Errorf("%d of %d messages of %s did not arrive for a page that asked for the room, the first missing being %q: %d event(s) came back",
+			missing, messages, roomID, firstMissing, len(chunk))
+	}
+	if service.BackfillAsks() == asks {
+		t.Error("a room of 150 messages arrived on a server that never asked anybody for it")
+	}
 }

@@ -198,10 +198,10 @@ func TestAPeerCanBackfillTheHistoryItNeverHad(t *testing.T) {
 	if seen[late] {
 		t.Errorf("the backfill of %s starts at the room's newest event and returns %s as well", roomID, late)
 	}
-	// `since` says where to start walking back, and the event named is not part of the
-	// answer: the peer has it, which is why it could name it.
+	// `v` says where to start walking back, and the event named is not part of the answer: the
+	// peer has it, which is why it could name it.
 	older := federationGET(t, two, one,
-		"/_matrix/federation/v1/backfill/"+roomID+"?limit=50&since="+late)
+		"/_matrix/federation/v1/backfill/"+roomID+"?limit=50&v="+late)
 	if older.Status != http.StatusOK {
 		t.Fatalf("%s asking %s to backfill %s before %s: %d %s",
 			two.name, one.name, roomID, late, older.Status, older.Raw)
@@ -215,6 +215,30 @@ func TestAPeerCanBackfillTheHistoryItNeverHad(t *testing.T) {
 			t.Errorf("the backfill before %s carries %s itself", late, late)
 		}
 	}
+	// The parameter's name is the question, and this is the assertion that catches a server which
+	// reads some other word and then answers from the room's leaves: walking back from the early
+	// message cannot return the message that came after it.
+	behind := federationGET(t, two, one,
+		"/_matrix/federation/v1/backfill/"+roomID+"?limit=50&v="+early)
+	if behind.Status != http.StatusOK {
+		t.Fatalf("%s asking %s to backfill %s before %s: %d %s",
+			two.name, one.name, roomID, early, behind.Status, behind.Raw)
+	}
+	for _, entry := range behind.arrayField("pdus") {
+		event, _ := entry.(matrix.Object)
+		if event == nil {
+			continue
+		}
+		id, _ := event["event_id"].(string)
+		if id == "" {
+			id = derivedEventIDQuiet(one, roomID, event)
+		}
+		if id == early {
+			t.Errorf("the history of %s before %s carries %s itself: a walk that does not read %q starts at the room's leaves and hands back the point the peer already had — and %s, which is newer than the point named, arrives with it",
+				roomID, early, early, "v", late)
+		}
+	}
+
 	// And the room's answer about the history before the asking server arrived: the early
 	// message is there, without its content.
 	var earlyEvent matrix.Object

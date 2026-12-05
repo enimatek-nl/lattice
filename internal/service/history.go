@@ -104,7 +104,7 @@ func (s *Service) History(ctx context.Context, params HistoryParams) (*HistoryRe
 	// ask. Anything older that lands is read again here, so the page the client gets is the
 	// longest one this server can now make; a fill that returned nothing leaves the page exactly
 	// as it was, because a room no peer can supply history for is still a room worth reading.
-	if !hasMore && dir == "b" && s.fillHistoryFromPeers(ctx, params.RoomID) > 0 {
+	if !hasMore && dir == "b" && s.fillHistoryFromPeers(ctx, params.RoomID, limit+1) > 0 {
 		events, err = s.db.EventRepo.History(params.RoomID, from, dir, limit+1, notBefore, true)
 		if err != nil {
 			return nil, matrix.ErrInternal(err)

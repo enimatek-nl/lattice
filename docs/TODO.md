@@ -16,6 +16,28 @@ this stays readable.
 | [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
+## Handover of 2026-12-05 (zesde deel) — Complement durfde te zeggen wat er niet liep
+
+- [x] **De volledige-suite-run is weer eerlijk.** `workflow_dispatch` van `ci.yml` met
+      `suites: csapi fed` en `run` leeg laat élke test in die suites zien. Daarvoor maakte `run` leeg
+      één genoemde test, en meldde `run-suites.sh` nul tests als groen (run 47565950334:
+      `fed 0 green, exit 0` — een groen vinkje op niets). Nieuwe telling (run 47566817738, commit
+      `814630b`, suite `e3fcff1`): **csapi 88 groen / 16 rood / 2 skip van 106**, **fed 76 groen /
+      15 rood van 91**. `TestLeftRoomFixture` en `TestRestrictedRoomsRemoteJoinFailOverInMSC3787Room`
+      zijn groen en gaan van de blocklijsten af; `TestSendJoinPartialStateResponse` was rood en stond
+      op géén lijst en staat er nu met reden. Cijfers en naamdiffen: docs/COMPLEMENT.md.
+- [ ] **Partial state in `/v2/send_join`.** Vraagt een peer met `org.matrix.msc3787.partial_state: true`,
+      dan hoort het antwoord uit `m.room.create`, `m.room.power_levels`, `m.room.join_rules`,
+      `m.room.history_visibility` en de twee heroes te bestaan — niet uit élke member. v0.2.34 zette
+      alle members neer omdat een echte Synapse een join zonder members verwerp (500); het verschil zit
+      dus in die parameter, niet in één vorm voor beide. De toets vraagt bovendien `auth_events` leeg en
+      `servers_in_room` met alleen deze server.
+- [ ] **Beide suites opnieuw draaien na de `v`-fix van `/backfill`** en de namen diffen. De served-kant
+      las `since` waar specificatie en peers `v` zeggen, dus élke vraag om oudere historie kreeg de
+      nieuwste honderd events — de eigen test vroeg ook `since=` en was daarmee instemming met de bug
+      (docs/FINDINGS.md). Nu `v` gelezen wordt, kan een pagina verder dan honderd: 150 van 150 messages
+      in één vraag, waar het eerst 100 van de 150 was.
+
 ## Handover of 2026-12-05 (vierde deel) — wat een federale join liet zien, en wat er gebouwd is
 
 Het kanaal LatteTest draait federatief tussen lattice.cybertim.net en matrix.enimatek.nl: join in

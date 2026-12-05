@@ -203,6 +203,10 @@ func (c *cluster) start(name string, holder *lazyHandler, httpServer *httptest.S
 		AllowGuests:     true,
 		Federation:      true,
 		FederationPeers: peers,
+		// The room-write limiter is off inside a cluster. A test about history has to fill a room,
+		// and filling it is a hundred and fifty writes; the limiter is guarded by its own tests in
+		// tests/compat and has no business deciding when a federation test may stop sending.
+		RateLimits: api.RateLimits{Disabled: true},
 	})
 	holder.set(app.Handler())
 	return &server{

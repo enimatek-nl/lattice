@@ -53,6 +53,12 @@ const (
 	// maximum are both 100, and this server answers the same question with the same cap, so
 	// asking for more would only be refused by a peer that is not Lattice.
 	backfillEvents = 100
+	// backfillRounds is how many pages one question may pull in. A peer answers a hundred at a
+	// time, so a client that asks for three hundred events would be handed a third of them and a
+	// `has_more: true` to come back for, when the whole walk fits in the time it is already
+	// waiting. Five rounds is five hundred events; the budget below, not this number, is what
+	// usually stops it.
+	backfillRounds = 5
 	// backfillBudget bounds one fill, network and judgement included. It is longer than the
 	// gap-fill budget because a backfill walk is a client waiting on the other side of it, and
 	// a client that gets a short page will ask again — a slow answer that lands is worth more
@@ -145,20 +151,13 @@ func markPeerQuiet(roomID, peer string) {
 // so a stranger cannot make this server fetch. That is also why it never asks on behalf of a
 // room this server itself created: [oldestHeldEvent] answers "we hold the beginning" and there
 // is nothing to ask.
-func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
+// want is how many events the caller needs to answer its page. Without it a request for three
+// hundred events stops after the first hundred a peer hands over, and the client is told to come
+// back for a past this server could have fetched while it was already on the phone.
+func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string, want int) int {
 	transport := s.federationTransport()
 	if transport == nil {
 		return 0 // federation off: there is nobody to ask
-	}
-	// Where our knowledge ends, named from the far side. A late joiner holds the room's
-	// `m.room.create` - the state a join hands over includes it - and "we hold the create event"
-	// says nothing at all about whether we hold the room's messages. The honest question is which
-	// parents our own events cite that we were never given: an edge into the unknown is the one
-	// thing that proves older events exist somewhere, and the id on the far end of that edge is
-	// exactly what a peer can walk back from.
-	frontier := s.backfillFrontier(ctx, roomID)
-	if len(frontier) == 0 {
-		return 0
 	}
 	peers, err := s.destinationsOfRoom(ctx, roomID)
 	if err != nil {
@@ -175,6 +174,7 @@ func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
 	defer cancel()
 
 	applied, asked := 0, 0
+	behind := "" // what the last walk was named, kept for the line that says what happened
 	for _, peer := range peers {
 		if asked >= backfillPeers || applied >= backfillEvents {
 			break
@@ -186,22 +186,54 @@ func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
 			continue
 		}
 		asked++
-		held, why := s.askBackfill(ctx, transport, peer, roomID, version, frontier[0])
-		if why != "" {
-			log.Printf("federation: asking %s for the history of %s before %s: %s", peer, roomID, frontier[0], why)
+		for round := 0; round < backfillRounds; round++ {
+			if ctx.Err() != nil {
+				log.Printf("federation: the budget to fetch the past of %s ran out after %d event(s)", roomID, applied)
+				break
+			}
+			// Where our knowledge ends, named from the far side. A late joiner holds the room's
+			// `m.room.create` - the state a join hands over includes it - and that says nothing about
+			// whether it holds the room's messages. The honest question is which parents our own
+			// events cite that we were never given: an edge into the unknown is the one thing that
+			// proves older events exist somewhere, and the id on its far end is exactly what a peer
+			// can walk back from. Each round recomputes it, because the answer to one question is
+			// where the next one starts.
+			frontier := s.backfillFrontier(ctx, roomID)
+			if len(frontier) == 0 {
+				break
+			}
+			behind = frontier[0]
+			held, sent, why := s.askBackfill(ctx, transport, peer, roomID, version, behind)
+			if why != "" {
+				log.Printf("federation: asking %s for the history of %s before %s: %s", peer, roomID, behind, why)
+			}
+			if sent == 0 {
+				markPeerQuiet(roomID, peer)
+				break
+			}
+			applied += held
+			// Close what this round named before asking the next question. A peer walking back
+			// from an event hands over what is behind it, not the event itself, so a round that
+			// leaves its own starting point unfetched also leaves the next round naming the very
+			// same point: the walk would repeat itself and stop short at every boundary.
+			if closed := s.closeHoles(ctx, version, peer, roomID, frontier); closed > 0 {
+				applied += closed
+			}
+			// Whether the walk can go on is what the peer sent, not what this server needed: an
+			// answer full of events it already holds is still a full answer, and reading that as a
+			// dry peer stops a three-hundred-event page after its first hundred.
+			if sent < backfillEvents || applied >= want {
+				break
+			}
 		}
-		if held == 0 {
-			markPeerQuiet(roomID, peer)
-			continue
+		if applied >= want {
+			break
 		}
-		applied += held
-		// The event this walk was named is not part of the answer - a peer walking back from it
-		// hands over what is behind it, not it - and for a late joiner that event is the newest
-		// thing the room said before the join. Without it the timeline stops one short and the
-		// client sees its own join cite an event that is still missing. Fetching the named holes by
-		// id is what the gap-filling path already does for a chunked get_missing_events answer, and
-		// it is the same question here.
-		if closed := s.closeNamedHoles(ctx, version, peer, roomID); closed > 0 {
+		// And once more for the road: the last round's starting point is still named and still
+		// missing, and a client reading the room afterwards would page past a hole. Asking for
+		// named holes is what the gap-filling path does for a chunked get_missing_events answer,
+		// and it is the same question here.
+		if closed := s.closeHoles(ctx, version, peer, roomID, s.backfillFrontier(ctx, roomID)); closed > 0 {
 			applied += closed
 			log.Printf("federation: %d named hole(s) of %s fetched by id after its backfill", closed, roomID)
 		}
@@ -219,7 +251,7 @@ func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
 		} else if dropped > 0 {
 			log.Printf("federation: %d leaf row(s) of %s were retired by the history that arrived under them", dropped, roomID)
 		}
-		log.Printf("federation: %d older event(s) of %s taken in from a peer, behind %s", applied, roomID, frontier[0])
+		log.Printf("federation: %d older event(s) of %s taken in from a peer, behind %s", applied, roomID, behind)
 	}
 	return applied
 }
@@ -257,11 +289,15 @@ func (s *Service) backfillFrontier(ctx context.Context, roomID string) []string 
 	return frontier
 }
 
-// askBackfill asks one server for events older than `since` and keeps the ones this room can
-// use. It answers how many landed and a sentence about anything that went wrong on the way,
-// which the caller logs and never turns into a refusal: a peer that answers half a history is
-// still a peer that answered.
-func (s *Service) askBackfill(ctx context.Context, transport *federation.Transport, peer, roomID, version, since string) (int, string) {
+// askBackfill asks one server for events older than `since` and keeps the ones this room can use.
+// It answers how many landed, how many the peer sent, and a sentence about anything that went wrong
+// on the way - which the caller logs and never turns into a refusal, because a peer that answers
+// half a history is still a peer that answered.
+//
+// The two counts are different questions. What the peer sent is whether it has more to give; what
+// landed is what this server did not already hold. Reading the second as the first stops a walk the
+// moment one event overlaps, which is how a page of three hundred ended after ninety-nine.
+func (s *Service) askBackfill(ctx context.Context, transport *federation.Transport, peer, roomID, version, since string) (applied, sent int, why string) {
 	backfillAsks.Add(1)
 	backfillAnnounce.Do(func() {
 		log.Printf("federation: a room's past that this server does not hold will be asked of a peer (GET /backfill), and what comes back is judged like an event that was pushed here")
@@ -272,18 +308,19 @@ func (s *Service) askBackfill(ctx context.Context, transport *federation.Transpo
 			"v":     []string{since},
 		})
 	if err != nil {
-		return 0, fmt.Sprintf("%s: %v", peer, err)
+		return 0, 0, fmt.Sprintf("%s: %v", peer, err)
 	}
 	if origin, _ := answer["origin"].(string); origin != "" && origin != peer {
 		// The name on the answer is the name the signing was done under. Reading history out of
 		// an answer that names somebody else is not a slip to walk past: it is the signature of
 		// an answer this server cannot say it got from whom it asked.
-		return 0, fmt.Sprintf("%s answered naming %s, which is not the server this server asked", peer, origin)
+		return 0, 0, fmt.Sprintf("%s answered naming %s, which is not the server this server asked", peer, origin)
 	}
 	found := pduArray(answer, "pdus")
 	if len(found) == 0 {
-		return 0, ""
+		return 0, 0, ""
 	}
+	sent = len(found)
 
 	usable := make([]matrix.Object, 0, len(found))
 	seen := map[string]bool{}
@@ -315,7 +352,7 @@ func (s *Service) askBackfill(ctx context.Context, transport *federation.Transpo
 		usable = append(usable, judged)
 	}
 	if len(usable) == 0 {
-		return 0, fmt.Sprintf("%s answered %d event(s) of %s and none of them could be used", peer, len(found), roomID)
+		return 0, sent, fmt.Sprintf("%s answered %d event(s) of %s and none of them could be used", peer, len(found), roomID)
 	}
 
 	// Oldest first, for the same reason a gap is closed that way: a parent has to be in the room
@@ -332,10 +369,9 @@ func (s *Service) askBackfill(ctx context.Context, transport *federation.Transpo
 		return numberField(usable[i], "origin_server_ts") < numberField(usable[j], "origin_server_ts")
 	})
 
-	applied := 0
 	for _, fetched := range usable {
 		if ctx.Err() != nil {
-			return applied, "the client stopped waiting"
+			return applied, sent, "the client stopped waiting"
 		}
 		id := federation.EventField(fetched, "event_id")
 		if id == "" {
@@ -356,5 +392,5 @@ func (s *Service) askBackfill(ctx context.Context, transport *federation.Transpo
 		}
 		applied++
 	}
-	return applied, ""
+	return applied, sent, ""
 }

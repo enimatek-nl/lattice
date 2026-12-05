@@ -463,7 +463,15 @@ func (s *Service) peerStateAt(ctx context.Context, transport *federation.Transpo
 // which a peer that is in the room can answer whatever it holds. Only the second closes a chain
 // a chunked answer left in pieces.
 func (s *Service) closeNamedHoles(ctx context.Context, version, peer, roomID string) int {
-	queue := s.holeEdges(ctx, roomID)
+	return s.closeHoles(ctx, version, peer, roomID, s.holeEdges(ctx, roomID))
+}
+
+// closeHoles is the asking behind a list of names this server holds but cannot read. The caller
+// chooses the seeds because it knows where its own knowledge ends: a gap that opened at the newest
+// end of a room is not the same hole as the one a backfill walk left at the oldest, and a scan of
+// the recent events alone never sees the second.
+func (s *Service) closeHoles(ctx context.Context, version, peer, roomID string, seeds []string) int {
+	queue := seeds
 	if len(queue) == 0 {
 		return 0
 	}

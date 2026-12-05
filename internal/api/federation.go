@@ -977,8 +977,12 @@ func (a *App) handleFederationBackfill(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
+	// The specification names the starting point `v`, and a peer that asks for history behind an
+	// event sends that word. Reading anything else answers every question with the room's newest
+	// hundred events, because an unnamed walk starts at its leaves: the asking peer is handed the
+	// event it already had, the ones newer than the point it named, and no history at all.
 	answer, err := a.svc.ServeBackfill(r.Context(), r.PathValue("roomID"),
-		federation.Peer(r.Context()), limit, r.URL.Query().Get("since"))
+		federation.Peer(r.Context()), limit, r.URL.Query().Get("v"))
 	if err != nil {
 		a.writeError(w, r, err)
 		return

@@ -3278,3 +3278,26 @@ Drie dingen die bij het bouwen zijn gemeten en hier blijven:
 peer·kamer, in het geheugen). Duurzaam opslaan zou betekenen dat het negatieve bericht ongeldig wordt
 zodra de kamer op die peer groeit — precies het feit dat deze server niet kan zien. Een vergeten entry
 kost één verzoek; een vergeten *positief* bericht kost niets.
+
+## 2026-12-05 — a served `/backfill` read `since`, and every peer asks with `v`
+
+`handleFederationBackfill` passed `r.URL.Query().Get("since")` as the starting point. The Server-Serve
+API names that parameter **`v`**; `since` appears nowhere in the specification. An empty starting point
+is legal and means "start at this room's forward extremities", so the route never failed: it answered
+**every** question about a room's past with the newest hundred events of that room, the point the asker
+named among them. A peer paging deeper got the same window twice and concluded it had reached the
+beginning; a late joiner asking for events older than its own join was handed its join.
+
+The in-repo test agreed with the bug because it asked with `since` too (`tests/federation/history_test.go`
+asked `?limit=50&since=`), and its assertion — the named event is not in the answer — was satisfied
+anyway, because the named event happened to be one of the leaves the fallback walk starts from. It now
+asks with `v` and names an *interior* event, so the fallback answer (which carries the named event and
+newer ones) reads red. Found only because Complement's `TestMessagesOverFederation` walks a room of
+three hundred events and stops at one hundred: no in-repo test had ever needed two pages from a server
+that was not itself.
+
+Two rules this leaves behind. **A parameter's name is part of the contract**: an unknown name must not
+be readable as "absent" when absent has a different meaning — a route that silently degrades to a legal
+default answers with confident nonsense. And **two Lattice servers agree with each other's mistakes**:
+`tests/federation` proves the transport and the DAG, and cannot prove that a foreign server gets what
+it asked for, which is the sentence this file already carries and this week confirms again.

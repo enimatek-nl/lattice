@@ -16,7 +16,6 @@
 #            <(printf 'TestRoomSummary\nTestThreadReceiptsInSyncMSC4102\nTestUploadKey\n')
 #   sed -n '/^## What is red/,/^$/p' docs/TODO.md | grep -oE 'Test[A-Za-z0-9_]+' | sort -u
 TestDeviceListUpdates
-TestLeftRoomFixture
 TestMembersLocal
 TestMessagesOverFederation
 TestPowerLevels

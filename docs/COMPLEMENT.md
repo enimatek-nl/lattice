@@ -385,3 +385,38 @@ Two facts from that run, which decide the order of steps 9 to 13:
 The entrypoint starts Lattice with `-federation` and a key file, and signs a
 certificate naming `SERVER_NAME`, so federation is on in every deployment and a
 federation failure reads as a protocol failure rather than a certificate one.
+
+## Run of 2026-12-05: the whole suite, and what a green tick had been hiding
+
+A `workflow_dispatch` of `ci.yml` with `suites: csapi fed` and `run` left blank is now an honest
+question, and the first honest answer says **csapi 88 green, 16 red, 2 skipped of 106** and **fed 76
+green, 15 red of 91** (run 47566817738, suite `e3fcff1`, commit `814630b`, 206 s). The client-API
+package has climbed from the 84 of v0.2.18; the server-server package has not moved since 2026-11-20.
+
+The run itself needed fixing first. The dispatch of 20:33 reported **`completed success`** for
+`fed 0 green, 0 red, 0 skipped (0 results, exit 0)`: nothing was deployed, nothing ran, and the badge
+was green. Two things made that possible, both on the hand-run path only: `COMPLEMENT_RUN="."` matched
+nothing because the regexp is anchored at both ends, and `run-suites.sh` treated "no results" as a
+pass. Zero results now sets the exit status (verified against a prepared output directory), and the
+`run` input reaches the script untranslated — empty or the word `all` means every test in the suites
+asked for.
+
+Three name-level facts came out of it:
+
+- **`TestLeftRoomFixture` is green** (csapi). Its subject — a departed member reading the window they
+  left in — closed with the token rule of 2026-12-05; it leaves the block list.
+- **`TestRestrictedRoomsRemoteJoinFailOverInMSC3787Room` is green** (fed) and leaves its block list.
+- **`TestSendJoinPartialStateResponse` is red and was on no list.** It sends `/v2/send_join` with
+  `org.matrix.msc3787.partial_state=true` and expects `state` to hold only `m.room.create`,
+  `m.room.power_levels`, `m.room.join_rules`, `m.room.history_visibility` and the two heroes'
+  memberships, with `auth_events` empty. This server answers with every member — including the joiner,
+  put there in v0.2.34 because a real Synapse drops a join whose state carries no members and answers
+  500. The two requests want opposite things and the parameter is the difference between them: honour
+  it when it is present. Blocked with that reason rather than left to fail unnamed; the fixing is a
+  decision still open.
+
+And `TestMessagesOverFederation` was still red after the first backfill, which is what found a bug no
+in-repo test could see: **the backfill this server serves reads a parameter named `since`, while the
+specification — and every peer that asks — calls it `v`**, so every question about a room's past was
+answered with the room's newest hundred events, the point the asker already had included. Our own test
+agreed with the bug because it asked with `since` too; see FINDINGS.
