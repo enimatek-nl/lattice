@@ -1257,7 +1257,7 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 ### G. Video calls
 
 - [x] The LiveKit / MatrixRTC plan and its L-steps: [RTC-PLAN.md](RTC-PLAN.md). **L1..L5 are built on
-      branch `rtc-livekit`** (2026-12-06): the SFU is announced, tokens are signed with the MSC4195
+      branch `rtc-livekit`** (2026-12-05): the SFU is announced, tokens are signed with the MSC4195
       grants, `sticky_duration_ms` and the `sticky.events` sync section carry MSC4354, a room is born
       with its `m.call#room` slot open, the LiveKit room is created before a token is handed out, the
       participant-joined webhook re-checks membership, and a reconcile pass clears the SFU every

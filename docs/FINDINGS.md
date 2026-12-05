@@ -2688,7 +2688,7 @@ plan (`rooms`), and the walk to it produced four things worth not rediscovering.
   runbook now says out loud: scrolling up in a migrated room meets an empty room until this server can
   ask a peer for a room's past.
 
-## Findings of 2026-12-06 — calling is a signature, and the SFU is a peer with opinions
+## Findings of 2026-12-05 — calling is a signature, and the SFU is a peer with opinions
 
 MatrixRTC over LiveKit, built from MSC4143, MSC4195, MSC4196 and MSC4354. The media never touches
 this server; every interesting failure does, because all of it is decisions.

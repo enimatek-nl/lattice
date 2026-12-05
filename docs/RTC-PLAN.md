@@ -76,7 +76,7 @@ slot or a live member event, because the MSC's own sequence has the client conne
 the SFU before it publishes the member event that records the connection — the check
 belongs at the SFU's participant-joined webhook, with a short `exp` covering the gap.
 
-### What the calling stack here runs today (measured on `genius`, 2026-12-06)
+### What the calling stack here runs today (measured on `genius`, 2026-12-05)
 
 The operator's Synapse already has the whole thing, in podman on the same host as Lattice, so "what does
 Lattice replace" has a measurable answer rather than a hypothetical:
@@ -135,7 +135,7 @@ One thing is missing structurally: `EventDraft` is (room, type, state_key, sende
 content), so **there is no place for a top-level `sticky` object** and the current
 event path cannot carry MSC4354 at all. That is the largest piece of work below.
 
-### What is built (2026-12-06), and the one thing that was dropped on purpose
+### What is built (2026-12-05), and the one thing that was dropped on purpose
 
 Branch `rtc-livekit`. L1, L2, L3, L4 and L5 are in, in that spirit if not in that order: stickiness
 came first because the webhook's authorisation check reads it.
@@ -167,6 +167,16 @@ consequences, all of them visible to a client:
 What is *not* proven by any test in this repository is the thing M1 asks for: a browser, Element
 Call, two accounts, a real SFU, and audio coming out. The stand-in SFU in `tests/compat/livekit_test.go`
 records what Lattice asks for, which is the right level for decisions and the wrong level for media.
+
+**Probed on the running SFU before any of it was trusted** (`livekit.vaulteq.com`, the operator's key
+pair, one room created and read back), because the grant set for the token Lattice signs *for itself*
+is not written in MSC4195 and both guesses about it were wrong: `roomAdmin` alone cannot create a
+room, `roomCreate` alone cannot list or remove participants, `CreateRoom` is idempotent at the wire
+level, and the "already gone" answer is `not_found` rather than the `participant_not_found` a guess
+writes. The measurements and the code they changed are under "Measured against the running SFU" in
+[FINDINGS.md](FINDINGS.md); the grant set is pinned by a test that reads the `Authorization` header
+the stand-in SFU was handed. Nothing in `livekit.yaml` has to change for it: LiveKit reads what a
+caller may do out of the token, so the pair under `keys:` needs no rights attached to it.
 
 ### The steps (numbered L1.. so they do not collide with the release plan above)
 
