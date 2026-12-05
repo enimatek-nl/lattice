@@ -37,6 +37,9 @@ const (
 	TypeCallInvite       = "m.call.invite"
 	// TypeRTCSlot and TypeRTCMember are MSC4143's MatrixRTC events: the state event that
 	// opens a slot for an application, and the sticky room event that says a member is in it.
+	// RTCApplicationCall is MSC4196's application type for voice and video calls. Its one
+	// slot literal is `room`, so the slot id is `m.call#room`.
+	RTCApplicationCall   = "m.call"
 	TypeRTCSlot          = "m.rtc.slot"
 	TypeRTCMember        = "m.rtc.member"
 	TypePollStart        = "m.poll.start"

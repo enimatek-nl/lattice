@@ -98,7 +98,11 @@ func (s *Service) LiveKitTokenForPeer(ctx context.Context, peer string, req Live
 	if !joined {
 		return "", matrix.ErrForbidden("%s is not joined to %s", req.UserID, req.RoomID)
 	}
-	roomName, plainErr := LiveKitRoomName(req.RoomID, req.SlotID)
+	// The peer's spelling of the slot is folded onto the stable one for the same reason the
+	// local path does it: one call, one LiveKit room. A peer that still says `m.call#ROOM` and a
+	// member who says `m.call#room` must not be pointed at different rooms.
+	slotID := CanonicalRTCSlotID(req.SlotID)
+	roomName, plainErr := LiveKitRoomName(req.RoomID, slotID)
 	if plainErr != nil {
 		return "", matrix.ErrInternal(plainErr)
 	}
@@ -110,7 +114,7 @@ func (s *Service) LiveKitTokenForPeer(ctx context.Context, peer string, req Live
 		return "", matrix.NewError(matrix.ErrCodeUnknown, http.StatusBadGateway,
 			"the LiveKit SFU could not prepare the room").WithCause(err)
 	}
-	if err := s.recordLiveKitRoom(ctx, roomName, req.RoomID, req.SlotID); err != nil {
+	if err := s.recordLiveKitRoom(ctx, roomName, req.RoomID, slotID); err != nil {
 		return "", matrix.ErrInternal(err)
 	}
 	// Publishing by a remote user is allowed: MSC4195 recommends it, and the alternative is a

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/enimatek-nl/lattice/internal/api"
+	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/service"
 )
 
@@ -1039,5 +1040,177 @@ func TestUnstableStickyParameterMakesTheMemberEventSticky(t *testing.T) {
 		if left <= 0 {
 			t.Errorf("the %s spelling produced a sticky event with %d ms left", name, left)
 		}
+	}
+}
+
+// TestASlotNamedInTheOldSpellingIsTheSameCall is the field bug: the Element clients in this field
+// still send the slot literal from before MSC4196 fixed it as `room`, so they ask for
+// `m.call#ROOM`. The LiveKit room name is a hash over (room id, slot id), so taking that spelling
+// at face value points this client at a LiveKit room nobody else joins - a call in which the
+// participants cannot hear each other, and no amount of token correctness fixes that.
+func TestASlotNamedInTheOldSpellingIsTheSameCall(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("spellcaster", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberSpelled")
+
+	canonical, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	literalSpelling, err := service.LiveKitRoomName(roomID, "m.call#ROOM")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name of the old spelling: %v", err)
+	}
+	if canonical == literalSpelling {
+		t.Fatal("both spellings hash to one name; the test no longer proves anything about spellings")
+	}
+
+	response := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url":       liveKitTestURL,
+			"room_id":   roomID,
+			"slot_id":   "m.call#ROOM",
+			"member_id": "memberSpelled",
+		}, http.StatusOK)
+	claims := decodeLiveKitToken(t, response.String("jwt"))
+	if granted := claims.Video.Room; granted != canonical {
+		t.Errorf("a client that typed %q was pointed at LiveKit room %q, want the room of the slot the room holds (%q)",
+			"m.call#ROOM", granted, canonical)
+	}
+	created, _ := sfu.snapshot()
+	if contains(created, literalSpelling) {
+		t.Errorf("this server created a LiveKit room named after the client's spelling: %v", created)
+	}
+	if !contains(created, canonical) {
+		t.Errorf("the call's own LiveKit room was not created: %v", created)
+	}
+
+	// What was recorded is what a webhook is answered from, so it has to say the slot's name and
+	// not the string a client happened to type.
+	row, err := server.svc.DB().LiveKitRoomRepo.Get(canonical)
+	if err != nil {
+		t.Fatalf("the LiveKit room of %s was not recorded: %v", canonical, err)
+	}
+	if row.SlotID != "m.call#room" {
+		t.Errorf("the row records slot %q; a reconcile pass comparing that against the room's state would find nothing and throw the caller out", row.SlotID)
+	}
+}
+
+// TestASlotTheRoomNeverOpenedIsRefused keeps a token from creating a shadow LiveKit room. MSC4143
+// makes an open `m.rtc.slot` event a condition of joining; a server that signs anyway hands out a
+// token that its own webhook takes back seconds later, which a caller experiences as a connection
+// lost right after dialling.
+func TestASlotTheRoomNeverOpenedIsRefused(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("closer", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberCloser")
+
+	server.MustDo(http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/state/m.rtc.slot/m.call%23room",
+		session.As(), map[string]any{
+			"application": map[string]any{"type": "m.call"},
+			"status":      "closed",
+		}, http.StatusOK)
+
+	refused := server.Do(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url":       liveKitTestURL,
+			"room_id":   roomID,
+			"slot_id":   "m.call#room",
+			"member_id": "memberCloser",
+		})
+	if refused.Status != http.StatusForbidden || refused.ErrCode() != "M_FORBIDDEN" {
+		t.Fatalf("a token for a closed slot answered %d %s, want 403 M_FORBIDDEN", refused.Status, refused.Raw)
+	}
+	if reason, _ := refused.Body["error"].(string); !strings.Contains(reason, "m.call#room") {
+		t.Errorf("the refusal did not name the slot: %s", refused.Raw)
+	}
+	if created, _ := sfu.snapshot(); len(created) != 0 {
+		t.Errorf("refusing the token still created a LiveKit room: %v", created)
+	}
+}
+
+// TestASlotOpenedInTheOldSpellingIsStillHonoured covers the other direction: a room whose slot was
+// opened under the unstable literal. A state key cannot be rewritten - an event's id is a hash over
+// its own bytes - so honouring an open slot nobody can rename is the difference between a call and
+// a room where nobody can call.
+func TestASlotOpenedInTheOldSpellingIsStillHonoured(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("relic", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberRelic")
+
+	// The room's own slot closes, and only the old spelling is open - the state a server would
+	// inherit from a client that opened the slot before MSC4196 settled the name. The `#` is
+	// percent-encoded throughout: unencoded it ends the URL and the state key that arrives is
+	// `m.call`, which makes a test pass without testing anything.
+	server.MustDo(http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/state/m.rtc.slot/m.call%23room",
+		session.As(), map[string]any{
+			"application": map[string]any{"type": "m.call"},
+			"status":      "closed",
+		}, http.StatusOK)
+	server.MustDo(http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/state/m.rtc.slot/m.call%23ROOM",
+		session.As(), map[string]any{
+			"application": map[string]any{"type": "m.call"},
+			"status":      "open",
+		}, http.StatusOK)
+
+	granted := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+		map[string]any{
+			"url":       liveKitTestURL,
+			"room_id":   roomID,
+			"slot_id":   "m.call#room",
+			"member_id": "memberRelic",
+		}, http.StatusOK)
+	claims := decodeLiveKitToken(t, granted.String("jwt"))
+	wantRoom, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	if claims.Video.Room != wantRoom {
+		t.Errorf("the open slot in the old spelling was not honoured: token for %q, want %q", claims.Video.Room, wantRoom)
+	}
+}
+
+// TestALiveKitRoomRecordedUnderTheOldSpellingIsForgotten is the repair for the rooms this server
+// already created that way: the row keeps a name that no slot of that room answers to, and the
+// reconcile pass would keep asking about the people inside it and removing them.
+func TestALiveKitRoomRecordedUnderTheOldSpellingIsForgotten(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("archivist", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberArchivist")
+
+	staleName, err := service.LiveKitRoomName(roomID, "m.call#ROOM")
+	if err != nil {
+		t.Fatalf("deriving the name of the old spelling: %v", err)
+	}
+	liveName, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the room's own name: %v", err)
+	}
+	db := server.svc.DB()
+	if err := db.LiveKitRoomRepo.Touch(&persist.LiveKitRoom{
+		Name: staleName, RoomID: roomID, SlotID: "m.call#ROOM",
+		CreatedTS: 1, SeenTS: 1,
+	}); err != nil {
+		t.Fatalf("seeding the stale row: %v", err)
+	}
+
+	dropped, err := server.svc.RepairLiveKitSlotNames(context.Background())
+	if err != nil {
+		t.Fatalf("repairing the recorded LiveKit rooms: %v", err)
+	}
+	if dropped != 1 {
+		t.Errorf("the repair dropped %d row(s), want 1", dropped)
+	}
+	if _, err := db.LiveKitRoomRepo.Get(staleName); err == nil {
+		t.Error("the row naming a slot this server does not honour is still there to kick people with")
+	}
+	// A row that already spells the slot correctly is the ledger of a live call and stays.
+	if err := db.LiveKitRoomRepo.Touch(&persist.LiveKitRoom{
+		Name: liveName, RoomID: roomID, SlotID: "m.call#room", CreatedTS: 1, SeenTS: 1,
+	}); err != nil {
+		t.Fatalf("seeding the live row: %v", err)
+	}
+	if dropped, err = server.svc.RepairLiveKitSlotNames(context.Background()); err != nil || dropped != 0 {
+		t.Errorf("the repair dropped %d row(s) (%v) although every row spells its slot correctly", dropped, err)
 	}
 }

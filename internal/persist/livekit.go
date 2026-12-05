@@ -42,6 +42,8 @@ type LiveKitRoomRepo interface {
 	// Active lists the rooms somebody has asked about since the given time, oldest first,
 	// capped: the reconcile loop's work list.
 	Active(sinceMS int64, limit int) ([]*LiveKitRoom, error)
+	// Drop forgets one LiveKit room by name, and reports whether there was a row.
+	Drop(name string) (bool, error)
 	// Forget removes the rooms nobody has asked about since the given time, and reports how
 	// many went. An SFU room is closed by the SFU once it empties; the row's only purpose
 	// after that is to keep a stale name from being matched against a future room, so the
@@ -96,6 +98,15 @@ func (r *LiveKitRoomRepoImpl) Active(sinceMS int64, limit int) ([]*LiveKitRoom, 
 func (r *LiveKitRoomRepoImpl) Forget(sinceMS int64) (int64, error) {
 	result := r.db.Where("seen_ts < ?", sinceMS).Delete(&LiveKitRoom{})
 	return result.RowsAffected, result.Error
+}
+
+// Drop forgets one LiveKit room by name and reports whether there was a row. It is for a row
+// that names a slot this server no longer honours: the SFU closes the room itself once it
+// empties, and keeping the row would only keep a stale name being matched against live
+// participants.
+func (r *LiveKitRoomRepoImpl) Drop(name string) (bool, error) {
+	result := r.db.Where("name = ?", name).Delete(&LiveKitRoom{})
+	return result.RowsAffected > 0, result.Error
 }
 
 // NewLiveKitRoomRepo returns the [LiveKitRoomRepo] implementation for db.

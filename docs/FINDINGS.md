@@ -3111,3 +3111,82 @@ een onbekend pad antwoordt 404 `M_UNRECOGNIZED`.
 Element zet zijn bel-state op `/state`, dus wat er nu verdwijnt is de claim van de client, niet het
 event. Bewust niet met MSC4140 meegebouwd — het is een andere MSC, en wat een Lattice-account daarmee
 doet moet gemeten worden vóór de eerste echte bel, niet aangenomen.
+
+## Findings of 2026-12-05, 's avonds — één bel, twee LiveKit-kamers
+
+De veldtest van de operator: bellen „werkt opzich”, maar Element zegt dat de verbinding **lost** is
+terwijl Element X overgaat en opneemt, en media komt nooit. Gemeten in de log van de SFU zelf
+(`podman logs livekit`), in de database van Lattice (`podman cp lattice:/data/lattice.db`) en in de
+state van matrix.enimatek.nl. Wat er stond:
+
+```
+14:04:06.142  participant active  room=e8TV9ON+… participant=Aa35tDz… connectionType=udp connectTime=237 ms
+14:04:11.175  mediaTrack published room=e8TV9ON+… kind=audio            ← media werkte
+14:04:17.282  API RoomService.ListParticipants   apiKey=APIhUoBDhu6YBZ3   ← Lattice' eigen sleutel
+14:04:17.290  removing participant … reason=SERVICE_REQUEST_REMOVE_PARTICIPANT
+14:04:17.293  API RoomService.RemoveParticipant  apiKey=APIhUoBDhu6YBZ3
+14:04:26.599  API RoomService.CreateRoom room=0QotORou… apiKey=APIjYrYLRg5hMZy  ← de andere dienst
+```
+
+en in ons eigen log:
+
+```
+14:04:17 livekit: removed Aa35tDz… from e8TV9ON+…: the room holds no m.rtc.slot event for this slot
+14:04:17 livekit: reconcile removed 1 participant(s) whose Matrix membership had ended
+```
+
+**De oorzaak is één letterteken.** `live_kit_rooms` stond voor dat kanaal op slot
+`m.call#ROOM`; de state van hetzelfde kanaal houdt `m.rtc.slot` met state key `m.call#room`. MSC4196
+legt de letterlijke slot-id van de bel-applicatie vast als `room`, dus `m.call#room`; de Element-clients
+in dit veld sturen nog het literal van vóór die beslissing, `m.call#ROOM` (matrix-js-sdk's
+`CallScope.ROOM` — element-hq/synapse#20580 merkt dezelfde overgang op). Omdat de LiveKit-ruimtenaam
+een hash is over `(room_id, slot_id)`, leverde dat twee LiveKit-kamers op voor één gesprek:
+
+| | | |
+|---|---|---|
+| `sha256([room, "m.call#ROOM"])` | `e8TV9ON+…` | waar Element Web in zat, door **ons** aangemaakt |
+| `sha256([room, "m.call#room"])` | `0QotORou…` | waar de andere dienst Element X naartoe stuurde |
+
+Daarom: X belt en neemt op, Web zegt „connection lost”, en media komt nooit — de twee zitten niet in
+elkaars Room. De removal was ons eigen werk: de reconcile-past vroeg de kamer van de verkeerde
+spelling, vond daar geen `m.rtc.slot`-event voor, en gooide de beller eruit.
+
+**Element's eigen dienst doet precies dit al.** `lk-jwt-service` v0.10.0: *„the service now maps
+`m.call#ROOM` slot IDs to `m.call#room`. This means clients will end up in the same LiveKit room
+regardless of which spelling they used.”* Lattice doet dat nu ook, en met dezelfde reden:
+`CanonicalRTCSlotID` vouwt alleen het literal van `m.call` samen (het deel na de `#`), nooit het
+applicatietype — dat is iemands anders namespace.
+
+**Twee dingen die erbij kwamen en die ook fout waren.**
+
+- **Een token voor een slot dat de kamer nooit opende** maakte wél een LiveKit-kamer aan. Dat is een
+  schaduwruimte: de cliënt krijgt een sleutel, en onze eigen webhook takes hem seconden later weer
+  af. `issueLiveKitToken` vraagt nu eerst `rtcSlotOpen` en weigert met de reden erin; de SFU krijgt
+  geen `CreateRoom` meer voor iets dat de kamer niet heeft geopend.
+- **Een rij die onder de oude spelling is geschreven** blijft een naam dragen waarop geen enkele slot
+  van die kamer antwoordt. `RepairLiveKitSlotNames` loopt bij het opstarten van de reconcile-loop
+  langs de rijen: naam blijft gelijk → schrijf de slot-id herboren; naam verandert → rij vergeten
+  (de SFU sluit een lege kamer zelf, de rij was alleen nog maar een reden om mensen te schoppen).
+
+**Een val die een test groen maakte zonder iets te testen:** `#` in een URL is een fragment.
+`PUT /state/m.rtc.slot/m.call#room` komt aan als state key `m.call` — de server zegt dan 200 voor
+een *andere* state key dan de test dacht te schrijven. In clients en tests moet het `%23` zijn; het
+antwoord van diezelfde vraag noemde de sleutel die er werkelijk aankwam, en dat is hoe dit werd
+gevonden.
+
+**Wat hier níét door opgelost is, en wat er dan gebeurt.** Beide clients in dit veld schrijven hun
+lidmaatschap als `org.matrix.msc3401.call.member` (state key `_<mxid>_<device_id>_m.call`, content
+met `membershipID`, `scope: "m.room"`, `expires: 14400000`) en niet als MSC4143's `m.rtc.member`;
+matrix.enimatek.nl houdt 35 van die events en geen enkel `m.rtc.member`. De identiteit die de SFU zag
+berekent Lattice wél volgens MSC4195 — gemeten: `Aa35tDz…` is
+`base64(sha256(CanonicalJSON["@tim:lattice.cybertim.net", "@tim:lattice.cybertim.net:pj8QOet5T1"]))`,
+dus (afzender, `membershipID` uit het legacy-event). Lattice' eigen lidmaatschapspoort vraagt echter
+een **sticky `m.rtc.member`**, en die schrijven deze clients niet: de volgende muur na de slotnaam is
+dus „no live m.rtc.member event in this slot names that participant”. Zie RTC-PLAN L8; dat is een
+keuze (legacy-lidmaatschap erbij eren, of nieuwere clients eisen), geen slordigheid.
+
+**Nog een verschil dat hierbij hoort:** `/_matrix/client/versions` van Lattice eindigt op `v1.11`,
+dat van Synapse op `v1.17`. Beide adverteren `org.matrix.msc4143.stable`; alleen Synapse zet er ook
+`org.matrix.msc4143: false` naast (de unstable-vlag expliciet dicht, zodat een client niet op de
+unstable vorm valt). Een client die op spec-versie-poort in plaats van op vlaggen, ziet bij ons een
+server van vóór de MatrixRTC-wereld.

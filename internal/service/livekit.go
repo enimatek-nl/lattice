@@ -210,6 +210,44 @@ func LiveKitRoomName(roomID, slotID string) (string, error) {
 	return liveKitHash(roomID, slotID)
 }
 
+// CanonicalRTCSlotID folds the spellings of a calling slot onto the one MSC4196 names.
+//
+// MSC4196 fixes the calling application's slot literal as `room`, so the id is `m.call#room`.
+// The Element clients in this field still send the literal from before that decision,
+// `m.call#ROOM` (matrix-js-sdk's CallScope.ROOM), and the service Lattice replaces maps it onto
+// the stable spelling for the reason that applies here word for word: the LiveKit room name is a
+// hash over (room id, slot id), so two spellings are two LiveKit rooms, and a call whose
+// participants arrive on different spellings sits split across them with nobody answering.
+//
+// Only the calling application's literal is folded, and only the part after the `#`: the
+// application type is a namespace somebody else owns, and a slot of an application this server
+// does not know keeps its own spelling.
+func CanonicalRTCSlotID(slotID string) string {
+	application, literal, found := strings.Cut(slotID, "#")
+	if !found || application != matrix.RTCApplicationCall {
+		return slotID
+	}
+	return application + "#" + strings.ToLower(literal)
+}
+
+// rtcSlotLookupKeys are the state keys at which a slot may be found open, canonical spelling
+// first. The second is for a room whose slot was opened by a client still sending the unstable
+// literal: state keys cannot be rewritten (an event's id is a hash over its own bytes), so the
+// room keeps what it was given, and honouring an open slot nobody can rename is the difference
+// between a call and a room where nobody can call.
+func rtcSlotLookupKeys(slotID string) []string {
+	canonical := CanonicalRTCSlotID(slotID)
+	application, literal, found := strings.Cut(canonical, "#")
+	if !found || application != matrix.RTCApplicationCall {
+		return []string{canonical}
+	}
+	upper := application + "#" + strings.ToUpper(literal)
+	if upper == canonical {
+		return []string{canonical}
+	}
+	return []string{canonical, upper}
+}
+
 // LiveKitParticipantIdentity derives the LiveKit identity of one member of one slot, from
 // the sender of their m.rtc.member event and that event's member.id.
 //
@@ -452,7 +490,27 @@ func (s *Service) issueLiveKitToken(ctx context.Context, userID string, req Live
 		// who left or was kicked must not hold one.
 		return "", matrix.ErrForbidden("you are not joined to %s", req.RoomID)
 	}
-	roomName, plainErr := LiveKitRoomName(req.RoomID, req.SlotID)
+	// The spelling the client typed is not the slot's name. Two clients in one call that write
+	// it two ways would otherwise be pointed at two LiveKit rooms, which is a call where the
+	// participants cannot hear each other - and this server would then create a LiveKit room for
+	// a slot the room never opened, only to throw its participants out of it seconds later.
+	slotID := CanonicalRTCSlotID(req.SlotID)
+	// MSC4143: a member joins a slot the room opened. Refusing here is the honest answer; the
+	// alternative, which is what this function used to do, is to hand out a token the room's own
+	// webhook takes back a few seconds later, and a caller experiences that as a connection lost
+	// right after dialling.
+	open, reason, slotErr := s.rtcSlotOpen(ctx, req.RoomID, slotID)
+	if slotErr != nil {
+		var refused *matrix.Error
+		if errors.As(slotErr, &refused) {
+			return "", refused
+		}
+		return "", matrix.ErrInternal(slotErr)
+	}
+	if !open {
+		return "", matrix.ErrForbidden("slot %s is not open in %s: %s", slotID, req.RoomID, reason)
+	}
+	roomName, plainErr := LiveKitRoomName(req.RoomID, slotID)
 	if plainErr != nil {
 		return "", matrix.ErrInternal(err)
 	}
@@ -475,7 +533,7 @@ func (s *Service) issueLiveKitToken(ctx context.Context, userID string, req Live
 	}
 	// Which Matrix room and slot this LiveKit room stands for is the question a webhook and a
 	// reconcile pass have to answer, and only this server knows it.
-	if err := s.recordLiveKitRoom(ctx, roomName, req.RoomID, req.SlotID); err != nil {
+	if err := s.recordLiveKitRoom(ctx, roomName, req.RoomID, slotID); err != nil {
 		return "", matrix.ErrInternal(err)
 	}
 	token, tokenErr := s.livekit.joinToken(identity, roomName, true, s.Now(), s.livekit.TokenTTL)
@@ -514,23 +572,25 @@ func (s *Service) LiveKitParticipantAllowed(ctx context.Context, roomID, slotID,
 // rtcSlotOpen asks the room whether a slot is open: an m.rtc.slot state event at that
 // state key whose status is "open".
 func (s *Service) rtcSlotOpen(ctx context.Context, roomID, slotID string) (bool, string, error) {
-	state, err := s.db.StateRepo.Get(roomID, matrix.TypeRTCSlot, slotID)
-	if err != nil {
-		if persist.IsNotFound(err) {
-			return false, "the room holds no m.rtc.slot event for this slot", nil
+	for _, key := range rtcSlotLookupKeys(slotID) {
+		state, err := s.db.StateRepo.Get(roomID, matrix.TypeRTCSlot, key)
+		if err != nil {
+			if persist.IsNotFound(err) {
+				continue
+			}
+			return false, "", matrix.ErrInternal(err)
 		}
-		return false, "", matrix.ErrInternal(err)
+		var content struct {
+			Status string `json:"status"`
+		}
+		if err := matrix.DecodeContent(matrix.RawMessage(state.Content), &content); err != nil {
+			return false, "the slot event's content cannot be read", nil
+		}
+		if content.Status == "open" {
+			return true, "", nil
+		}
 	}
-	var content struct {
-		Status string `json:"status"`
-	}
-	if err := matrix.DecodeContent(matrix.RawMessage(state.Content), &content); err != nil {
-		return false, "the slot event's content cannot be read", nil
-	}
-	if content.Status != "open" {
-		return false, fmt.Sprintf("the slot is %q, not open", content.Status), nil
-	}
-	return true, "", nil
+	return false, "the room holds no open m.rtc.slot event for this slot", nil
 }
 
 // roomJoined answers the question every RTC decision starts from: is this user joined to this

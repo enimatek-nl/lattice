@@ -116,7 +116,9 @@ func (s *Service) liveKitParticipantMayBeHere(ctx context.Context, liveRoom, ide
 			continue
 		}
 		facts, ok := persist.RTCMemberOf(event.Content)
-		if !ok || facts.SlotID != record.SlotID || facts.MemberID == "" {
+		// Both sides of this comparison arrived from a client, so both are folded: an event that
+		// names the slot under the unstable spelling joins the same slot as one that does not.
+		if !ok || CanonicalRTCSlotID(facts.SlotID) != CanonicalRTCSlotID(record.SlotID) || facts.MemberID == "" {
 			continue
 		}
 		candidate, plainErr := LiveKitParticipantIdentity(event.Sender, facts.MemberID)
@@ -169,7 +171,7 @@ func (s *Service) removeLiveKitParticipants(ctx context.Context, roomID, sender 
 		if plainErr != nil {
 			continue
 		}
-		liveRoom, plainErr := LiveKitRoomName(roomID, facts.SlotID)
+		liveRoom, plainErr := LiveKitRoomName(roomID, CanonicalRTCSlotID(facts.SlotID))
 		if plainErr != nil {
 			continue
 		}
@@ -212,6 +214,15 @@ func (s *Service) StartLiveKitReconcile(ctx context.Context, period time.Duratio
 	}
 	if period <= 0 {
 		period = liveKitReconcilePeriod
+	}
+	// Rows written by a server that took a client's spelling of a slot at face value name a
+	// LiveKit room that no longer corresponds to any slot this server honours. Asked here, once,
+	// before the loop that would otherwise keep matching those names against live participants
+	// and throw them out of a call they are entitled to be in.
+	if dropped, repairErr := s.RepairLiveKitSlotNames(ctx); repairErr != nil {
+		log.Printf("livekit: the recorded LiveKit rooms could not be checked against the slot names this server honours: %v", repairErr)
+	} else if dropped > 0 {
+		log.Printf("livekit: %d recorded LiveKit room(s) name a slot spelling this server no longer honours and are forgotten", dropped)
 	}
 	return every(ctx, period, func(context.Context) {
 		removed, forgotten, err := s.reconcileLiveKitRooms(ctx)
@@ -293,4 +304,47 @@ func tokenTTLMS(cfg *LiveKitConfig) int64 {
 		return int64(DefaultLiveKitTokenTTL / time.Millisecond)
 	}
 	return int64(cfg.TokenTTL / time.Millisecond)
+}
+
+// RepairLiveKitSlotNames forgets the LiveKit rooms this server recorded under a slot spelling it
+// no longer honours, and rewrites the ones whose name is unaffected.
+//
+// The rows exist because this server once took the slot id a client typed at face value, which
+// named a LiveKit room by hashing that spelling. The room it points at is a room nobody can rejoin
+// under the slot the room actually holds, and the reconcile pass would keep answering "the room
+// holds no m.rtc.slot event for this slot" about the people inside it. The SFU closes an empty room
+// on its own, so forgetting the row costs nothing and stops the kicks.
+func (s *Service) RepairLiveKitSlotNames(ctx context.Context) (int, error) {
+	rows, err := s.db.LiveKitRoomRepo.Active(0, 0)
+	if err != nil {
+		return 0, err
+	}
+	dropped := 0
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return dropped, err
+		}
+		slotID := CanonicalRTCSlotID(row.SlotID)
+		if slotID == row.SlotID {
+			continue
+		}
+		derived, plainErr := LiveKitRoomName(row.RoomID, slotID)
+		if plainErr != nil {
+			return dropped, plainErr
+		}
+		if derived == row.Name {
+			// The name did not depend on the spelling, so the row keeps standing for the same
+			// room with its slot written the way this server writes it.
+			row.SlotID = slotID
+			if touchErr := s.db.LiveKitRoomRepo.Touch(row); touchErr != nil {
+				return dropped, touchErr
+			}
+			continue
+		}
+		if _, dropErr := s.db.LiveKitRoomRepo.Drop(row.Name); dropErr != nil {
+			return dropped, dropErr
+		}
+		dropped++
+	}
+	return dropped, nil
 }
