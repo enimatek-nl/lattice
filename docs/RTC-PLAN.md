@@ -412,6 +412,14 @@ Acceptance for L1+L2+L3+L5, all of it on one server with one SFU:
 - [ ] MSC4140's futures first, as their own service file: schedule a delayed event,
       restart it, trigger it. It is a general feature — scheduled messages want it too
       — and MSC4195's delegation sits on top of it.
+
+      **Measured reason this is the next step rather than an option (5-12):** Element X sends
+      `?org.matrix.msc4140.delay=3600000` on its `m.call.member` (the peer's log for the LatteTest
+      join), and the service Lattice replaces is failing that same mechanism right now —
+      `POST /_matrix/client/unstable/org.matrix.msc4140/delayed_events/syd_*/restart` answers 401
+      from the operator's host every ~50 s because its user token expired. A call started from an
+      account on Lattice with that client needs these routes to exist, so "the client-side deadman
+      switch works without it" holds only for clients that do not schedule.
 - [ ] `POST /_matrix/client/v1/rtc/livekit/delegate_delayed_leave`, matching
       `delay_id` to an event this same user scheduled in this same room, one
       delegation per (room, slot, member, MXID), a later `delay_id` invalidating the

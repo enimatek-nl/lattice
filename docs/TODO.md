@@ -15,6 +15,27 @@ this stays readable.
 | [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
+## Handover of 2026-12-05 (vierde deel) — wat een federale join liet zien, en wat er nu gebouwd moet worden
+
+Het kanaal LatteTest draait federatief tussen lattice.cybertim.net en matrix.enimatek.nl: join in
+0,557 s, berichten en `m.call.member` beide kanten op. De ruwe randen zijn gemeten in de log van de
+partnerserver en staan in FINDINGS; twee daarvan zijn bouwwerk, in deze volgorde:
+
+1. **Zichtbaar antwoord op een uitnodiging.** `POST /rooms/{id}/invite` zegt nu niets over de peers
+   die de uitnodiging weigerden of niet kregen; de 400 van een peer stond alleen in onze log. Dat is
+   de gladheid bij naam: „niks verscheen” bij de uitnodiger, terwijl de ontvanger allang was
+   genegeerd. Eerste deel: de uitkomst per bestemming teruggeven en loggen; tweede deel: een
+   `/_lattice`-vraag die zegt wat er voor een peer in de wachtrij staat.
+2. **MSC4140 (delayed events) in Lattice.** Element X plant zijn `m.call.member` met
+   `org.matrix.msc4140.delay=3600000`, en de dienst die Lattice vervangt faalt daar nu op met 401
+   elke 50 s. Zonder deze routes kan een Lattice-account met dát clientschap geen bel lidmaatschap
+   levend houden; RTC-PLAN L6 is daardoor geen sierwerk meer. RTC-PLAN heeft de meting eronder
+   gezet.
+
+Niets van beide is aangevangen; de release-stand is 0.2.37 en die staat live.
+
+---
+
 ## Handover of 2026-12-05 (derde deel) — de federatie-queue stond stil
 
 Uit het veld: een uitnodiging kwam aan, het kanaal verscheen onversleuteld bij de ontvanger, en

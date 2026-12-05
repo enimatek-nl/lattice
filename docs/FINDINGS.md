@@ -3008,3 +3008,45 @@ Wat er wél aan de hand is met een kanaal dat achterloopt, staat in de paragraaf
 de transactie vergiftigde, is daar weggehaald, en een geweigerde transactie betaalt zijn ephemeral
 deel in plaats van zijn events.
 
+## Metingen aan één federale join (LatteTest, lattice.cybertim.net ↔ matrix.enimatek.nl, 5 december)
+
+„Het werkt, maar het is geen soepele rit”: een uitnodiging die niets toont, een link die op
+*Joining* blijft hangen, en een mobiel die een notificatie stuurt uit een kanaal dat de desktop nog
+niet kent. De log van de partnerserver (`podman logs synapse`) geeft voor elk van die vier gevoelens
+ een apart antwoord, en maar één daarvan is van ons.
+
+| tijd | wat er stond | wat het betekende |
+| --- | --- | --- |
+| 09:25:05 | `PUT /v1/invite/!OaAibg… 400 — Missing params: [type, depth]` (Lattice/0.2.33) | de uitnodiging van vóór de fix: de v1-uitwijping verstuurde een onvolledig object |
+| 11:21:31 en 11:21:33 | `handling received PDU … membership=invite`, twee events (`$TXQL…`, `$7ix6…`) | beide uitnodigingen kwamen binnen — de eerste was de oude, die pas uit de wachtrij mocht toen die friemde |
+| 12:01:02 | `POST /join/!OaAibg… 404 — Can't join remote room because no servers that are in the room have been provided` | de link uit het adresboek bevatte geen `via`; de partner had het kanaal nooit gekend en wist dus niet waar het heen moest |
+| 12:01:10 | `POST /rooms/!OaAibg…/forget 200` | de cliënt dumpte het kanaal uit zijn lijst |
+| 12:02:16 | `POST /join/!OaAibg…?via=lattice.cybertim.net 200 in 0.557 s` (make_join 0.01 s, send_join 0.08 s, 18 699 B, 24 events) | met één `via` is er niets aan de hand: state-resync klaar om 12:02:17.676 |
+| 12:04–12:05 | `m.call.member` van `@enimatek` geaccepteerd, onze `m.call.member` voor `@tim` **handled** | het MatrixRTC-vlak reist al over federatie |
+
+De vier gevoelens, uit die rijen:
+
+- **„uitnodiging verscheen niet”** — niet-onze: de uitnodigingen liggen binnen (11:21) en ons
+  `/v2/invite`-lichaam draagt `invite_room_state` mee in de volledige MSC4311-vorm, dus de ontvanger
+  heeft naam en avatar van het kanaal in huis. Wat wél van ons is: **wie uitnodigt, hoort nooit dat een
+  peer weigert**. De 400 van 09:25 stond alleen in onze log, niet in het antwoord op `POST
+  /rooms/{id}/invite`. Dat is de gladheid bij naam, en staat in wachtrij A.
+- **„Joining hangt”** — de 404 hierboven. Een kale `!room:lattice.cybertim.net`-link is voor een
+  server die het kanaal niet kent onrouteerbaar; de specificatie lost dat met `via` op, en Synapse
+  weigert expliciet het server-naam-deel van een room-id als route te gebruiken. Een link uit een
+  Lattice-kanaal moet dus `?via=lattice.cybertim.net` dragen (of de gebruiker aanvaardt de
+  uitnodiging). De join zelf kost 0,557 s.
+- **„mobiel kreeg een notificatie, desktop niets”** — duwtje en sync lopen bij de partnerserver
+  verschillende kanten op; niets aan onze zijde gemeten.
+- **„onversleuteld en versturen faalde”** — dat was de geblokkeerde wachtrij van de vorige
+  paragrafen; sindsdien antwoorden `/user/devices/@tim:lattice…` (2 631 B) en `/hierarchy` (236 B)
+  allebei 200 in 0,01 s, dus de partner kan apparaatsleutels van onze gebruikers ophalen.
+
+**Wat de log nog meer zei, en wat het plan verandert.** Element X vroeg om
+`?org.matrix.msc4140.delay=3600000` op zijn `m.call.member`: de cliënt leeft via MSC4140. Lattice
+heeft dat nog niet (RTC-plan L6 stond als „optioneel, niet gebouwd”). En dezelfde host stuurt elke
+~50 s `POST /_matrix/client/unstable/org.matrix.msc4140/delayed_events/syd_…/restart` met **401**
+naar de partner — dat is `synapse-livekit`, wiens token verlopen is, precies de dienst die Lattice
+vervangt. Consequentie: **bellen vanaf een Lattice-account met Element X heeft MSC4140 nodig**; L6
+is daarmee geen sierwerk meer maar de volgende stap.
+
