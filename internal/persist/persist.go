@@ -31,6 +31,7 @@ type Database struct {
 	DeviceListRepo   DeviceListRepo
 	EventRepo        EventRepo
 	OutboxRepo       OutboxRepo
+	DelayedRepo      DelayedEventRepo
 	InboundTxnRepo   InboundTxnRepo
 	ReceivedPDURepo  ReceivedPDURepo
 	RemoteDeviceRepo RemoteDeviceRepo
@@ -90,6 +91,7 @@ func models() []any {
 		&ProfileField{},
 		&Typing{},
 		&ToDevice{},
+		&DelayedEvent{},
 		&Txn{},
 		&DeviceKey{},
 		&OneTimeKey{},
@@ -270,6 +272,7 @@ func NewFromGORM(gdb *gorm.DB) *Database {
 		DeviceListRepo:   NewDeviceListRepo(gdb),
 		EventRepo:        NewEventRepo(gdb),
 		OutboxRepo:       NewOutboxRepo(gdb),
+		DelayedRepo:      NewDelayedEventRepo(gdb),
 		InboundTxnRepo:   NewInboundTxnRepo(gdb),
 		ReceivedPDURepo:  NewReceivedPDURepo(gdb),
 		RemoteDeviceRepo: NewRemoteDeviceRepo(gdb),

@@ -16,6 +16,9 @@ var UnstableFeatures = map[string]bool{
 	"org.matrix.msc3440": true, // sync without filter
 	"org.matrix.msc3890": true, // membership endpoints accept ?user_id=
 	"org.matrix.msc4222": true, // GET /rooms/{roomId}/joined_members
+	// MSC4140's delayed events are served under the unstable path this flag names, and a
+	// client that asks before using one - matrix-rust-sdk among them - reads exactly this.
+	"org.matrix.msc4140": true,
 	// Simplified sliding sync is served at /v4/sync and under this unstable name. MSC4186
 	// names this flag, and it is what a client that has to ask before using an unstable
 	// path reads.

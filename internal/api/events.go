@@ -71,12 +71,38 @@ func (a *App) handleSendEvent(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, stickyErr)
 		return
 	}
+	// MSC4140: a delay on the request means the event is not meant for now. The answer is a
+	// handle rather than an event id, because there is no event yet - and a client that got an
+	// event id here would look for a message in the timeline that has not been written.
+	delay, delayErr := delayedEventDelayParam(r)
+	if delayErr != nil {
+		a.writeError(w, r, delayErr)
+		return
+	}
+	if delay > 0 {
+		a.scheduleInsteadOfSending(w, r, eventType, r.PathValue("txnId"), nil, content, delay, stickyDuration)
+		return
+	}
 	event, err := a.svc.SendRoomEvent(r.Context(), r.PathValue("roomId"), auth.GetUserID(r), auth.GetDeviceID(r), eventType, content, r.PathValue("txnId"), stickyDuration)
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"event_id": event.EventID})
+}
+
+// scheduleInsteadOfSending is the shared tail of the send and state endpoints when a delay was
+// asked for: the event becomes a promise with a handle, and the room does not see it until its
+// time comes.
+func (a *App) scheduleInsteadOfSending(w http.ResponseWriter, r *http.Request, eventType, txnID string,
+	stateKey *string, content matrix.RawMessage, delayMS, stickyMS int64) {
+	delayID, err := a.svc.ScheduleDelayedEvent(r.Context(), auth.GetUserID(r), auth.GetDeviceID(r),
+		r.PathValue("roomId"), eventType, txnID, stateKey, content, delayMS, stickyMS)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"delay_id": delayID})
 }
 
 // stickyDurationParam reads MSC4354's `sticky_duration_ms` off the query string. Absent means
@@ -118,6 +144,20 @@ func (a *App) handleSetRoomState(w http.ResponseWriter, r *http.Request) {
 	content, err := readRawBody(r)
 	if err != nil {
 		a.writeError(w, r, err)
+		return
+	}
+	// The same promise on the state endpoint: a call's membership is exactly the kind of state a
+	// client schedules with a timer, and it arrives here rather than at the dedicated endpoint.
+	delay, delayErr := delayedEventDelayParam(r)
+	if delayErr != nil {
+		a.writeError(w, r, delayErr)
+		return
+	}
+	if delay > 0 {
+		stateKey := r.PathValue("stateKey")
+		// The state endpoint carries its transaction id on the query string, unlike /send.
+		a.scheduleInsteadOfSending(w, r, r.PathValue("eventType"), queryValue(r, "txnId", ""),
+			&stateKey, content, delay, 0)
 		return
 	}
 	txnID := queryValue(r, "txnId", "")

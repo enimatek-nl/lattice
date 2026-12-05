@@ -54,6 +54,11 @@ const (
 	// is at. It is not a rejection of the request's content: it says the conversation the
 	// client thinks it is having is over, and the client's recovery is to begin again.
 	ErrCodeUnknownPos ErrorCode = "M_UNKNOWN_POS"
+	// ErrCodeDelayTooLarge is the answer to a delayed event (MSC4140) whose wait is longer
+	// than this server agrees to keep. It has its own code rather than M_INVALID_PARAM
+	// because a client that asked for too long can recover by asking for less, and the
+	// Element clients that schedule a call's membership read this code to do exactly that.
+	ErrCodeDelayTooLarge ErrorCode = "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE"
 )
 
 // Error is a Matrix API error. It carries the HTTP status that should be used
@@ -141,6 +146,11 @@ func ErrInvalidParam(format string, args ...any) *Error {
 // ErrUnknownPos returns a 400 M_UNKNOWN_POS error.
 func ErrUnknownPos(format string, args ...any) *Error {
 	return newError(ErrCodeUnknownPos, http.StatusBadRequest, format, args...)
+}
+
+// ErrDelayTooLarge returns a 400 ORG.MATRIX.MSC4140_DELAY_TOO_LARGE error.
+func ErrDelayTooLarge(format string, args ...any) *Error {
+	return newError(ErrCodeDelayTooLarge, http.StatusBadRequest, format, args...)
 }
 
 // ErrMissingParam returns a 400 M_MISSING_PARAM error.

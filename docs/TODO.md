@@ -15,24 +15,34 @@ this stays readable.
 | [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
-## Handover of 2026-12-05 (vierde deel) — wat een federale join liet zien, en wat er nu gebouwd moet worden
+## Handover of 2026-12-05 (vierde deel) — wat een federale join liet zien, en wat er gebouwd is
 
 Het kanaal LatteTest draait federatief tussen lattice.cybertim.net en matrix.enimatek.nl: join in
 0,557 s, berichten en `m.call.member` beide kanten op. De ruwe randen zijn gemeten in de log van de
-partnerserver en staan in FINDINGS; twee daarvan zijn bouwwerk, in deze volgorde:
+partnerserver en staan in FINDINGS. Beide bouwopdrachten die daaruit kwamen zijn gemaakt:
 
-1. **Zichtbaar antwoord op een uitnodiging.** `POST /rooms/{id}/invite` zegt nu niets over de peers
-   die de uitnodiging weigerden of niet kregen; de 400 van een peer stond alleen in onze log. Dat is
-   de gladheid bij naam: „niks verscheen” bij de uitnodiger, terwijl de ontvanger allang was
-   genegeerd. Eerste deel: de uitkomst per bestemming teruggeven en loggen; tweede deel: een
-   `/_lattice`-vraag die zegt wat er voor een peer in de wachtrij staat.
-2. **MSC4140 (delayed events) in Lattice.** Element X plant zijn `m.call.member` met
-   `org.matrix.msc4140.delay=3600000`, en de dienst die Lattice vervangt faalt daar nu op met 401
-   elke 50 s. Zonder deze routes kan een Lattice-account met dát clientschap geen bel lidmaatschap
-   levend houden; RTC-PLAN L6 is daardoor geen sierwerk meer. RTC-PLAN heeft de meting eronder
-   gezet.
+1. **Zichtbaar antwoord op een uitnodiging** (e5700bb). `POST /rooms/{id}/invite` geeft per bestemming
+   terug wat er met de uitnodiging gebeurde (`federated`, `queued`, `refused`, `failed`, `skipped`), de
+   peer-antwoorden staan in `members[].federation`, weigeringen gaan naar de log mét room id, en
+   `GET /_lattice/federation/queue` zegt wat er voor een bestemming in de wachtrij staat — inclusief
+   een eventschets, want de wachtrij bewaart bytes en de `event_id` zit er niet in.
+2. **MSC4140 (delayed events)** (deze commit). Lattice plant een event nu om het later te sturen:
+   de unstable-routes die Element X werkelijk gebruikt, `org.matrix.msc4140.delay` op `/send` en
+   `/state`, een `syd_`-handvat als antwoord, en restart/cancel/send-now per handvat. Een gepland
+   event wordt bij het plannen door de kamerrules beslist én bij het versturen opnieuw — het is een
+   event van deze afzender, geen bevoorrecht een. De achtergrondloop staat op
+   `-delayed-events-period` (2 s).
 
-Niets van beide is aangevangen; de release-stand is 0.2.37 en die staat live.
+Wat hier nog open is, is meten in het veld, niet bouwen: de operator opent Element X op een
+Lattice-account en kijkt of `restart` daar groen wordt (op matrix.enimatek.nl antwoordt die vraag
+nu 401, elke ~50 s). Verder staat wat er al eerder stond: M4's announce-stap
+(`m.device_list_update` voor geïmporteerde apparaten), de `uq_otk_user_device_key`-migratie, de
+overnamesimulator van Element, levend bewijs van versleuteld berichten in
+`!OaAibg6z4NYuZ8btAWKngP:lattice.cybertim.net`, en MSC4354-stickiness op `/state`. Dat laatste is
+geen vermoeden: Synapse leest `sticky_duration_ms` ook op
+`PUT /rooms/{roomid}/state/{type}/{state_key}` (`synapse/rest/client/room.py`), Lattice leest hem
+alleen op `/send`, en Element zet zijn beltaken op `/state`. Wat er dan stil verdwijnt is de claim
+van de cliënt, niet het event — vóór de eerste echte bel meten wat een Lattice-account daarmee doet.
 
 ---
 
@@ -897,7 +907,10 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
 
 ### E. The MSC surface (where client features arrive first)
 
-- [ ] Delayed events (MSC4140), thread subscriptions (MSC4306/4308) — the `postcontent` push rule kind is
+- [x] Delayed events (MSC4140), sinds 2026-12-05: de unstable-routes, `org.matrix.msc4140.delay` op
+      `/send` en `/state`, `syd_`-handvatten met restart/cancel/send-now, en een loop op
+      `-delayed-events-period`. Zie FINDINGS bij `MSC4140` voor de vorm en de reden van elk detail.
+- [ ] Thread subscriptions (MSC4306/4308) — the `postcontent` push rule kind is
       still wanted (it is what those rules live under), but it is no longer what stops
       `TestThreadedReceipts` and `TestThreadReceiptsInSyncMSC4102`: since 2026-11-20 their setup
       probe is satisfied and they fail further along, on thread unread counts in `/sync` — see
@@ -1411,8 +1424,9 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       SFU — audio, a late joiner seeing them, a ban ending it mid-call, and a restart of each side.
       Nothing in this repository puts media on a wire; the stand-in SFU proves the decisions, not the
       RTP.
-- [ ] L6 (MSC4140 delayed events, and MSC4195's delegated leave). Optional in the MSC, and the
-      client-side deadman switch works without it; it is a feature of its own, listed as such.
+- [ ] L6's tweede helft: MSC4195's `delegate_delayed_leave`, zodat de server het levendhouden over
+      neemt van de verbinding van de cliënt. MSC4140 zelf is gebouwd (2026-12-05) — de dode man's
+      schakelaar werkt dus, maar alleen zolang de cliënt zelf zijn timer aanhoudt.
 
 ### H. Questions the `retry` audit left open
 

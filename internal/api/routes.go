@@ -17,6 +17,7 @@ func (a *App) registerRoutes() {
 	a.registerKeyBackupRoutes()
 	a.registerThirdPartyRoutes()
 	a.registerRTCRoutes()
+	a.registerDelayedEventRoutes()
 	// The server-server routes come last, and only when the flag is on: with it off
 	// those paths are not registered at all, which is how they keep answering
 	// M_UNRECOGNIZED.

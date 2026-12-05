@@ -105,6 +105,8 @@ func main() {
 			"additional address to serve over TLS, for deployments where the federation port is served with a certificate and the client port is not")
 		caFiles = flag.String("ca-cert", "",
 			"comma separated PEM certificate authorities to trust when reaching peers; empty means the system trust store")
+		delayedEventsPeriod = flag.Duration("delayed-events-period", 2*time.Second,
+			"how often events scheduled for later (MSC4140) are checked for their due time")
 		federationFlush = flag.Duration("federation-flush", time.Second,
 			"how often federation traffic waiting for a peer is retried; 0 delivers only on demand")
 		showVersion = flag.Bool("version", false, "print the version and exit")
@@ -364,6 +366,11 @@ func main() {
 	stopLiveKit := svc.StartLiveKitReconcile(ctx, 0)
 
 	stopOutbox := svc.StartFederationOutbox(ctx, *federationFlush)
+	// Events a device asked to be sent later (MSC4140) need something to notice that their time
+	// has come. A client that restarts its timer every few minutes should not have to care how
+	// coarse that noticing is, so the loop runs often; it costs one indexed query when nothing
+	// is due.
+	stopDelayed := svc.StartDelayedEvents(ctx, *delayedEventsPeriod)
 	// Push delivery is a queue of its own for the same reason the outbox is: a push gateway
 	// belongs to somebody else, and a phone's notification endpoint must never be able to
 	// hold up a message that is already accepted. Without this loop a registered pusher is
@@ -404,6 +411,7 @@ func main() {
 	stopPush()
 	stopLiveKit()
 	stopOutbox()
+	stopDelayed()
 	stopMaintenance()
 }
 

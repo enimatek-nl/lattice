@@ -3050,3 +3050,56 @@ naar de partner — dat is `synapse-livekit`, wiens token verlopen is, precies d
 vervangt. Consequentie: **bellen vanaf een Lattice-account met Element X heeft MSC4140 nodig**; L6
 is daarmee geen sierwerk meer maar de volgende stap.
 
+
+## Findings of 2026-12-05, laat op de dag — MSC4140: een belofte die de server bewaart
+
+Gebouwd omdat de meting het eiste: Element X plant zijn `m.call.member` met een uur vertraging, en
+`synapse-livekit` verliest diezelfde belofte elke ~50 s met 401. De vorm is geleend van de live
+Synapse 1.165-bron, niet van de MSC-tekst — de clients in dit veld schrijven tegen die vorm.
+
+**De vorm, en waarom elk detail er zit.**
+
+| Vraag | Wat Lattice doet | Waarom |
+|---|---|---|
+| waar wordt gepland | `PUT /_matrix/client/unstable/org.matrix.msc4140/rooms/{roomId}/delayed_event/{eventType}/{txnId}`, én `org.matrix.msc4140.delay` op `/send` en `/state` | beide vormen zijn in gebruik; de tweede is wat Element X werkelijk stuurt |
+| wat is het antwoord | `{"delay_id": "syd_xxx"}`, nooit een `event_id` | er is nog geen event; een client die een id krijgt zoekt een bericht dat niet geschreven is |
+| hoe heet het wachten | `delay_ms` en `delayed_since_ts`, naast `delay` en `running_since` | de jongere namen noemt de specificatie, de oudere lezen clients nog — alleen de nieuwe sturen is een stilzwijgende „geen timer” |
+| te lang wachten | `400` met de eigen code `ORG.MATRIX.MSC4140_DELAY_TOO_LARGE`, plafond 24 uur | de client kan zich herstellen door minder te vragen; een generieke `M_INVALID_PARAM` geeft hem niets te kiezen |
+| stickiness | `sticky_duration_ms` in het body van de dedicated route (beide namen geaccepteerd) | MSC4354 zet hem daar als body-eigenschap, niet als query |
+
+**Vier dingen die niet in de specificatie staan maar wél op de server uitkomen.**
+
+- **Hetzelfde transaction id is dezelfde belofte.** Een PUT die zijn antwoord verloor wordt opnieuw
+  gedaan; zonder de `ByTxn`-opzoeking staan er dan twee events in de wachtrij waarvan de client maar
+  één handvat heeft — en het andere kan niemand meer annuleren.
+- **Een handvat hoort bij het apparaat dat het kreeg.** Elk lees-, annuleer- en restart-verzoek
+  filtert op `user_id AND device_id`. De prijs daarvan is klein en eerlijk: een apparaat dat zijn
+  database kwijt is, kan een gepland event vanaf een tweede sessie niet redden. Op Synapse geldt
+  hetzelfde.
+- **`sending` is een toestand die een proces kan overleven.** `Take` markeert een rij voordat hij
+  bezorgd; sterft de server daartussen, dan blijft die rij voor eeuwig `sending` en neemt `Take`
+  (die alleen `pending` ziet) hem nooit meer. `RequeueSending()` vraagt daarom één keer bij het
+  opstarten — op dat moment kan er van onszelf niets onderweg zijn.
+- **Een weigering die een tweede poging hetzelfde beantwoordt, wordt één keer gezegd en bewaard.**
+  `permanentSendProblem` (M_FORBIDDEN, M_NOT_FOUND, M_INVALID_PARAM) maakt de rij `failed` met de
+  reden erin, leesbaar via `GET …/delayed_events/{id}`. Alles wat een seconde later anders kan zijn,
+  probeert vijf keer, een minuut uit elkaar. De stilte die ervoor stond, is precies wat bij de
+  uitnodigingen zo glad voelde.
+
+**De regel die alles bij elkaar houdt:** een gepland event is een event van deze afzender. Bezorging
+gaat door `SendRoomEvent`/`SetRoomState`, dus de kamerrules beslissen twee keer — bij het plannen
+(„bewaar niet wat niet verstuurd kan worden”) en bij het versturen (de ruimte kan van gedachten
+veranderd zijn). Een feature die daar een eigen bezorgingsroute van maakt, bouwt stille bevoegde
+events.
+
+**Bewijs van de tests** (`tests/compat/delayed_test.go`, vijf stuks): rood gezien tegen een flush die
+niets verstuurt („the flush sent 0 event(s), want 1”) én tegen een `/send` die de delay-parameter
+negeert („a delayed send answered with an event_id” plus „wrote the event now”). De test die zegt dat
+een tot mislukken gedoofd event `status=failed` wordt, werd zelf rood door een mutation die niets
+doet — die vraag meet dus iets.
+
+**Wat nog niet op `/state` gelezen wordt:** Synapse pakt `sticky_duration_ms` daar ook op
+(`synapse/rest/client/room.py`, `if self._msc4354_enabled`); Lattice leest hem alleen op `/send`.
+Element zet zijn bel-state op `/state`, dus wat er nu verdwijnt is de claim van de client, niet het
+event. Bewust niet met MSC4140 meegebouwd — het is een andere MSC, en wat een Lattice-account daarmee
+doet moet gemeten worden vóór de eerste echte bel, niet aangenomen.

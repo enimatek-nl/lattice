@@ -147,7 +147,7 @@ came first because the webhook's authorisation check reads it.
 | L3 | `rtcSlotForCreation` in `internal/service/rooms.go` — a room is born with its `m.call#room` slot open, except a `public_chat` one |
 | L4 | `internal/service/livekitfed.go`, plus `POST /_matrix/federation/v1/rtc/livekit/get_token` |
 | L5 | `internal/service/livekitsfu.go` (three hand-rolled Twirp calls), `internal/service/livekitwebhook.go`, `StartLiveKitReconcile`, `persist.LiveKitRoom` |
-| L6 | **not built.** MSC4195 marks the delegated delayed leave "Optional", and MSC4140 is a feature of its own; the client-side deadman switch works without it. Left here as the step it is, not as a gap pretending to be finished. |
+| L6 | **half built (2026-12-05).** MSC4140's delayed events are served — the routes, the `syd_` handles, the timer loop — so a client that schedules its membership can keep it alive here. What is not built is MSC4195's delegated leave, which hands that keeping to the server and the SFU's webhooks instead of the client's connection; the MSC calls it optional, and the client-side deadman switch works without it. |
 
 **Two things the running server corrected afterwards**, on 2026-12-05, with v0.2.33: an SFU error code
 must be compared as a value rather than as a substring of the sentence the code is wrapped in (the
@@ -409,17 +409,45 @@ Acceptance for L1+L2+L3+L5, all of it on one server with one SFU:
 
 #### L6. Delayed events, and delegating the deadman switch
 
-- [ ] MSC4140's futures first, as their own service file: schedule a delayed event,
-      restart it, trigger it. It is a general feature — scheduled messages want it too
-      — and MSC4195's delegation sits on top of it.
+- [x] MSC4140's futures, as their own service file (`internal/service/delayed.go`,
+      `internal/api/delayed.go`, `internal/persist/delayed.go`), built 2026-12-05:
+      schedule a delayed event, restart it, send it early, cancel it, list what is owed.
+      Served at the unstable paths the clients in this field use, plus
+      `org.matrix.msc4140.delay` on `/send` and `/state`, because that is the shape Element X
+      sends and the shape `synapse-livekit` fails.
 
-      **Measured reason this is the next step rather than an option (5-12):** Element X sends
+      What it holds, and why each piece is there:
+      - the answer to a scheduled event is `{"delay_id": "syd_..."}` and never an `event_id` —
+        there is no event yet, and a client that got an id would look for a message that was not
+        written;
+      - the row is validated when it is scheduled *and* when it is sent, both times by the room's
+        own rules, so a scheduled event is this sender's event and not a privileged one;
+      - a handle belongs to the device that was given it (`user_id AND device_id` on every read,
+        cancel and restart), which is what makes addressing by id alone safe;
+      - a retried PUT with the same transaction id returns the same handle, so a client that lost
+        the answer cannot end up with a second event it cannot cancel;
+      - a delivery the room refuses permanently (`M_FORBIDDEN`, `M_NOT_FOUND`, `M_INVALID_PARAM`) is
+        said once and kept as `status: failed` with the reason readable; anything else retries up to
+        five times a minute apart;
+      - a row left in `sending` by a process that died mid-delivery is reclaimed at startup, where
+        nothing of ours can still be in flight.
+
+      The loop is `-delayed-events-period` (2 s), which is one indexed query when nothing is due.
+      Verified with `tests/compat/delayed_test.go` (five tests, seen red against both a flush that
+      sends nothing and a `/send` that ignores the delay), plus `go vet`, `gofmt -s` and
+      `golangci-lint` (0 issues) on 491 tests.
+
+      **Measured reason this was the next step rather than an option (5-12):** Element X sends
       `?org.matrix.msc4140.delay=3600000` on its `m.call.member` (the peer's log for the LatteTest
       join), and the service Lattice replaces is failing that same mechanism right now —
       `POST /_matrix/client/unstable/org.matrix.msc4140/delayed_events/syd_*/restart` answers 401
       from the operator's host every ~50 s because its user token expired. A call started from an
       account on Lattice with that client needs these routes to exist, so "the client-side deadman
       switch works without it" holds only for clients that do not schedule.
+
+      **Still to be seen in the field:** the same request against Lattice, from the operator's
+      Element X. `org.matrix.msc4140` is advertised in `/versions`, so a client that asks before it
+      uses the feature will find it.
 - [ ] `POST /_matrix/client/v1/rtc/livekit/delegate_delayed_leave`, matching
       `delay_id` to an event this same user scheduled in this same room, one
       delegation per (room, slot, member, MXID), a later `delay_id` invalidating the
