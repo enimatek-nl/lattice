@@ -2868,6 +2868,14 @@ by its link answered `MatrixError: [500]`.
   fetches it rather than giving up. The answer now carries `auth_chain` (less what is already in
   `state`, which is the trimming MSC4095 itself describes) and `membership`.
 
+**It was verified the same way it was found.** After the release a probe account hosted here invited
+`@enimatek:matrix.enimatek.nl`, and the operator's Synapse answered `PUT /_matrix/federation/v2/invite/…`
+with `200` where an hour earlier it had answered 400, then logged `synapse.handlers.sync: User membership
+change between getting rooms and current token` for that user and room - the sentence on the other side of
+the wire that means a client is about to show an invitation. An invite that this server reports as sent is
+not yet an invite that arrived; the peer's answer is the only witness, which is why the refusal it gives
+should reach the person who pressed the button (queued in TODO.md).
+
 **Why neither suite saw it.** Both ends of `tests/federation` are this same server, whose receiver
 forgives the extra field and goes looking for the missing event; Complement's invite tests run
 between Synapse servers and never read these bytes. The class is only caught by asserting what a peer

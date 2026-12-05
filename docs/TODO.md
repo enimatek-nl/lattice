@@ -85,6 +85,15 @@ own. FINDINGS.md, "What a peer is handed has to be valid for the room's version"
 fix reverted one at a time. A room whose invite is stuck needs no repair: inviting the same person again
 writes a fresh invite and ships it again, because a refused push never changed the local membership.
 
+Proven on the live pair rather than hoped: a probe account hosted here invited `@enimatek:matrix.enimatek.nl`
+into `#rtc invite probe` (`!MdScr2FfI7y6LcYNUPCRI9:lattice.cybertim.net`), and Synapse answered
+`PUT /_matrix/federation/v2/invite/… 200` where an hour earlier it had answered 400 — then wrote
+`synapse.handlers.sync: User membership change between getting rooms and current token:
+@enimatek:matrix.enimatek.nl invite !MdScr2Ff…`, which is the sentence that means a client shows the
+invitation. Two probe accounts (`probe1205b`, `probe1205c`) and their two probe rooms stay on the live
+server; `lattice remove-user probe1205c` clears the account when the operator is done with it, and a
+Matrix room cannot be deleted.
+
 **What a call still needs** is the one gate this repository cannot pass: M1 — two accounts, one
 browser each, real Element Call against the real SFU, audio both ways, a late joiner seeing the person
 already talking, a ban ending it. `deploy/livekit/README.md` is the operator's half, including the
@@ -389,6 +398,13 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       have in common is that every one of them was invisible from this repository's two suites, because
       both ends of `tests/federation` are the same forgiving server and Complement's invite tests speak
       between Synapse servers. Hence the new habit: assert the bytes a peer is handed.
+- [ ] **A peer that refuses an invitation says so to nobody but the log.** `InviteRoom` writes the
+      membership, pushes, and logs a refusal instead of failing the request — defensible, since the room
+      has decided and a peer that is down should not undo that. But it is how this sat unnoticed for a
+      day: Element reported the invite as done while Synapse refused every copy. Say which servers the
+      invitation did not reach, in the response (`org.matrix.msc4357`-style extra fields or a plain
+      `M_FORBIDDEN` when the peer refused on the event's own merits) so a client can tell the person the
+      invite is local-only.
 - [ ] **Audit the outbound federation surface the way the invite was found.** `transportPDU` is now
       confirmed to sit on every path that hands a stored event to a peer (`/send`, `/state`, `/event_auth`,
       invites, join state), and the endpoints that owe a chain carry one — but that was established by
