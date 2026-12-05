@@ -85,14 +85,22 @@ own. FINDINGS.md, "What a peer is handed has to be valid for the room's version"
 fix reverted one at a time. A room whose invite is stuck needs no repair: inviting the same person again
 writes a fresh invite and ships it again, because a refused push never changed the local membership.
 
+The decline that followed behaved too, and its report was worth recording: the first decline went out
+as `make_leave` 200 and `send_leave` 200 and their database says `leave`, while two later presses of the
+same button answered `500` from an assertion inside Synapse on a room it never joined. FINDINGS.md, "A
+decline that arrives twice dies inside Synapse, not here".
+
 Proven on the live pair rather than hoped: a probe account hosted here invited `@enimatek:matrix.enimatek.nl`
 into `#rtc invite probe` (`!MdScr2FfI7y6LcYNUPCRI9:lattice.cybertim.net`), and Synapse answered
 `PUT /_matrix/federation/v2/invite/… 200` where an hour earlier it had answered 400 — then wrote
 `synapse.handlers.sync: User membership change between getting rooms and current token:
 @enimatek:matrix.enimatek.nl invite !MdScr2Ff…`, which is the sentence that means a client shows the
-invitation. Two probe accounts (`probe1205b`, `probe1205c`) and their two probe rooms stay on the live
-server; `lattice remove-user probe1205c` clears the account when the operator is done with it, and a
-Matrix room cannot be deleted.
+invitation. Three probe accounts were made for this (`probe1205b`, `probe1205c`, `probe1205d`) and three probe
+rooms came with them - `#rtc-invite-probe` `!G1QXFOqn3fsGDlSSFf3OIo`, `#rtc invite probe`
+`!MdScr2FfI7y6LcYNUPCRI9` and `#rtc probe 2` `!tWIk4CyzbAYBzGcz3vq32g`, all on
+`lattice.cybertim.net`. `probe1205b` is deactivated already; `probe1205c` and `probe1205d` are there for
+the operator to keep testing invites, joins and calls with, and `lattice remove-user <name>` clears one
+when it is done. A Matrix room cannot be deleted.
 
 **What a call still needs** is the one gate this repository cannot pass: M1 — two accounts, one
 browser each, real Element Call against the real SFU, audio both ways, a late joiner seeing the person

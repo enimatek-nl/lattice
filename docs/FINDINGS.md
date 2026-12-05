@@ -2884,3 +2884,26 @@ pins the body of the invite and the coverage of a trimmed send_join. Each of the
 reverted one at a time and seen red. A listener like that has one trap of its own: it must write the
 body it copies on to the peer, because swallowing it looks exactly like a server that answers nothing,
 and the failure then shows up three layers away as an empty JSON object.
+
+## Finding of 2026-12-05 — a decline that arrives twice dies inside Synapse, not here
+
+The first federated invite worked end to end, and the first decline of it worked too, but the client
+reported `MatrixError: [500]` on `POST /rooms/…/leave` - two of them, five seconds apart. The room was
+already left; what failed was the second and third attempt, and it failed on the other server.
+
+Their source says how (`synapse/handlers/room_member.py`, `update_membership_locked`): a leave for a
+room whose host is not local is answered by `remote_reject_invite` - a `make_leave` and a `send_leave`
+to the inviter's server - **only while the local membership is still `invite`**. Once the rejection has
+landed, the row reads `leave`, the branch no longer matches, and the request falls through to
+`_local_membership_update`, which tries to create the event on a graph this side never had: no state,
+no forward extremities, `assert "Attempting to create an event with no prev_events"` in
+`handlers/message.py`. Their own comment names the family - matrix-org/synapse#7139, a room left with
+no forward extremities by old state cleanup - and they work around it only on the branch they keep.
+
+Read it as a measurement rather than an excuse: the rejection this server *did* answer, twice, is
+visible in both directions - `GET /v1/make_leave/… 200` (617 bytes of template, whose `prev_events` name
+the invite, as a rejection should) and `PUT /v2/send_leave/… 200`, and their database holds the leave
+event signed by `matrix.enimatek.nl` with `local_current_membership = leave` and no state at all, which
+is exactly what a never-joined room looks like. So when a client reports a 500 leaving a room hosted
+here, the question to ask first is whether their log already contains `%s rejects invite to %s`: if it
+does, the rejection went out and only the repeat died.
