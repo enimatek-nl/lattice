@@ -768,17 +768,29 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 	if err != nil {
 		return nil, err
 	}
+	// The chain belongs in the answer as much as the state does, and for a reason worth saying
+	// out loud: a server joining a room it has never been told about cannot *look up* an auth
+	// event, because it owns nothing of the room yet. Every `auth_events` entry in every event
+	// handed over has to be an event the same answer brought. Synapse says so in its own
+	// words - it dropped all ten events of a real v11 send_join for want of one auth event,
+	// then failed its own assertion about auth chain coverage and answered the client with a
+	// 500 - and this server never noticed, because a Lattice that is missing an auth event goes
+	// and fetches it instead of giving up.
+	chain, err := s.authChainForRoom(roomID, version)
+	if err != nil {
+		return nil, err
+	}
 	if !v2 {
-		chain, err := s.authChainForRoom(roomID, version)
-		if err != nil {
-			return nil, err
-		}
 		return matrix.Object{"state": state, "auth_chain": chain}, nil
 	}
 	answer := matrix.Object{
 		"origin":          s.serverName,
 		"state":           state,
+		"auth_chain":      chain,
 		"servers_in_room": servers,
+		// The membership this server's room granted, which is how the joining server knows it
+		// is looking at a join rather than at a knock or an invite it was handed for nothing.
+		"membership": matrix.MembershipJoin,
 	}
 	// A server that asked for partial state is saying the room's member list is not what
 	// it came for: in a room of tens of thousands of users that list is most of the state
@@ -788,8 +800,30 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 	// it holds the room's whole membership list, the one conclusion a partial answer cannot
 	// license.
 	if omitMembers {
-		answer["state"] = s.partialStateOf(ctx, roomID, stateBefore, sender)
+		trimmed := s.partialStateOf(ctx, roomID, stateBefore, sender)
+		answer["state"] = trimmed
 		answer["members_omitted"] = true
+		// MSC4095: a server that trimmed the member list is not obliged to ship the chain
+		// twice, so an event that is already in `state` is dropped from `auth_chain`. What may
+		// not be dropped is coverage - Synapse removes the same set and for the same reason.
+		included := map[string]bool{}
+		for _, entry := range trimmed {
+			if event, ok := entry.(matrix.Object); ok {
+				if id, ok := event["event_id"].(string); ok {
+					included[id] = true
+				}
+			}
+		}
+		kept := make([]any, 0, len(chain))
+		for _, entry := range chain {
+			event, ok := entry.(matrix.Object)
+			id, hasID := event["event_id"].(string)
+			if ok && hasID && included[id] {
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		answer["auth_chain"] = kept
 	}
 	return answer, nil
 }

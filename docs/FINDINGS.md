@@ -2836,3 +2836,43 @@ local test passed over.
   sends the legacy shape is not rejected — it simply names nothing, so the webhook decides the
   participant is unclaimed and removes them. That is the correct outcome for the wrong input, and it
   is exactly the kind of failure that reads as "the server is broken" when the client is.
+
+## Findings of 2026-12-05 — what a peer is handed has to be valid for the room's version
+
+Inviting a real user on a real Synapse out of a room hosted here found three things, and none of
+them was visible from either suite this repository runs. The symptom was small and the cause was
+wire-level: no invite popup ever appeared for `@enimatek:matrix.enimatek.nl`, and opening the room
+by its link answered `MatrixError: [500]`.
+
+- **An event of room version 3 or later does not name itself, and an event that does is not valid
+  JSON for that room.** The id *is* the reference hash over the event, so `event_id` inside the
+  object is a field the format does not have. This server's `/send` path already knew that —
+  `transportPDU` deletes the field for the versions that derive their ids — but the invite path read
+  the stored row and handed it over, and the stored row carries an `event_id` of this server's own
+  making. Synapse parses the event it is handed against the room's version, so every invitation into
+  a v11 room came back `400 Invalid event JSON` while the inviting room showed the person as
+  invited. Proven by running the operator's own parser over exactly the JSON this server sends: with
+  the field, `SynapseError: 400 Invalid event JSON`; with only that field removed, it parses.
+- **A fallback that runs after any failure hides the answer.** `/v2/invite` was retried on `/v1/invite`
+  for *any* error, and the second answer replaced the first in the log. For a v11 room the two
+  endpoints are not two spellings of one question: v1 invites carry no room version, so the peer
+  parses the event as the oldest format, and this server dutifully reported `Missing params: ['type',
+  'depth']` about a refusal whose cause was a field that was present all along. The older endpoint is
+  now tried only when the peer says `M_UNRECOGNIZED`, and a refusal is reported as the peer gave it.
+- **A `/v2/send_join` owes an `auth_chain` even when it trims the member list.** A server joining a room
+  owns nothing of it, so it cannot look up an auth event: every id in every `auth_events` list of the
+  events handed over has to be an event that same answer brought. Synapse dropped all ten events of
+  the real join for want of one — the room's `m.room.create` — then failed its own assertion about
+  auth chain coverage and answered *its* client with a 500. This server sent no chain at all as soon
+  as the member list was trimmed, and never noticed, because a Lattice missing an auth event goes and
+  fetches it rather than giving up. The answer now carries `auth_chain` (less what is already in
+  `state`, which is the trimming MSC4095 itself describes) and `membership`.
+
+**Why neither suite saw it.** Both ends of `tests/federation` are this same server, whose receiver
+forgives the extra field and goes looking for the missing event; Complement's invite tests run
+between Synapse servers and never read these bytes. The class is only caught by asserting what a peer
+*receives*, so `tests/federation/wireshape_test.go` puts a recording listener in front of a server and
+pins the body of the invite and the coverage of a trimmed send_join. Each of the three was then
+reverted one at a time and seen red. A listener like that has one trap of its own: it must write the
+body it copies on to the peer, because swallowing it looks exactly like a server that answers nothing,
+and the failure then shows up three layers away as an empty JSON object.

@@ -317,29 +317,46 @@ func (s *Service) InviteRemoteServer(ctx context.Context, roomID, invitee string
 	if err != nil {
 		return matrix.ErrInternal(err)
 	}
-	event := withEventID(matrix.MustParseObject([]byte(stored.JSON)), row.EventID)
-	state := s.inviteStateForPeer(ctx, roomID, invitee)
-	body := matrix.Object{
-		"event":             event,
-		"invite_room_state": state,
+	room, err := s.db.RoomRepo.Get(roomID)
+	if err != nil {
+		return matrix.ErrInternal(err)
 	}
+	version := RoomVersionOf(room)
 	// The room version travels with the invite. A v2 invite event is a v3-format event, and
 	// which format the bytes are in is a property of the room, not of the endpoint: a receiving
 	// server that is not yet in the room has no copy of the room to read the version from, and
 	// without it it cannot say whether the event it is being handed is signed over the old keys
 	// or the new ones.
-	if room, err := s.db.RoomRepo.Get(roomID); err == nil {
-		body["room_version"] = RoomVersionOf(room)
+	event, err := transportPDU(stored.JSON, version)
+	if err != nil {
+		return fmt.Errorf("the invite event of %s cannot be prepared: %w", roomID, err)
+	}
+	body := matrix.Object{
+		"event":             event,
+		"invite_room_state": s.inviteStateForPeer(ctx, roomID, invitee),
+		"room_version":      version,
 	}
 	server := matrix.DomainOf(invitee)
 	path := fmt.Sprintf("/_matrix/federation/v2/invite/%s/%s",
 		url.PathEscape(roomID), url.PathEscape(row.EventID))
-	if _, err := transport.Put(ctx, server, path, body); err != nil {
-		path = fmt.Sprintf("/_matrix/federation/v1/invite/%s/%s",
-			url.PathEscape(roomID), url.PathEscape(row.EventID))
-		if _, fallbackErr := transport.Put(ctx, server, path, body); fallbackErr != nil {
-			return fmt.Errorf("%s would not take the invite of %s: %w", server, invitee, fallbackErr)
-		}
+	_, v2Err := transport.Put(ctx, server, path, body)
+	if v2Err == nil {
+		return nil
+	}
+	// The v1 endpoint is tried only for a server that does not have v2 at all. Retrying a
+	// refusal there would be a second question about a different thing - v1 invites carry no
+	// room version, so a server answering one assumes the oldest format, which is why a real
+	// refusal of a v11 invite comes back from v1 as `Missing params: ['type', 'depth']`. The
+	// first answer is the one an operator needs, so it is the one kept.
+	if !isUnrecognized(v2Err) {
+		return fmt.Errorf("%s would not take the invite of %s: %w", server, invitee, v2Err)
+	}
+	path = fmt.Sprintf("/_matrix/federation/v1/invite/%s/%s",
+		url.PathEscape(roomID), url.PathEscape(row.EventID))
+	if _, fallbackErr := transport.Put(ctx, server, path, body); fallbackErr != nil {
+		err = fallbackErr
+		return fmt.Errorf("%s would not take the invite of %s: %v; and the older endpoint: %w",
+			server, invitee, v2Err, err)
 	}
 	return nil
 }
@@ -371,13 +388,25 @@ func (s *Service) inviteStateForPeer(ctx context.Context, roomID, invitee string
 	if err != nil {
 		return nil
 	}
+	room, err := s.db.RoomRepo.Get(roomID)
+	if err != nil {
+		return nil
+	}
+	version := RoomVersionOf(room)
 	out := make([]matrix.Object, 0, len(rows))
 	for _, row := range rows {
 		stored, ok := events[row.EventID]
 		if !ok {
 			continue
 		}
-		out = append(out, withEventID(matrix.MustParseObject([]byte(stored.JSON)), row.EventID))
+		// MSC4311: the state an invite carries is complete rather than a four-field sketch, and
+		// complete means it obeys the room's version - which for version 11 and later is another
+		// way of saying it does not name itself.
+		pdu, err := transportPDU(stored.JSON, version)
+		if err != nil {
+			continue
+		}
+		out = append(out, pdu)
 	}
 	return out
 }

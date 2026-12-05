@@ -21,8 +21,9 @@ Read this first, then the queue below. The 2026-12-04 handover further down keep
 measured; only its two paragraphs about the tree and the live server are replaced by this one.
 
 **Where the tree is.** `main`, pushed; local suites green: `go build ./...`, `go vet ./...`,
-`gofmt -s -l` empty, `golangci-lint run ./...` 0 issues, **519 test names passing** (280 client-API
-compatibility, 96 two-server federation, 96 offline unit). CI (`.github/workflows/ci.yml`) runs vet,
+`gofmt -s -l` empty, `golangci-lint run ./...` 0 issues, **475 test names passing** (280 client-API
+compatibility, 99 two-server federation, 96 offline unit; 327 subtests, 2 names skipped on purpose).
+Counted as the top-level names of `go test ./tests/... -v`. CI (`.github/workflows/ci.yml`) runs vet,
 gofmt, lint and `go test ./tests/...` on every push and pull request; `image.yml` publishes only on a
 `v*.*.*` tag; the upstream Complement suite is `workflow_dispatch`-only on purpose (~6 min and ~110
 containers against ~100 s).
@@ -69,6 +70,20 @@ token was answered, `sticky.events` carried a member event with a positive remai
 non-member was refused with `M_FORBIDDEN`, and a webhook signed with another secret was refused. It
 also found two defects, both fixed in v0.2.33 and described in FINDINGS.md. The probe accounts were
 deactivated afterwards; the two probe rooms stay, because a Matrix room cannot be deleted.
+
+**What an invitation to another server said (v0.2.34).** The first real attempt to call across the
+matrix failed before the call: inviting `@enimatek:matrix.enimatek.nl` into a room hosted here produced no
+invite popup at all, and opening that room by its link answered `MatrixError: [500]`. Three wire-level
+faults, all this server's, all named by the operator's own Synapse: an invite event handed over with an
+`event_id` inside it, which room version 11 has no such field for and Synapse refuses as
+`400 Invalid event JSON`; a `/v1/invite` fallback that ran after *any* failure and reported its
+`Missing params: ['type','depth']` in place of the refusal that had actually happened; and a
+`/v2/send_join` that sent no `auth_chain` once it trimmed the member list, so Synapse dropped all ten
+events of the real join for want of the room's create event and then answered its client with a 500 of its
+own. FINDINGS.md, "What a peer is handed has to be valid for the room's version", and
+`tests/federation/wireshape_test.go`, which reads the bytes a peer receives and was seen red against each
+fix reverted one at a time. A room whose invite is stuck needs no repair: inviting the same person again
+writes a fresh invite and ships it again, because a refused push never changed the local membership.
 
 **What a call still needs** is the one gate this repository cannot pass: M1 — two accounts, one
 browser each, real Element Call against the real SFU, audio both ways, a late joiner seeing the person
@@ -369,6 +384,19 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       either way (this Complement gates nothing on `/versions`), which is exactly why nobody has
       been forced to check (2026-11-18).
 - [x] The `/messages` chunk of a departed `joined` room — the check that was missing is the token rule above: from the token synced at the moment of leaving, a page of three is Bob's own leave and the two messages before it, and the same token walked forward is empty (`TestDepartedMemberReadsTheWindowTheyLeftIn`, 2026-12-04). The upstream name stays in `deploy/complement/blocked-csapi.txt` until a hand-run of the suite says so; nothing runs it automatically since CI stopped paying for it.
+- [x] **An invitation that never arrived, and a join that answered 500.** Closed 2026-12-05 in v0.2.34:
+      three faults found by inviting a real user on a real Synapse, described in FINDINGS.md. What they
+      have in common is that every one of them was invisible from this repository's two suites, because
+      both ends of `tests/federation` are the same forgiving server and Complement's invite tests speak
+      between Synapse servers. Hence the new habit: assert the bytes a peer is handed.
+- [ ] **Audit the outbound federation surface the way the invite was found.** `transportPDU` is now
+      confirmed to sit on every path that hands a stored event to a peer (`/send`, `/state`, `/event_auth`,
+      invites, join state), and the endpoints that owe a chain carry one — but that was established by
+      grepping call sites, not by measuring a strict peer. The invitations worth taking: a second Lattice
+      and a Synapse in one lab, one room per join rule, and a check on both sides after every endpoint in
+      `internal/api/federation.go` has been exercised. What it would catch is the class rather than a
+      named bug: a field this server stores and must not send, a list a peer needs and this server thinks
+      optional.
 - [ ] `TestMessagesOverFederation`: **backfill what a late joiner never had.** The pagination walk
       finishes since 2026-11-18 and finds the room's early history missing, which is a peer read
       this server does not make: a member who joined after the events were written is entitled to
