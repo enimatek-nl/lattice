@@ -3247,3 +3247,34 @@ onthoofden van een gesprek dat de kamer wél toestaat.
 identiteiten op twee wijzen uit voor één LiveKit-kamer, en `m.rtc.member` wordt door geen van beide
 geschreven. Zolang dat zo is, leunt een Lattice-bel op de legacy-vorm; de sprong naar
 `m.rtc.member` is iets voor de clients (matrix-js-sdk en rust-sdk), en de poort is er al klaar voor.
+
+## Findings of 2026-12-05, laatst — een kamer die elders leeft, moet *gevraagd* worden
+
+`GET /_matrix/federation/v1/backfill/{roomId}` stond in deze repository als eindpunt genoteerd en was
+getest, en toch was „omhoog scrollen in een gefedereerde kamer" leeg. De les is dat een **beantwoord**
+eindpunt geen bewijs is dat je het ook **vraagt**: `/send_join` geeft de *state* van een kamer mee (leden,
+regels, naam) en niet haar *verleden*, en niets in deze server vroeg een peer ooit om ouder nieuws.
+
+Drie dingen die bij het bouwen zijn gemeten en hier blijven:
+
+- **`TopoPos` zet een aangereikt verleden netjes ónder ons eigen nieuws.** De positie is „één hoger dan
+  de hoogste positie die we onder haar ouders houden", en anders de *beweerde* depth. Een backfill van
+  events met depth 6..9 krijgt dus posities onder onze eigen events (die geteld zijn, in de honderden),
+  en een client die terugblaadt ziet zijn eigen join bovenop de geschiedenis — zoals het hoort. Dit is
+  precies de reden dat de volgorde op de teller leunt en niet op aankomsttijd: een peer reikt een
+  verleden *achterstevoren* aan.
+- **een backfill mag geen *outlier* worden.** `hiddenFromTimeline` filtert `not_in_timeline` uit elke
+  timeline-lezing; een backfill die als outlier wordt weggezet, is voor de client verdwenen. Synapse
+  zet ze wél als outliers weg, en heeft andere leespaden. Kies hier voor „gewone events", want dit zijn
+  geschiedenis van de kamer voor degene die pas nu lid is.
+- **bladeren (`forward_extremities`) pensioneren werkt in één richting.** Een rij wordt verwijderd door
+  de schrijfpoging die haar aanhaalt. Een backfill schrijft het *aangehaalde* event ná de aanhaler (ons
+  join-event bestond al), dus blijft er één blad per tak over — en het volgende lokale bericht citeert
+  ze allemaal, wat elke partner in een vork placements gedwongen. Na een gelukte vulling dus de
+  per-kamer-reparatie (`RepairRoomGraphLeaves`) draaien. Herhaal dit bij elke nieuwe weg die events
+  *onder* bestaande events schrijft.
+
+**Negatieven onthouden, maar kort.** Een peer die niets ouders noemt, wordt een uur geloofd (per
+peer·kamer, in het geheugen). Duurzaam opslaan zou betekenen dat het negatieve bericht ongeldig wordt
+zodra de kamer op die peer groeit — precies het feit dat deze server niet kan zien. Een vergeten entry
+kost één verzoek; een vergeten *positief* bericht kost niets.

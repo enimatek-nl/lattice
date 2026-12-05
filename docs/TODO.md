@@ -170,6 +170,42 @@ dragen over een deploy heen. Eerder was ook al het idee om kloppen op níét-ged
 `/sfu/match`) als eigen rij met status *refused* te zetten: een client die daar nog aanklopt is het
 sterkste argument in het RTC-gesprek, en nu verdwijnt dat in de 404-afhandeling.
 
+### Zesde deel, nog een — een laat-joined persoon vraagt nu om de kamer die hij miste
+
+Op de vraag wat een testpubliek als eerste raakt noemde de meting „omhoog scrollen in een gefedereerde
+kamer is leeg". Oorzaak: `GET /_matrix/federation/v1/backfill/{roomId}` was hier een eindpunt dat
+*beantwoord* werd en nooit *gevraagd* — `/send_join` geeft de state van een kamer mee, niet haar
+verleden. Wie later binnenkomt, leest daarom zijn eigen join-event boven een stilte.
+
+**Wat gebouwd is** (`internal/service/fedbackfill.go`, 505 tests, `golangci-lint` 0 issues): een
+achterwaartse pagina die lokaal uitgelopen is, vraagt maximaal twee servers die de kamer delen,
+gefromd op het oudste event dat deze server zelf houdt. Wat terugkomt gaat door dezelfde
+ontvangstcontroles als een event dat hier werd binnengeduwd (een peer kan geen verzonnen of verkeerd
+gehasht event witwassen door een antwoord op een vraag die wij stelden), wordt oudst-eerst opgeslagen,
+en wordt ná de vulling opnieuw gelezen zodat de cliënt de langste pagina krijgt die nu kan.
+
+Drie dingen die het *niet* doet, en waarom:
+- **niet vragen als we het begin houden**: een server die de `m.room.create` van een kamer heeft, heeft
+  haar begin; iedereen die dan toch wordt gevraagd, wordt om niets gevraagd.
+- **niet de tegenwoordigheid van de kamer verplaatsen**: een backfill mag de bladeren
+  (`forward_extremities`) niet laten groeien. Een blad wordt gepensioneerd door de *schrijfpoging die
+  het aanhaalt* — en hier is die volgorde omgekeerd: ons eigen join-event (eerst geschreven) haalt een
+  event aan dat nu pas wordt geschreven. Zonder reparatie eindig je met een blad per backfill-tak en
+  bouwt het volgende bericht van deze server op al die bladeren, wat elke partner in een vork moet
+  plaatsen. De reparatie is dezelfde die bij het opstarten voor álle kamers wordt gedaan, nu per kamer
+  na een gelukte vulling. Rood gezien tegen een build zonder.
+- **geen kennisgevingen**: die zitten in het bezorgpad, niet hier — iemand die een kamer binnenkomt
+  mag geen honderd knocks krijgen voor gesprekken die vorig jaar eindigden.
+
+Negatieve antwoorden worden een uur geloofd (per peer per kamer, in het geheugen): een client die naar
+de bodem van een kamer bladeren vraagt dezelfde vraag per pagina, en een vergeten entry kost één
+verzoek terwijl een duurzaam negatief bericht elke keer dat de kamer op die peer groeit ongeldig zou
+moeten worden — precies het feit dat deze server niet kan zien.
+
+**Wat er nog niet is:** `get_missing_events` blijft de andere vraag (het gat *tussen* twee punten);
+deze vulling loopt vanaf ons oudste event achterover. Een kamernaam- of tijd-sprong
+(`timestamp_to_event`) wordt wél beantwoord maar nog niet gevraagd.
+
 
 ---
 
@@ -557,7 +593,7 @@ were labelled "not triaged" were each run **alone** and read on 2026-11-20 (the 
 | `TestRoomImageRoundtrip` | media: URL previews / `POST /_matrix/media/v1/report` and the roundtrip the case asserts |
 | `TestPowerLevels` | power-level corner the case pushes on |
 | `TestLeftRoomFixture` | **answered 2026-12-04** — the one check away was the `/messages` chunk of a departed `joined`-visibility room, and it was the token rule: a backward walk now starts *at* the event its token names, so the page carries the reader's own leave and the two messages before it, while the same token walked forward stays empty. It waits on a hand-run of the suite to leave this table, since CI no longer runs Complement |
-| `TestMessagesOverFederation` | **backfill for a late joiner**: the walk now finishes and the early history is simply not on the server — the queue's "gap filling both ways" line, one floor down |
+| `TestMessagesOverFederation` | **answered 2026-12-05**: the walk finished and the early history was not on the server, because a backward page that ran out locally never asked a peer for it. `/backfill` is now asked as well as answered (`internal/service/fedbackfill.go`), and a late joiner's page grows into the room's past. It waits on a hand-run of the suite to leave this table, since CI no longer runs Complement |
 | `TestUrlPreview` | `GET /_matrix/media/v1/preview_url` (and the report endpoint the roundtrip test also wants) |
 | `TestUploadKey` | three corners, measured on a live server 2026-11-20: `/keys/upload` answers **200** to a `device_keys` object without the required `algorithms`/`keys`/`signatures` (want 400 `M_BAD_JSON`) and **200** to one whose `user_id` names a different user (want 400); and `/keys/query` answers `{"device_keys":{}}` where the case wants the queried user present as an empty object. **All three are answered since 2026-12-04, and the upstream suite said so the same day**: `TestUploadKey` passes in Complement's job (run 47337726714), so the name left `deploy/complement/blocked-csapi.txt` and runs in the blocking regression job on every commit. The two refusal cases are blacklisted on Synapse and Dendrite, so it is Lattice's own conformance rather than a shared behaviour |
 | `TestSync`, `TestMembersLocal`, `TestPresenceSyncDifferentRooms` | `TestPresence`'s decision seen from `/sync`: `presence.events` is empty or absent, so a checker that waits to watch someone come online never fires. All three fail **alone** (2026-11-20), which retires the 2026-11-04 note that `TestSync` passes on its own |
@@ -629,11 +665,17 @@ unlock. `- [x]` marks what this plan has already closed, with the step that did 
       `internal/api/federation.go` has been exercised. What it would catch is the class rather than a
       named bug: a field this server stores and must not send, a list a peer needs and this server thinks
       optional.
-- [ ] `TestMessagesOverFederation`: **backfill what a late joiner never had.** The pagination walk
-      finishes since 2026-11-18 and finds the room's early history missing, which is a peer read
-      this server does not make: a member who joined after the events were written is entitled to
-      them under `shared`, and nothing asks a peer for them. Same family as the gap-filling line
-      below, one floor down (queue C).
+- [x] **`TestMessagesOverFederation`: a late joiner now asks for the history it missed.** Closed
+      2026-12-05. The pagination walk has finished since 2026-11-18 and what it found was an empty
+      past, because `GET /backfill` was an endpoint this server *answered* and never *asked*:
+      `/send_join` hands over a room's state and not its past, so a member who joined after the
+      events were written read their own join event above a silence. `internal/service/fedbackfill.go`
+      is the asking — a backward page that ran out locally asks up to two servers that share the
+      room, from the oldest event this server holds, and puts what it can judge into the room oldest
+      first. It does not ask a room whose `m.room.create` this server holds (nobody has older), it
+      believes a peer that named nothing older for an hour, and what arrives goes through the same
+      receipt checks as an event that was pushed here. The name stays in the Complement red list
+      until a hand-run says so, since CI does not run that suite.
 - [x] **The table of graph leaves had drifted so far that every message this server sent forked the
       room again.** Closed 2026-11-29. `forward_extremities` is the set a new event cites in its
       `prev_events`, and it is only ever added to: a row is retired when a later event cites it

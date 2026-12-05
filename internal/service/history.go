@@ -97,6 +97,24 @@ func (s *Service) History(ctx context.Context, params HistoryParams) (*HistoryRe
 		beyond = events[limit]
 		events = events[:limit]
 	}
+	// A backward page that ran out is a question about two different facts, and this server can
+	// only tell them apart by looking: either it holds the room's beginning, or it joined a room
+	// that lives elsewhere and its beginning is on a peer. The second is the case a client feels
+	// - their own join event above a silence they cannot scroll past - and the only answer is to
+	// ask. Anything older that lands is read again here, so the page the client gets is the
+	// longest one this server can now make; a fill that returned nothing leaves the page exactly
+	// as it was, because a room no peer can supply history for is still a room worth reading.
+	if !hasMore && dir == "b" && s.fillHistoryFromPeers(ctx, params.RoomID) > 0 {
+		events, err = s.db.EventRepo.History(params.RoomID, from, dir, limit+1, notBefore, true)
+		if err != nil {
+			return nil, matrix.ErrInternal(err)
+		}
+		hasMore = len(events) > limit
+		if hasMore {
+			beyond = events[limit]
+			events = events[:limit]
+		}
+	}
 	// MSC2675: which events of the window the user may see depends on when they were in the
 	// room. The page's cursors stay those of the window that was walked, filtered or not, so
 	// a client paging on never lands on a position it was never told about.
