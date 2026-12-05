@@ -389,9 +389,13 @@ federation failure reads as a protocol failure rather than a certificate one.
 ## Run of 2026-12-05: the whole suite, and what a green tick had been hiding
 
 A `workflow_dispatch` of `ci.yml` with `suites: csapi fed` and `run` left blank is now an honest
-question, and the first honest answer says **csapi 88 green, 16 red, 2 skipped of 106** and **fed 76
-green, 15 red of 91** (run 47566817738, suite `e3fcff1`, commit `814630b`, 206 s). The client-API
-package has climbed from the 84 of v0.2.18; the server-server package has not moved since 2026-11-20.
+question. Asked at `814630b` it said **csapi 88 green, 16 red, 2 skipped of 106** and **fed 76 green,
+15 red of 91** (run 47566817738, suite `e3fcff1`, 206 s); asked again at `33bca47`, after the backfill
+fixes below, it says **csapi 89 green, 15 red, 2 skipped** and **fed 76 green, 15 red** (run 47571529363,
+219 s). The name that moved is **`TestMessagesOverFederation`: red for as long as this file has existed,
+green now** — a late joiner walks a room of twenty and a room of three hundred. The client-API package
+has climbed from the 84 of v0.2.18; the server-server package has not moved since 2026-11-20, and its
+fifteen are the fifteen this file names.
 
 The run itself needed fixing first. The dispatch of 20:33 reported **`completed success`** for
 `fed 0 green, 0 red, 0 skipped (0 results, exit 0)`: nothing was deployed, nothing ran, and the badge
