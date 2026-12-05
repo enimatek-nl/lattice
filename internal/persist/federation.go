@@ -299,6 +299,16 @@ type OutboxRepo interface {
 	// PDU that could not be delivered for a day is a PDU the rest of the room has
 	// moved past, and it can be fetched through the room's graph instead.
 	Prune(beforeTS int64) (int64, error)
+	// HealBackoffs moves the retry time of every outstanding transaction scheduled further
+	// ahead than `ceilingMS` back to `now`, and reports how many were moved.
+	//
+	// A wait longer than the sender's own ceiling is not a wait that rule chose. This server
+	// inherited transactions from a version whose jitter was drawn in one unit and subtracted
+	// in another, which put the next attempt hours or years away: the destination slept, and
+	// every room sharing it slept with it. Nothing shorter than this repairs what such a row
+	// left behind, because a retry time that far out is never reached by the loop that would
+	// have corrected it.
+	HealBackoffs(now, ceilingMS int64) (int64, error)
 }
 
 // OutboxRepoImpl is the GORM backed OutboxRepo.
@@ -345,7 +355,12 @@ func (r *OutboxRepoImpl) DueDestinations(now int64, limit int) ([]string, error)
 	q := r.db.Model(&OutboxItem{}).
 		Joins("LEFT JOIN outbound_txns ON outbound_txns.destination = outbox_items.destination").
 		Where("outbox_items.destination <> ''").
-		Where("outbound_txns.id IS NULL OR outbound_txns.next_try <= ?", now).
+		// Work that has never been on the wire is due now, whatever an older transaction of
+		// the same destination is doing. A backoff is a promise about the attempt that failed
+		// - "ask about these bytes again later" - and not a reason to hold a message written
+		// five minutes ago: a peer that refused one batch spent the afternoon refusing it,
+		// while rooms with new things to say waited behind it for nothing.
+		Where("outbound_txns.id IS NULL OR outbound_txns.next_try <= ? OR outbox_items.created_ts > outbound_txns.created", now).
 		Group("outbox_items.destination").
 		Order(clause.OrderByColumn{Column: clause.Column{Raw: true, Name: "sum(case when outbox_items.kind = 'pdu' then 1 else 0 end)"}, Desc: true}).
 		Order("min(outbox_items.created_ts) asc")
@@ -472,6 +487,13 @@ func (r *OutboxRepoImpl) Count() (int64, error) {
 }
 
 // Prune implements [OutboxRepo].
+// HealBackoffs implements [OutboxRepo].
+func (r *OutboxRepoImpl) HealBackoffs(now, ceilingMS int64) (int64, error) {
+	result := r.db.Model(&OutboundTxn{}).Where("next_try > ?", now+ceilingMS).
+		UpdateColumn("next_try", now)
+	return result.RowsAffected, result.Error
+}
+
 func (r *OutboxRepoImpl) Prune(beforeTS int64) (int64, error) {
 	result := r.db.Where("created_ts < ?", beforeTS).Unscoped().Delete(&OutboxItem{})
 	return result.RowsAffected, result.Error

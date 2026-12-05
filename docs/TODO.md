@@ -15,6 +15,35 @@ this stays readable.
 | [MIGRATE.md](MIGRATE.md) | the runbook for that move: the consistent copy, one account first, `-verify` as the exit code, the cutover order, the pepper's life, rollback, and what does not come with the person |
 | [coverage.md](coverage.md), [coverage-comparison.md](coverage-comparison.md), [spec-coverage.md](spec-coverage.md) | coverage area by area, ours; the Rust reference's document; and a reading of the two against each other |
 
+## Handover of 2026-12-05 (derde deel) — de federatie-queue stond stil
+
+Uit het veld: een uitnodiging kwam aan, het kanaal verscheen onversleuteld bij de ontvanger, en
+berichtjes haalden de andere server niet. De oorzaak was geen ontbrekend eindpunt maar de wachtrij
+zelf, en het is in tweeën gefixt (release 0.2.35 en 0.2.36):
+
+- **Een `m.device_list_update` zonder `device_id`** bestond niet in de specificatie (`Required: true`)
+  en Synapse leest die sleutel als eerste: `KeyError: 'device_id'`, een 500 op de hele transactie.
+  Hij werd.queueerd voor een gebruiker zonder apparaten — een CLI-account, een geïmporteerde
+  account zonder sessies. Zo'n lijst is niets te melden; `queueDeviceListForPeers` weigert hem nu.
+- **Een geweigerde transactie betaalt de ephemeral helft, niet de events.** `peerRefusedTheBytes`
+  maakt weigering (de peer las het) van afwezigheid (vervoersfout, 501/502/503/504) onderscheiden;
+  bij een weigering gaan de EDU's weg (`DropEphemeral`), blijven de events staan, en gaat de
+  volgende poging zonder de vergiftring weg.
+- **Een backoff gold voor nieuw werk.** `DueDestinations` liet een bestemming totaal niet meer door
+  zolang `next_try` in de toekomst lag — ook voor events die erna geschreven waren. De vraag is nu
+  of een item ooit op het network is geweest (`outbox_items.created_ts > outbound_txns.created`).
+- **Een `next_try` buiten het eigen plafond is geen keuze van deze server.** `HealBackoffs` zet bij
+  het opstarten alles wat verder dan tien minuten in de toekomst staat weer Suitable; de live
+  server had transacties met `retried in 20480000ms` (bijna zes uur) uit een eerdere jitter-bug.
+
+Bewijs staat in `tests/federation/ephemeral_test.go`; elke regel was eerst rood gezien.
+**Wat er nog open is voor dit verhaal:** de ontvanger moet zijn apparaatlijst van onze gebruikers
+opvragen (`/user/devices/{userId}`) om de updates die hij nooit kreeg te herstellen, en een
+uitnodiging die door een peer geweigerd wordt, is nog steeds onzichtbaar voor de uitnodiger — dat
+staat als eigen regel in wachtrij A.
+
+---
+
 ## Handover of 2026-12-05 — calling is in, and what a call still needs
 
 Read this first, then the queue below. The 2026-12-04 handover further down keeps the numbers it

@@ -31,8 +31,11 @@ import (
 // into a denial of service that this server is administering, and retrying slower than the
 // ceiling means a recovered peer sits idle for minutes after it comes back.
 const (
-	outboxRetryFloor   = 5 * time.Second
-	outboxRetryCeiling = 10 * time.Minute
+	outboxRetryFloor = 5 * time.Second
+	// OutboxRetryCeiling is the longest wait this server chooses before asking a peer again -
+	// and so the number the queue is measured against at startup: a transaction scheduled out
+	// beyond it was put there by something other than the rule below.
+	OutboxRetryCeiling = 10 * time.Minute
 	// outboxAttemptTimeout bounds one attempt at a transaction. It is shorter than the transport's
 	// request timeout on purpose: a peer that is silent rather than refusing still costs a slot,
 	// and the queue is meant to come back to it soon rather than after one long wait.
@@ -763,9 +766,6 @@ func (s *Service) flushDestination(ctx context.Context, transport *federation.Tr
 	return s.attemptTransaction(attemptCtx, transport, txn)
 }
 
-// attemptTransaction puts one transaction on the wire, and records either the answer or
-// the next attempt. The bytes of a retry are the bytes of the first attempt, which is
-// what lets the receiver's transaction log do its job.
 // peerRefusedTheBytes reports that a peer took the transaction in, looked at it, and said no -
 // which is not the same thing as a peer that is not there.
 //
@@ -787,6 +787,11 @@ func peerRefusedTheBytes(err error) bool {
 	return peerErr.Status >= http.StatusBadRequest
 }
 
+// attemptTransaction puts one transaction on the wire and records either the answer or the next
+// attempt.
+//
+// The bytes of a retry are the bytes of the first attempt, which is what lets the receiver's
+// transaction log answer a duplicate with the answer it gave before.
 func (s *Service) attemptTransaction(ctx context.Context, transport *federation.Transport, txn *persist.OutboundTxn) (int, error) {
 	body, err := matrix.DecodeCanonical([]byte(txn.Payload))
 	if err != nil {
@@ -884,11 +889,11 @@ func (s *Service) attemptTransaction(ctx context.Context, transport *federation.
 // occupied every slot - so a message for a server that was alive was never sent.
 func OutboxRetryDelay(tries int) time.Duration {
 	delay := outboxRetryFloor
-	for i := 0; i < tries && delay < outboxRetryCeiling; i++ {
+	for i := 0; i < tries && delay < OutboxRetryCeiling; i++ {
 		delay *= 2
 	}
-	if delay > outboxRetryCeiling {
-		delay = outboxRetryCeiling
+	if delay > OutboxRetryCeiling {
+		delay = OutboxRetryCeiling
 	}
 	if jitter := delay / 4; jitter > 0 {
 		if n, err := rand.Int(rand.Reader, big.NewInt(int64(jitter))); err == nil {

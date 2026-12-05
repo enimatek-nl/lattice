@@ -20,8 +20,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
+	"github.com/enimatek-nl/lattice/internal/service"
 )
 
 // TestDeviceListUpdateNamesTheDeviceItUpdates pins what a peer is told about a device list.
@@ -188,4 +190,79 @@ func deviceListUpdates(t *testing.T, listened *wire) []matrix.Object {
 		}
 	}
 	return out
+}
+
+// TestANewEventIsNotHeldByTheBackoffOfAnOlderTransaction is the second half of what a day of
+// refusals costs.
+//
+// The peer fails once, the sender backs off as asked, and while it waits a user writes something
+// new. That new event has never been on the wire: the backoff is a promise about the bytes that
+// failed, and keeping a message waiting on it means a room stops working because of a transaction
+// it is not even part of.
+func TestANewEventIsNotHeldByTheBackoffOfAnOlderTransaction(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "hunter2")
+	bob := two.register("bob", "hunter2")
+	roomID := shareRoomByJoin(t, one, two, alice, bob)
+	flush(t, one)
+
+	c.blackout(serverTwo)
+	before := one.send(alice, roomID, "written while the peer was down")
+	flush(t, one)
+	c.restore(serverTwo)
+	after := one.send(alice, roomID, "written after the peer came back")
+
+	// Two passes: the first is the retry the backoff was about, the second carries what is new.
+	flush(t, one)
+	flush(t, one)
+
+	for _, eventID := range []string{before, after} {
+		if _, err := two.db.EventRepo.Get(eventID); err != nil {
+			t.Errorf("%s never received %s: the destination was held by a backoff instead of "+
+				"being asked about work it has never seen", serverTwo, eventID)
+		}
+	}
+}
+
+// TestAQueueStrandedPastItsOwnCeilingIsDueAgain is about the backlog a repair does not undo.
+//
+// A retry time further out than the sender's ceiling cannot have come from the rule that sets it.
+// Rows like that - left behind by a version that drew its jitter in one unit and subtracted it in
+// another - sleep for hours or years, and the loop that would have corrected them is the one that
+// never runs while they sleep. Saying so at startup is the only way a room recovers on its own.
+func TestAQueueStrandedPastItsOwnCeilingIsDueAgain(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "hunter2")
+	bob := two.register("bob", "hunter2")
+
+	c.blackout(serverTwo)
+	sendToDevice(t, one, alice, matrix.TypeRoomKey, "stranded-1", map[string]map[string]any{
+		bob.UserID: {bob.DeviceID: matrix.Object{"session_id": "sess-stranded"}},
+	})
+	flush(t, one)
+	txn, err := one.db.OutboxRepo.Outstanding(serverTwo)
+	if err != nil {
+		t.Fatalf("%s has no transaction in flight: %v", serverOne, err)
+	}
+	// The state an old version left behind: a next attempt in the year after this one.
+	stranded := txn.NextTry + 365*24*3600*1000
+	if err := one.db.OutboxRepo.Retry(serverTwo, txn.TxnID, stranded, "left by an older server"); err != nil {
+		t.Fatalf("stranding the transaction: %v", err)
+	}
+
+	c.restore(serverTwo)
+	healed, err := one.db.OutboxRepo.HealBackoffs(time.Now().UnixMilli(), service.OutboxRetryCeiling.Milliseconds())
+	if err != nil {
+		t.Fatalf("healing the queue: %v", err)
+	}
+	if healed != 1 {
+		t.Fatalf("healing the queue moved %d transaction(s), want 1", healed)
+	}
+	flush(t, one)
+	if count, err := two.db.ToDeviceRepo.Count(); err != nil || count != 1 {
+		t.Errorf("%s holds %d to-device message(s) after the queue was healed, want 1 (err %v)",
+			serverTwo, count, err)
+	}
 }

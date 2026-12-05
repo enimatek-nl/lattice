@@ -346,6 +346,18 @@ func main() {
 	if waiting, err := db.OutboxRepo.Count(); err == nil && waiting > 0 {
 		log.Printf("federation: %d queued transaction(s) from an earlier run are waiting for peers", waiting)
 	}
+	// A retry time further out than this server's own ceiling was not chosen by the rule that
+	// sets it, and a row like that keeps a destination asleep long after the peer forgot why it
+	// was refusing. The ceiling compared against is the sender's own, so this only ever touches
+	// waits that server would not have picked for itself - and a queue repaired here is a room
+	// that starts receiving again without an operator having to notice.
+	if healed, err := db.OutboxRepo.HealBackoffs(time.Now().UnixMilli(),
+		service.OutboxRetryCeiling.Milliseconds()); err != nil {
+		log.Printf("federation: could not heal the retry times in the queue: %v", err)
+	} else if healed > 0 {
+		log.Printf("federation: %d transaction(s) were scheduled past this server's own retry "+
+			"ceiling, which no rule of ours would do; they are due again", healed)
+	}
 	// The reconcile pass is what keeps an SFU and a room in step when a webhook was lost - which
 	// is not exceptional, because LiveKit delivers webhooks at most once and to whoever was
 	// listening. It costs nothing when calling is off: the loop does not start.
