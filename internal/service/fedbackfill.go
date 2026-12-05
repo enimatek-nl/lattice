@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -149,12 +150,14 @@ func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
 	if transport == nil {
 		return 0 // federation off: there is nobody to ask
 	}
-	oldest, holdTheBeginning, err := s.oldestHeldEvent(ctx, roomID)
-	if err != nil {
-		log.Printf("federation: where this server's knowledge of %s begins could not be read: %v", roomID, err)
-		return 0
-	}
-	if holdTheBeginning {
+	// Where our knowledge ends, named from the far side. A late joiner holds the room's
+	// `m.room.create` - the state a join hands over includes it - and "we hold the create event"
+	// says nothing at all about whether we hold the room's messages. The honest question is which
+	// parents our own events cite that we were never given: an edge into the unknown is the one
+	// thing that proves older events exist somewhere, and the id on the far end of that edge is
+	// exactly what a peer can walk back from.
+	frontier := s.backfillFrontier(ctx, roomID)
+	if len(frontier) == 0 {
 		return 0
 	}
 	peers, err := s.destinationsOfRoom(ctx, roomID)
@@ -183,15 +186,25 @@ func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
 			continue
 		}
 		asked++
-		held, why := s.askBackfill(ctx, transport, peer, roomID, version, oldest.EventID)
+		held, why := s.askBackfill(ctx, transport, peer, roomID, version, frontier[0])
 		if why != "" {
-			log.Printf("federation: asking %s for the history of %s before %s: %s", peer, roomID, oldest.EventID, why)
+			log.Printf("federation: asking %s for the history of %s before %s: %s", peer, roomID, frontier[0], why)
 		}
 		if held == 0 {
 			markPeerQuiet(roomID, peer)
 			continue
 		}
 		applied += held
+		// The event this walk was named is not part of the answer - a peer walking back from it
+		// hands over what is behind it, not it - and for a late joiner that event is the newest
+		// thing the room said before the join. Without it the timeline stops one short and the
+		// client sees its own join cite an event that is still missing. Fetching the named holes by
+		// id is what the gap-filling path already does for a chunked get_missing_events answer, and
+		// it is the same question here.
+		if closed := s.closeNamedHoles(ctx, version, peer, roomID); closed > 0 {
+			applied += closed
+			log.Printf("federation: %d named hole(s) of %s fetched by id after its backfill", closed, roomID)
+		}
 	}
 	if applied > 0 {
 		backfillHeld.Add(int64(applied))
@@ -206,43 +219,42 @@ func (s *Service) fillHistoryFromPeers(ctx context.Context, roomID string) int {
 		} else if dropped > 0 {
 			log.Printf("federation: %d leaf row(s) of %s were retired by the history that arrived under them", dropped, roomID)
 		}
-		log.Printf("federation: %d older event(s) of %s taken in from a peer, below %s", applied, roomID, oldest.EventID)
+		log.Printf("federation: %d older event(s) of %s taken in from a peer, behind %s", applied, roomID, frontier[0])
 	}
 	return applied
 }
 
-// oldestHeldEvent returns the oldest event this server holds of a room, and whether that event
-// is the room's beginning: no parents to walk back from means no server has anything older to
-// hand over, which is the difference between a late joiner and the server that made the room.
+// backfillFrontier names the events this server's knowledge of a room ends at, read from the far
+// side: parents that our own held events cite and this server was never given.
 //
-// The read is the room's own walk forwards from nothing, one row: that is the graph's oldest
-// event rather than the oldest this server happened to receive first.
-func (s *Service) oldestHeldEvent(ctx context.Context, roomID string) (*persist.Event, bool, error) {
+// Both ends of what this server holds are scanned, and for different reasons. The newest end is
+// where a join left the gap - the join event cites the room's end at the moment of joining, an event
+// this server holds nothing of - and that is the question a client paging back from the present asks.
+// The oldest end is where the answer to the first question will leave the next one: after a fill, the
+// room's oldest row on this server is a peer's event whose own parents were not part of the answer,
+// and paging further means walking from there.
+//
+// Empty means there is nothing to ask: our graph is closed, every parent we cite is held, and any
+// history a peer has that we lack is not behind anything we have.
+func (s *Service) backfillFrontier(ctx context.Context, roomID string) []string {
 	if err := ctx.Err(); err != nil {
-		return nil, false, matrix.ErrInternal(err)
+		return nil
 	}
-	rows, err := s.db.EventRepo.History(roomID, 0, "f", 1, 0, false)
+	frontier := s.holeEdges(ctx, roomID)
+	oldest, err := s.db.EventRepo.History(roomID, 0, "f", gapFillScan, 0, true)
 	if err != nil {
-		return nil, false, matrix.ErrInternal(err)
+		return frontier
 	}
-	if len(rows) == 0 {
-		return nil, true, nil // nothing held at all: there is no walk to fill from
+	names := make([]string, 0, len(oldest))
+	for _, row := range oldest {
+		names = append(names, row.PrevEventIDs()...)
 	}
-	oldest := rows[0]
-	if oldest.Depth == 0 || oldest.Type == matrix.TypeCreate {
-		return oldest, true, nil
+	for _, id := range s.unheld(names) {
+		if !slices.Contains(frontier, id) {
+			frontier = append(frontier, id)
+		}
 	}
-	// An event whose parents this server does not hold is a gap, not a beginning. The distinction
-	// is worth the lookup: a late joiner's oldest event is precisely the event whose parents are
-	// missing, and calling that a beginning is how the history stays missing.
-	if parents := storedIDsOf(oldest.PrevEvents); len(parents) == 0 {
-		return oldest, true, nil
-	}
-	held, err := s.db.EventRepo.ListByIDs(storedIDsOf(oldest.PrevEvents))
-	if err != nil {
-		return nil, false, matrix.ErrInternal(err)
-	}
-	return oldest, len(held) == len(storedIDsOf(oldest.PrevEvents)), nil
+	return frontier
 }
 
 // askBackfill asks one server for events older than `since` and keeps the ones this room can
