@@ -294,9 +294,15 @@ func (c *LiveKitConfig) joinToken(identity, room string, canPublish bool, now ti
 	return c.sign(claims)
 }
 
-// apiToken signs a token for the SFU's own RoomService API: Lattice asking the SFU to
-// create a room, list its participants or remove one. The grant is the room plus
-// RoomAdmin, and nothing else.
+// apiToken signs a token for the SFU's own RoomService API: Lattice asking the SFU to create a
+// room, list its participants or remove one. It carries two grants, and a live SFU is what said so:
+// `roomAdmin` alone is refused the right to create a room, and `roomCreate` alone is refused the
+// right to list or remove in it. Neither is enough on its own, and both belong together in one
+// token because one token request creates the room and a later one on the same call clears it.
+//
+// `roomCreate` is the grant MSC4195 forbids in a *client* token, because it doubles as the right to
+// delete any room. That prohibition is about the token that leaves this process; this one never
+// does, which is exactly why the two are separate functions rather than one with a flag.
 func (c *LiveKitConfig) apiToken(room string, now time.Time) (string, error) {
 	claims := liveKitClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -304,7 +310,7 @@ func (c *LiveKitConfig) apiToken(room string, now time.Time) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute)),
 		},
-		Video: liveKitVideoGrant{Room: room, RoomAdmin: true},
+		Video: liveKitVideoGrant{Room: room, RoomAdmin: true, RoomCreate: true},
 	}
 	return c.sign(claims)
 }

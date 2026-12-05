@@ -12,6 +12,7 @@ package compat
 // MSC4143, MSC4195 and MSC4354 are the specifications this file works through.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -47,6 +48,15 @@ type fakeSFU struct {
 	requests int
 	// failCreate makes CreateRoom refuse, which is how a test says "the SFU is down".
 	failCreate bool
+	// apiGrants records the `video` grant of the token each call arrived with, which is the only
+	// way to see what Lattice signed for itself: a live SFU refuses to create a room on a token
+	// carrying `roomAdmin` alone, so a grant that quietly narrows turns into 401s in production.
+	apiGrants []map[string]any
+	// participants is who the SFU says is connected, for the reconcile pass.
+	participants []string
+	// absentIdentities are refused with the answer a live LiveKit gives for somebody who is not
+	// there: HTTP 404 and {"code":"not_found"}.
+	absentIdentities []string
 }
 
 func newFakeSFU(t *testing.T) *fakeSFU {
@@ -64,6 +74,11 @@ func newFakeSFU(t *testing.T) *fakeSFU {
 			_, _ = w.Write([]byte(`{"code":"unauthenticated","msg":"no token"}`))
 			return
 		}
+		if grant := liveKitGrantOf(r.Header.Get("Authorization")); grant != nil {
+			fake.mu.Lock()
+			fake.apiGrants = append(fake.apiGrants, grant)
+			fake.mu.Unlock()
+		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/CreateRoom"):
 			name, _ := body["name"].(string)
@@ -80,10 +95,30 @@ func newFakeSFU(t *testing.T) *fakeSFU {
 			identity, _ := body["identity"].(string)
 			fake.mu.Lock()
 			fake.removed = append(fake.removed, identity)
+			absent := false
+			for _, known := range fake.absentIdentities {
+				if known == identity {
+					absent = true
+				}
+			}
 			fake.mu.Unlock()
+			if absent {
+				// Measured against a live LiveKit, which says `not_found` rather than the
+				// `participant_not_found` a guess would have written.
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"code":"not_found","msg":"participant does not exist"}`))
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 		case strings.HasSuffix(r.URL.Path, "/ListParticipants"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"participants": []any{}})
+			fake.mu.Lock()
+			participants := append([]string(nil), fake.participants...)
+			fake.mu.Unlock()
+			entries := make([]any, 0, len(participants))
+			for _, identity := range participants {
+				entries = append(entries, map[string]any{"identity": identity})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"participants": entries})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"code":"not_found","msg":"no such method"}`))
@@ -91,6 +126,27 @@ func newFakeSFU(t *testing.T) *fakeSFU {
 	}))
 	t.Cleanup(fake.server.Close)
 	return fake
+}
+
+// liveKitGrantOf reads the `video` claim out of a bearer token without checking its signature -
+// the stand-in SFU is not a verifier, and what a test wants is the set of grants.
+func liveKitGrantOf(authorization string) map[string]any {
+	token := strings.TrimPrefix(strings.TrimSpace(authorization), "Bearer ")
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var claims struct {
+		Video map[string]any `json:"video"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil
+	}
+	return claims.Video
 }
 
 func (f *fakeSFU) snapshot() (created, removed []string) {
@@ -773,4 +829,101 @@ var txnCounter atomic.Int64
 
 func txnID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, txnCounter.Add(1))
+}
+
+// TestLiveKitAPITokenCarriesBothGrants pins the shape of the token Lattice signs *for the SFU*,
+// which is a different token from the one a client gets and is invisible from the client side.
+//
+// The grant set is not a style choice: measured against a running LiveKit, a token with
+// `roomAdmin` alone is refused the right to create a room, and a token with `roomCreate` alone is
+// refused the right to list or remove participants in it. A grant that narrowed by a refactor would
+// show up as 401s from the SFU and a call that never starts - in production, with no local test
+// failing.
+func TestLiveKitAPITokenCarriesBothGrants(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("signer", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberGrant")
+
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberGrant",
+	}, http.StatusOK)
+
+	sfu.mu.Lock()
+	grants := append([]map[string]any(nil), sfu.apiGrants...)
+	sfu.mu.Unlock()
+	if len(grants) == 0 {
+		t.Fatal("the SFU was called without a token it could read the grants of")
+	}
+	for _, grant := range grants {
+		if grant["roomAdmin"] != true {
+			t.Errorf("an API token without roomAdmin cannot list or remove participants: %v", grant)
+		}
+		if grant["roomCreate"] != true {
+			t.Errorf("an API token without roomCreate cannot create the room MSC4195 requires to exist: %v", grant)
+		}
+		if _, naming := grant["room"]; !naming {
+			t.Errorf("an API token that names no room could act on any of them: %v", grant)
+		}
+	}
+
+	// And the client's token must NOT carry either: `roomCreate` doubles as the right to delete
+	// any room, which is a denial of service against every call on the SFU.
+	client := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberGrant",
+	}, http.StatusOK)
+	if claims := decodeLiveKitToken(t, client.String("jwt")); claims.Video.RoomCreate || claims.Video.RoomAdmin {
+		t.Errorf("the client was handed a token that can create or administer rooms: %+v", claims.Video)
+	}
+}
+
+// TestReconcileClearsAParticipantWithNoLiveMembership is the last line of defence, and the one
+// that has to work when the webhook did not: somebody sitting on the SFU with a token that is
+// still valid and a Matrix membership that is not.
+func TestReconcileClearsAParticipantWithNoLiveMembership(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("reconcile", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberReconcile")
+
+	// A token issued into the room is what puts it on the reconcile pass's work list.
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberReconcile",
+	}, http.StatusOK)
+
+	liveRoom, err := service.LiveKitRoomName(roomID, "m.call#room")
+	if err != nil {
+		t.Fatalf("deriving the LiveKit room name: %v", err)
+	}
+	// The SFU holds one participant this server knows nothing about, in the room this server made:
+	// without that room on the work list the pass has nothing to reconcile, which is the other half
+	// of what a token issuance is for.
+	sfu.mu.Lock()
+	sfu.participants = []string{"aStrangerOnTheSFU"}
+	sfu.mu.Unlock()
+	if created, _ := sfu.snapshot(); len(created) != 1 || created[0] != liveRoom {
+		t.Fatalf("the reconcile pass can only know about %q if issuing a token named it; the SFU was told about %v", liveRoom, created)
+	}
+
+	removed, forgotten, err := server.svc.ReconcileLiveKitRooms(context.Background())
+	if err != nil {
+		t.Fatalf("the reconcile pass failed: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("the pass removed %d participant(s); a stranger on the SFU of a room this server created is one too many", removed)
+	}
+	if forgotten != 0 {
+		t.Errorf("the pass forgot %d room(s) that were still in use", forgotten)
+	}
+	_, removedIdentities := sfu.snapshot()
+	if len(removedIdentities) != 1 || removedIdentities[0] != "aStrangerOnTheSFU" {
+		t.Fatalf("the SFU was asked to remove %v", removedIdentities)
+	}
+
+	// And a LiveKit that answers "that participant does not exist" is a success, not an error: the
+	// pass runs every minute, and treating an already-clean room as a failure would fill a log.
+	sfu.mu.Lock()
+	sfu.absentIdentities = []string{"aStrangerOnTheSFU"}
+	sfu.mu.Unlock()
+	if _, _, err := server.svc.ReconcileLiveKitRooms(context.Background()); err != nil {
+		t.Errorf("a not_found answer to a removal was treated as a failure: %v", err)
+	}
 }

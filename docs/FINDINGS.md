@@ -2759,3 +2759,36 @@ this server; every interesting failure does, because all of it is decisions.
 - **What the tests do not prove**: no test here puts audio on the wire. The stand-in SFU records that
   the room was created *before* the token was handed out and that a removed identity is the derived
   one, which is the decision layer; two browsers in a real call is M1, and M1 is a person's afternoon.
+
+### Measured against the running SFU, because three of these were guesses
+
+`livekit.vaulteq.com`, with the operator's own API key pair, one room created and read back. The
+question was whether the hand-rolled Twirp client speaks LiveKit's language; the answer changed code.
+
+- **The homeserver's own token needs `roomCreate`, and `roomAdmin` is not it.** A token with
+  `roomAdmin: true` was refused `CreateRoom` (`401 {"code":"unauthenticated","msg":"permissions denied"}`)
+  while being accepted for `ListParticipants` and `RemoveParticipant`; a token with `roomCreate: true`
+  was the reverse — it created the room and was refused both of the others. Neither grant alone does
+  the two things Lattice does with one key pair, so `apiToken` carries both plus the room, and a test
+  pins that set from the header the stand-in SFU saw. This is the single most valuable thing the probe
+  bought: the code as first written would have created no rooms, on every request, in production.
+  MSC4195's prohibition on `roomCreate` is about the *client's* token; the sentence does not carry
+  over to the one that never leaves the process, and reading it as if it did is exactly how this bug
+  would have been written.
+- **`CreateRoom` is idempotent at the wire level**: asking twice returns the same `sid` with HTTP 200,
+  no `room_already_exists`, so the special-casing stays as tolerance for a different gateway rather
+  than as the expected path.
+- **The "already gone" answer is `not_found`, not `participant_not_found`.** Removing a participant
+  who is not there is `404 {"code":"not_found","msg":"participant does not exist"}`. Matching the
+  string a guess would produce leaves a reconcile pass logging a failure every minute about rooms that
+  are already clean, which is the difference between a safety net and noise an operator mutes.
+- **A room the SFU no longer has is refused, not reported empty**: listing a room that does not exist
+  answers the same 401 as a permissions problem, so an SFU restart reads as one line per room on the
+  reconcile pass before the rows age out. Recorded here because the log line will otherwise be read as
+  a bug in the pass.
+- **Wrong secrets are refused loudly** — `invalid authorization token: token signature is invalid` —
+  so a mismatched key pair is a visible failure rather than a silent one.
+- **What was not probed**: the participant-joined webhook (the operator's SFU has `webhook.urls`
+  unset, and setting it points their LiveKit at Lattice, which is a deployment decision and not a
+  test), and whether `empty_timeout` and friends are accepted as unknown fields — a field the
+  implementation does *not* send, which is the safe side of that question.

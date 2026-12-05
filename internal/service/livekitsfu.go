@@ -155,14 +155,29 @@ func IsLiveKitRoomExists(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "room_already_exists")
 }
 
-// createRoom asks the SFU for a room, and treats "it is already there" as success: two people
-// starting one call ask at once, and whichever loses must not fail its token.
+// createRoom asks the SFU for a room.
+//
+// Two people starting one call ask at once, so "it is already there" is a normal answer. A live
+// LiveKit says so in the friendliest way possible - it returns the existing room with HTTP 200, so
+// the call is idempotent at the wire level already - and the case below is for a gateway or a
+// version that reports `room_already_exists` instead. Both are success; nothing else is, because "the
+// room could not be made and we pretended otherwise" hands a client a token for a LiveKit room that
+// does not exist, which is a call that joins nothing.
 func (c *liveKitSFU) createRoom(ctx context.Context, name string) error {
 	_, err := c.call(ctx, "CreateRoom", name, matrix.Object{"name": name})
 	if err != nil && !IsLiveKitRoomExists(err) {
 		return err
 	}
 	return nil
+}
+
+// isLiveKitAbsent recognises the answers that mean "what you wanted is already true". A live SFU
+// spells them `{"code":"not_found","msg":"participant does not exist"}` - measured, because the
+// obvious guess (`participant_not_found`) is not what it returns - and the same code for a room that
+// is gone. Both are tolerated because removal is housekeeping, and housekeeping that errors on
+// "already clean" turns a reconcile pass into a log spammer and an SFU restart into an outage report.
+func isLiveKitAbsent(err error) bool {
+	return err != nil && strings.Contains(err.Error(), `"code":"not_found"`)
 }
 
 // removeParticipant takes one participant out of one LiveKit room.
@@ -172,7 +187,7 @@ func (c *liveKitSFU) createRoom(ctx context.Context, name string) error {
 // every join (see [Service.HandleLiveKitWebhook]) and why a token's life is short.
 func (c *liveKitSFU) removeParticipant(ctx context.Context, room, identity string) error {
 	_, err := c.call(ctx, "RemoveParticipant", room, matrix.Object{"room": room, "identity": identity})
-	if err != nil && strings.Contains(err.Error(), "participant_not_found") {
+	if err != nil && isLiveKitAbsent(err) {
 		// Nobody there to remove is the outcome the caller wanted.
 		return nil
 	}

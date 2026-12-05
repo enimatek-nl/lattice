@@ -252,8 +252,11 @@ func (s *Service) reconcileLiveKitRooms(ctx context.Context) (int, int64, error)
 		}
 		identities, err := sfu.participants(ctx, record.Name)
 		if err != nil {
-			// The SFU not answering about one room says nothing about the others, and says
-			// nothing that should stop a call in progress on a working SFU.
+			// One room the SFU will not answer about says nothing about the others, and nothing
+			// here may disturb a call running on a working SFU. Worth recording: a room the SFU no
+			// longer has is refused rather than reported empty, so an SFU restart reads as one line
+			// per room here - and the rows are forgotten a day after anybody last asked about them,
+			// which is what keeps the noise finite.
 			log.Printf("livekit: cannot list the participants of %s: %v", record.Name, err)
 			continue
 		}
