@@ -27,6 +27,11 @@ type EventDraft struct {
 	DeviceID string
 	// Kind distinguishes the transaction namespaces of the txn log.
 	Kind string
+	// StickyDurationMS makes the event sticky for that many milliseconds under MSC4354. It is
+	// the `sticky_duration_ms` a client puts on the send endpoint; what lands in the PDU is a
+	// top-level `sticky` object, and what lands in the row is the moment the stickiness ends.
+	// Zero leaves the event an ordinary one.
+	StickyDurationMS int64
 	// prebuilt carries an event that was built, hashed, signed and named outside this
 	// call. Only a room version 12 create event needs it: such an event names the room it
 	// creates by its own hash, so it has to exist before the room row that would let it be
@@ -124,6 +129,9 @@ func (s *Service) AppendEvent(ctx context.Context, draft *EventDraft) (*persist.
 			event.StateKey = *draft.StateKey
 			event.IsState = true
 		}
+		// An event made here is received here, so the two timestamps MSC4354 takes the lesser
+		// of are the same one, and the clamp to an hour happens inside the helper.
+		event.StickyExpiresTS = persist.StickyExpiry(originServerTS, originServerTS, draft.StickyDurationMS)
 		event.RelatesTo, event.RelType = relationOf(content)
 		// An event made here cites the room's own leaves, so its place in the graph is counted
 		// from them like any other: the depth this server wrote for it is a claim its peers may
@@ -373,7 +381,9 @@ func relationOf(content matrix.RawMessage) (eventID, relType string) {
 // transaction id so retries return the original event. The device that asked
 // is recorded with it, because the transaction id is that device's note and
 // the reads give it back to nobody else.
-func (s *Service) SendRoomEvent(ctx context.Context, roomID, sender, deviceID, typ string, content matrix.RawMessage, txnID string) (*persist.Event, error) {
+// SendRoomEvent appends a message event. stickyDurationMS is MSC4354's `sticky_duration_ms`,
+// 0 for an event that is not sticky; the same rules the MSC states are applied there.
+func (s *Service) SendRoomEvent(ctx context.Context, roomID, sender, deviceID, typ string, content matrix.RawMessage, txnID string, stickyDurationMS int64) (*persist.Event, error) {
 	if event, replayed, err := s.replayTxn(sender, "room_event", roomID, txnID); err != nil {
 		return nil, err
 	} else if replayed {
@@ -383,13 +393,14 @@ func (s *Service) SendRoomEvent(ctx context.Context, roomID, sender, deviceID, t
 		return nil, err
 	}
 	return s.AppendEvent(ctx, &EventDraft{
-		RoomID:   roomID,
-		Type:     typ,
-		Sender:   sender,
-		DeviceID: deviceID,
-		Content:  content,
-		TxnID:    txnID,
-		Kind:     "room_event",
+		RoomID:           roomID,
+		Type:             typ,
+		Sender:           sender,
+		DeviceID:         deviceID,
+		Content:          content,
+		TxnID:            txnID,
+		Kind:             "room_event",
+		StickyDurationMS: stickyDurationMS,
 	})
 }
 

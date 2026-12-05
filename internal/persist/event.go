@@ -16,7 +16,7 @@ import (
 // covers.
 type Event struct {
 	EventID string `json:"event_id" gorm:"uniqueIndex;size:255"`
-	RoomID  string `json:"room_id" gorm:"index:idx_event_room_stream,priority:1;index:idx_event_room_rel,priority:1;index:idx_event_room_topo,priority:1;size:255"`
+	RoomID  string `json:"room_id" gorm:"index:idx_event_room_stream,priority:1;index:idx_event_room_rel,priority:1;index:idx_event_room_topo,priority:1;index:idx_event_sticky,priority:1;size:255"`
 	// StreamPos is a globally monotonic position used for sync tokens and
 	// pagination.
 	StreamPos uint64 `json:"stream_pos" gorm:"uniqueIndex;index:idx_event_room_stream,priority:2"`
@@ -91,6 +91,17 @@ type Event struct {
 	// default to false for every event stored before it existed.
 	NotInTimeline  bool   `json:"not_in_timeline"`
 	RejectedReason string `json:"-" gorm:"size:255"`
+	// StickyExpiresTS is the moment, in milliseconds, at which an MSC4354 sticky event stops
+	// being sticky; 0 means the event is not sticky.
+	//
+	// It is a column rather than a computed value because "is this event still sticky" is
+	// answered by a query - per room for a sync, per member for a call's webhook - and because
+	// the set of live sticky events has to be reconstructable after a restart, a database
+	// restore, and a sync resuming from an old token. A list of Go timers is none of those
+	// things. The value stored here is already clamped to MSC4354's hour and already anchored at
+	// `min(received_ts, origin_server_ts)`, so a forged future origin timestamp cannot extend an
+	// event's life, and a redaction clears it: stickiness is not a field redaction protects.
+	StickyExpiresTS int64 `json:"-" gorm:"index:idx_event_sticky,priority:2;default:0"`
 
 	gorm.Model
 }
@@ -181,6 +192,18 @@ func (e *Event) Matrix() matrix.Event {
 			// replaced, and the sender of the event it replaced.
 			if unsigned, ok := pdu["unsigned"].(matrix.Object); ok && len(unsigned) > 0 {
 				ev.Unsigned = unsigned
+			}
+			// MSC4354's `sticky` is a top-level member of the event, and it comes from the signed
+			// form rather than a column: the duration is part of what was hashed, so the copy that
+			// a peer signed is the only answer that cannot disagree with the event's own id. A
+			// redaction destroys it - it is not a protected field - so a redacted row never
+			// reports one, whatever its stored copy still holds.
+			if !e.Redacted {
+				if sticky, ok := pdu["sticky"].(matrix.Object); ok {
+					if duration, ok := stickyNumber(sticky["duration_ms"]); ok && duration > 0 {
+						ev.Sticky = &matrix.Sticky{DurationMS: duration}
+					}
+				}
 			}
 		}
 		// A redacted event is served from its columns, never from the stored copy:
@@ -287,6 +310,20 @@ type EventRepo interface {
 	// Timeline returns the events of a room with a stream position greater than
 	// since, oldest first.
 	Timeline(roomID string, since uint64, limit int) ([]*Event, error)
+	// Sticky lists the unexpired sticky events of a room that arrived after a stream
+	// position, oldest first: the `sticky.events` section of a sync.
+	Sticky(roomID string, nowMS int64, after uint64, limit int) ([]*Event, error)
+	// StickyOfMember returns the newest unexpired `m.rtc.member` event with which `sender`
+	// joined `slotID` under `memberID`, or nil when none of their memberships is still live.
+	StickyOfMember(roomID, slotID, sender, memberID string, nowMS int64) (*Event, error)
+	// StickyOfSender lists a sender's still-live sticky events in one room, newest first:
+	// the identities to take away from an SFU when that person leaves.
+	StickyOfSender(roomID, sender string, nowMS int64) ([]*Event, error)
+	// StickyFromServer lists a room's still-live sticky events sent from one homeserver,
+	// newest first: what an existing server owes a server that has just joined the room.
+	StickyFromServer(roomID, serverName string, nowMS int64) ([]*Event, error)
+	// ClearSticky drops an event's stickiness, which is what a redaction does to it.
+	ClearSticky(eventID string) error
 	// TimelineCount counts the events a timeline read would cover.
 	TimelineCount(roomID string, since uint64) (int, error)
 	// TimelineFor returns timeline events for a set of rooms.
@@ -745,6 +782,12 @@ func (r *EventRepoImpl) MarkRedacted(eventID, reason, redactionEvent string) (bo
 			"redacted":         true,
 			"redaction_reason": reason,
 			"redaction_event":  redactionEvent,
+			// MSC4354: `sticky` is not a field redaction protects, so a redacted sticky event
+			// is an ordinary event. Clearing the expiry here rather than at every reader is what
+			// keeps "redacted" and "sticky" from disagreeing - a redacted event that still
+			// answered the sticky query would keep being delivered to every joined client,
+			// eagerly, forever.
+			"sticky_expires_ts": 0,
 		})
 	return result.RowsAffected > 0, result.Error
 }
@@ -1268,4 +1311,19 @@ func escapeLike(term string) string {
 // NewEventRepo returns the EventRepo implementation for db.
 func NewEventRepo(db *gorm.DB) EventRepo {
 	return &EventRepoImpl{db: db}
+}
+
+// stickyNumber reads a JSON number that arrived as a float64 or an int64, which is what a decoded
+// event object holds for a duration.
+func stickyNumber(value any) (int64, bool) {
+	switch number := value.(type) {
+	case float64:
+		return int64(number), true
+	case int64:
+		return number, true
+	case int:
+		return int64(number), true
+	default:
+		return 0, false
+	}
 }

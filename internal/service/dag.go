@@ -152,6 +152,19 @@ func (s *Service) BuildPDU(ctx context.Context, tx *gorm.DB, draft *EventDraft, 
 			}
 		}
 	}
+	if draft.StickyDurationMS > 0 {
+		// MSC4354's `sticky` is a top-level object on the PDU, not part of the content. It is
+		// written with the duration clamped to the hour the MSC imposes, so that every server
+		// holding this event agrees on how long it is sticky: an unclamped value would be
+		// clamped again by each of them, which is the same answer, but this way the event that
+		// arrives at a peer says what it means. The hash covers it, as it covers everything
+		// except unsigned, signatures and hashes.
+		duration := draft.StickyDurationMS
+		if duration > persist.MaxStickyDurationMS {
+			duration = persist.MaxStickyDurationMS
+		}
+		object["sticky"] = matrix.Object{"duration_ms": duration}
+	}
 	if draft.Type == matrix.TypeRedaction {
 		// Before room version 11 the redaction target is a top level property of the
 		// event; from room version 11 it lives in the content, which is where the

@@ -58,12 +58,40 @@ func (a *App) handleSendEvent(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
-	event, err := a.svc.SendRoomEvent(r.Context(), r.PathValue("roomId"), auth.GetUserID(r), auth.GetDeviceID(r), eventType, content, r.PathValue("txnId"))
+	// MSC4354's stickiness rides on the send endpoint as a query parameter, and is refused
+	// rather than ignored when it is not a strictly positive integer: an event "sticky for zero
+	// milliseconds" is an ordinary event with a claim on it, and a client that believes the
+	// claim will wait for a delivery that never comes.
+	// stickyErr keeps its own name, and that is not style: the function above hands back a
+	// *matrix.Error, and letting it overwrite the `err` of this handler would leave a nil
+	// *matrix.Error inside an `error` interface - which is not nil to the check below, and every
+	// ordinary message send would be answered by unwrapping nothing.
+	stickyDuration, stickyErr := stickyDurationParam(r)
+	if stickyErr != nil {
+		a.writeError(w, r, stickyErr)
+		return
+	}
+	event, err := a.svc.SendRoomEvent(r.Context(), r.PathValue("roomId"), auth.GetUserID(r), auth.GetDeviceID(r), eventType, content, r.PathValue("txnId"), stickyDuration)
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"event_id": event.EventID})
+}
+
+// stickyDurationParam reads MSC4354's `sticky_duration_ms` off the query string. Absent means
+// an ordinary event; present means strictly positive, which is what the MSC requires and what
+// makes a 0 or a negative number an error rather than a silent no-op.
+func stickyDurationParam(r *http.Request) (int64, *matrix.Error) {
+	raw := queryValue(r, "sticky_duration_ms", "")
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return 0, matrix.ErrInvalidParam("sticky_duration_ms must be a strictly positive integer, in milliseconds")
+	}
+	return value, nil
 }
 
 // handleSetRoomState implements PUT /_matrix/client/v3/rooms/{roomId}/state/{eventType}/{stateKey}.

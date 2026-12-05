@@ -72,11 +72,20 @@ type JoinedRoom struct {
 	// emitted `{}` in every room of every sync - a struct is never empty to encoding/json. The
 	// main timeline is not a key here; with the flag on it is what `unread_notifications` reports.
 	UnreadThreadUnread map[string]UnreadNotifications `json:"unread_thread_notifications,omitempty"`
-	AccountData        *Ephemeral                     `json:"account_data,omitempty"`
-	Ephemeral          *Ephemeral                     `json:"ephemeral,omitempty"`
-	OrgMatrixE2E       *Ephemeral                     `json:"org.matrix.msc3814.e2ee,omitempty"`
-	PrevBatch          string                         `json:"prev_batch,omitempty"`
-	Unread             *int64                         `json:"unread_notifications_count,omitempty"`
+	// Sticky is MSC4354's `sticky.events` block: the room's unexpired sticky events that the
+	// timeline of this response does not already carry. It is absent rather than empty because an
+	// empty block in every room of every sync would be a third of a kilobyte per room paid for
+	// nothing, and because the presence of the key is what tells a client to go looking.
+	//
+	// The events in it are the same objects the timeline would have shown, each with
+	// `unsigned.sticky_duration_remaining_ms` saying when the server will stop considering it
+	// sticky - that number, not the event's own duration, is authoritative for a client.
+	Sticky       *Ephemeral `json:"sticky,omitempty"`
+	AccountData  *Ephemeral `json:"account_data,omitempty"`
+	Ephemeral    *Ephemeral `json:"ephemeral,omitempty"`
+	OrgMatrixE2E *Ephemeral `json:"org.matrix.msc3814.e2ee,omitempty"`
+	PrevBatch    string     `json:"prev_batch,omitempty"`
+	Unread       *int64     `json:"unread_notifications_count,omitempty"`
 }
 
 // RoomSummary is the `summary` block of a joined room: the names a client can use for a

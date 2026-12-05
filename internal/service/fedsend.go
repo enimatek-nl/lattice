@@ -215,6 +215,29 @@ func (s *Service) queueEventForPeers(ctx context.Context, event *persist.Event, 
 	s.queueEventForPeersExcept(ctx, event, version, "")
 }
 
+// pushStickyEventsToPeers queues this server's still-live sticky events for the servers in a
+// room. MSC4354 requires the push when a server joins; it is called there, and it is safe to
+// call whenever a room's membership moves, because the outbox's edge is the event and the
+// destination - an event already delivered to a server is not queued a second time, so a
+// repeat costs a lookup rather than a transaction.
+func (s *Service) pushStickyEventsToPeers(ctx context.Context, roomID string) {
+	if !s.outboxWanted() {
+		return
+	}
+	events, err := s.db.EventRepo.StickyFromServer(roomID, s.serverName, s.NowMS())
+	if err != nil || len(events) == 0 {
+		return
+	}
+	room, err := s.db.RoomRepo.Get(roomID)
+	if err != nil {
+		return
+	}
+	version := RoomVersionOf(room)
+	for _, event := range events {
+		s.queueEventForPeers(ctx, event, version)
+	}
+}
+
 // queueEventForPeersExcept relays an event to the servers that share the room, skipping
 // one. The server an event arrived from is skipped: relaying an event back to where it
 // came from is a round trip that tells that server nothing it did not already know.

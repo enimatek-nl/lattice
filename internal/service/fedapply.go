@@ -569,13 +569,18 @@ func (s *Service) storeIncomingPDU(ctx context.Context, pdu matrix.Object, event
 		Type:           draft.Type,
 		Sender:         draft.Sender,
 		OriginServerTS: numberField(pdu, "origin_server_ts"),
-		Content:        string(encoded),
-		Depth:          numberField(pdu, "depth"),
-		JSON:           stored,
-		PrevEvents:     encodedIDs(idsOfPDUList(pdu, "prev_events")),
-		AuthEvents:     encodedIDs(idsOfPDUList(pdu, "auth_events")),
-		SoftFailed:     softFailure != "",
-		NotInTimeline:  notInTimeline,
+		// MSC4354 stickiness arrives on the PDU, and the start is the earlier of this server's
+		// clock and the event's own timestamp: a peer stamping an event a year ahead must not
+		// thereby make it sticky for a year.
+		StickyExpiresTS: persist.StickyExpiry(s.NowMS(), numberField(pdu, "origin_server_ts"),
+			numberField(objectOf(pdu, "sticky"), "duration_ms")),
+		Content:       string(encoded),
+		Depth:         numberField(pdu, "depth"),
+		JSON:          stored,
+		PrevEvents:    encodedIDs(idsOfPDUList(pdu, "prev_events")),
+		AuthEvents:    encodedIDs(idsOfPDUList(pdu, "auth_events")),
+		SoftFailed:    softFailure != "",
+		NotInTimeline: notInTimeline,
 	}
 	if key, ok := pdu["state_key"].(string); ok {
 		event.StateKey = key

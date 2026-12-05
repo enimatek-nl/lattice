@@ -300,6 +300,18 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 	if room.Timeline.Events == nil {
 		room.Timeline.Events = []matrix.Event{}
 	}
+	// MSC4354's sticky events, next: the ones this response's timeline does not already carry.
+	// They are read before the state section because the specification makes them count for lazy
+	// loading - a membership that only a sticky event speaks for is still a membership the client
+	// needs - and because a late joiner's whole picture of a running call is in here.
+	sticky, err := s.stickySection(roomID, since, events, ignored)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(sticky) > 0 {
+		room.Sticky = &matrix.Ephemeral{Events: sticky}
+	}
+
 	// The device that sent an event of this room gets its own transaction ids back: this is the
 	// local echo a client uses to match an event it is waiting for against the one it asked for.
 	if err := s.transactionsFor(userID, deviceID, room.Timeline.Events); err != nil {
@@ -330,6 +342,15 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 	var members map[string]bool
 	if filter != nil && filter.LazyLoadState {
 		members = senderKeysIn(events)
+		// MSC4354: sticky events count like timeline events when deciding which memberships a
+		// lazy-loading client is shown. A call whose participants' sticky member events arrive
+		// without their memberships is a call rendered as people with no names.
+		for _, event := range sticky {
+			if members == nil {
+				members = map[string]bool{}
+			}
+			members[event.Sender] = true
+		}
 		// A hero the state does not vouch for is a name the client cannot use. The rule is a
 		// MUST: "When lazy-loading room members is enabled, the membership events for the
 		// heroes MUST be included in the `state`, unless they are redundant" — and the room
@@ -506,6 +527,52 @@ func (s *Service) annotateThreads(roomID, userID string, events []matrix.Event) 
 }
 
 // toWire converts stored events into their wire representation.
+// stickySection renders MSC4354's `sticky.events` for one room.
+//
+// Three rules decide who lands in it, and each is a bug if inverted. A sticky event the
+// timeline already carries is left out, so a client never sees one twice in a response - but
+// the dedupe happens *after* the timeline filter, so an event the filter removed from the
+// timeline still arrives here, which is the point: the filter says what a client reads in the
+// timeline, not what it may know. Somebody on the reader's ignore list is left out, as they are
+// everywhere else. And history visibility is not applied at all: the MSC is explicit that any
+// joined user or server is entitled to a still-sticky event for as long as it is sticky, because
+// the guarantee is about being reliably delivered, not about being allowed to read a room's past.
+//
+// The count is capped at MSC4354's suggested 100. Events that expire while this response is
+// being built are dropped rather than sent with a zero or negative remaining time, which the
+// specification forbids.
+func (s *Service) stickySection(roomID string, since uint64, timeline []*persist.Event, ignored map[string]bool) ([]matrix.Event, error) {
+	candidates, err := s.db.EventRepo.Sticky(roomID, s.NowMS(), since, stickySyncLimit+len(timeline)+1)
+	if err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
+	inTimeline := make(map[string]bool, len(timeline))
+	for _, event := range timeline {
+		inTimeline[event.EventID] = true
+	}
+	now := s.NowMS()
+	out := make([]matrix.Event, 0, stickySyncLimit)
+	for _, event := range candidates {
+		if len(out) >= stickySyncLimit {
+			break
+		}
+		if inTimeline[event.EventID] || ignored[event.Sender] {
+			continue
+		}
+		remaining := event.StickyExpiresTS - now
+		if remaining <= 0 {
+			continue
+		}
+		wire := event.Matrix()
+		if wire.Unsigned == nil {
+			wire.Unsigned = matrix.Object{}
+		}
+		wire.Unsigned["sticky_duration_remaining_ms"] = remaining
+		out = append(out, wire)
+	}
+	return out, nil
+}
+
 func toWire(events []*persist.Event) []matrix.Event {
 	out := make([]matrix.Event, 0, len(events))
 	for _, event := range events {

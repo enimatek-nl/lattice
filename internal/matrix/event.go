@@ -35,6 +35,10 @@ const (
 	TypeSpaceChild       = "m.space.child"
 	TypeSpaceParent      = "m.space.parent"
 	TypeCallInvite       = "m.call.invite"
+	// TypeRTCSlot and TypeRTCMember are MSC4143's MatrixRTC events: the state event that
+	// opens a slot for an application, and the sticky room event that says a member is in it.
+	TypeRTCSlot          = "m.rtc.slot"
+	TypeRTCMember        = "m.rtc.member"
 	TypePollStart        = "m.poll.start"
 	TypeRoomKey          = "m.room_key"
 	TypeRoomKeyRequest   = "m.room_key_request"
@@ -92,6 +96,11 @@ type Event struct {
 	ID             string     `json:"event_id"`
 	Content        RawMessage `json:"content"`
 	Unsigned       Object     `json:"unsigned,omitempty"`
+	// Sticky is MSC4354's top-level `sticky` object: the duration an event is stuck to the
+	// timeline for, as the server that made the event wrote it. It is not part of the content
+	// and not part of `unsigned`, and a client that cannot see it cannot tell a sticky event
+	// from an ordinary one - which is the whole point of the annotation.
+	Sticky *Sticky `json:"sticky,omitempty"`
 
 	// Fields that clients echo but mostly ignore.
 	PrevEvents []string `json:"prev_events,omitempty"`
@@ -394,4 +403,11 @@ func Encode(v any) RawMessage {
 		return RawMessage("{}")
 	}
 	return raw
+}
+
+// Sticky is the MSC4354 annotation on an event: how long, in milliseconds, the event is stuck to
+// the timeline. The server clamps it to an hour on the way in, so what a client reads is what
+// every server holding the event agreed to.
+type Sticky struct {
+	DurationMS int64 `json:"duration_ms"`
 }
