@@ -3322,3 +3322,22 @@ get their id computed before they are judged). What was missing is that the same
 PDUs are compared to each other, not only when one is looked up. A comparison by an optional field is a
 comparison that silently never matches: no error, no log, and an answer that looks complete. Where an id
 is needed, derive it.
+
+## 2026-12-06 — an answer's state and its auth chain have to describe the same moment
+
+`TestSendJoinPartialStateResponse` stayed red after the id fix, with exactly one unexpected item left:
+`m.room.member|@charlie`, found by the assertion that expects **nothing** beside `state`. The state was
+right. The `auth_chain` was walked from `StateRepo.Events(roomID)` — this server's state **after** the
+join was stored, because the room has to carry the join before the answer can be built — so the chain
+handed the peer its own membership event back, and in a partial-state answer a membership beside `state`
+is precisely the promise broken.
+
+Synapse computes the chain from the state *before* the join: the same moment its `state` section
+describes. `authChainForAnswer` now takes the events the answer hands over, and both the v1 and the v2
+answer return the state before the join. The room-wide walk went away rather than sitting beside its
+successor with a rule that is wrong here.
+
+Worth naming as a shape: **a read of "the current state" is a read of a moment that has already moved
+under the request.** Two halves of one answer were built from two moments, three statements apart, and
+neither half is wrong on its own. Where an endpoint promises a snapshot, take it once and pass it along —
+which is what `stateBefore` was already there for, used by one half of the answer and not the other.

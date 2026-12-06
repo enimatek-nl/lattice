@@ -35,9 +35,8 @@ TestUnrejectRejectedEvents
 TestNetworkPartitionOrdering
 
 # Green again on 2026-12-05 (run 47566817738): TestRestrictedRoomsRemoteJoinFailOverInMSC3787Room.
-# Added in its place, red and formerly unlisted. MSC3706: a peer that sends ?omit_members=true may not
-# be handed, in auth_chain, events that state already carries (MSC4095). Our dedupe compared
-# event["event_id"], which rooms 11 and 12 do not write, so it matched nothing and the chain went out
-# beside a state that already held it. Fixed on main (transportEventID derives the hash); stays blocked
-# here until a Complement run says green, which is the only proof this file accepts.
-TestSendJoinPartialStateResponse
+
+# Green again on 2026-12-06 (run 47622895752): TestSendJoinPartialStateResponse. It had been red and
+# unlisted; the cause was that the answer's `auth_chain` was walked from this server's state *after* the
+# join was stored, so it carried the joiner's own membership - the one thing MSC3706's peer expects to
+# have been left out. See docs/FINDINGS.md, 2026-12-06.
