@@ -76,9 +76,9 @@ func (s *Service) PositionOf(token string, absent uint64) (uint64, error) {
 			carriedPositionSeen[token] = struct{}{}
 		}
 		carriedPositionMu.Unlock()
-		log.Printf("lattice: a batch token from another server arrived (%s): answering as a first sync "+
-			"instead of M_UNKNOWN_POS, because matrix-js-sdk keeps sending it - counted as ledger row L8",
-			token)
+		// No "lattice:" prefix here: the process already writes it, and the first release said it twice.
+		log.Printf("a batch token from another server arrived (%s): answering as a first sync instead of "+
+			"M_UNKNOWN_POS, because matrix-js-sdk keeps sending it - counted as ledger row L8", token)
 	} else {
 		carriedPositionMu.Unlock()
 	}
