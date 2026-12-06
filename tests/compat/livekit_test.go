@@ -1484,3 +1484,83 @@ func TestTheLegacyCallClaimIsCounted(t *testing.T) {
 		t.Errorf("a call seat resting on the legacy claim was not counted: %d before, %d after", before, after)
 	}
 }
+
+// TestTheCallTransportIsInBothPlacesAClientMayLook pins the discovery pair, and the reason for it
+// is a field report rather than a reading of the specification.
+//
+// The component that places a call asks the homeserver's /rtc/transports. The shell around it -
+// Element Web's CallStore - falls back to org.matrix.msc4143.rtc_foci in the client well-known,
+// and a client that finds neither says the quiet part out loud: "The server is not configured to
+// work with Element Call" (MISSING_MATRIX_RTC_TRANSPORT). That is what an operator read on
+// 2026-12-06 in a room this server hosted, while this server was minting tokens for the same SFU
+// all day: /rtc/transports was answered, the well-known document carried m.homeserver and nothing
+// else, and the two places are not the same place.
+func TestTheCallTransportIsInBothPlacesAClientMayLook(t *testing.T) {
+	server, _ := liveKitServer(t)
+	session := server.Register("discoverer", "hunter22")
+
+	response := server.MustDo(http.MethodGet, "/.well-known/matrix/client", "", nil, http.StatusOK)
+	focus := onlyCallTransport(t, response.Body)
+	if focus["type"] != "m.livekit" {
+		t.Errorf("the well-known transport type is %v; MSC4195 names m.livekit: %s", focus["type"], response.Raw)
+	}
+	if focus["url"] != liveKitTestURL {
+		t.Errorf("the well-known transport URL is %v, the operator typed %s", focus["url"], liveKitTestURL)
+	}
+	if focus["server_name"] != session.UserID[strings.Index(session.UserID, ":")+1:] {
+		t.Errorf("the well-known transport names server %v, the accounts here are %s",
+			focus["server_name"], session.UserID)
+	}
+	if _, ok := focus["livekit_service_url"]; ok {
+		t.Errorf("the well-known transport points at a LiveKit JWT service this server is not: %v", focus)
+	}
+
+	// The same document rides along with a session, so a client that never fetched the well-known
+	// endpoint still learns where a call lives. A copy that drifts from the original is worse than
+	// absent: the client trusts whichever it read first.
+	created := server.Do(http.MethodPost, "/_matrix/client/v3/register", "", map[string]any{
+		"username": "secondcaller",
+		"password": "hunter22",
+		"auth":     map[string]any{"type": "m.login.dummy"},
+	})
+	wellKnown, _ := created.Body["well_known"].(map[string]any)
+	if withSession := onlyCallTransport(t, wellKnown); withSession["url"] != focus["url"] {
+		t.Errorf("the session's copy of the transport differs: %v against %v", withSession["url"], focus["url"])
+	}
+
+	// One SFU, one URL, whatever number of ways a client is told about it.
+	transports := server.MustDo(http.MethodGet, "/_matrix/client/v1/rtc/transports", session.As(), nil, http.StatusOK)
+	list, _ := transports.Body["transports"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("/rtc/transports announced %v, want one entry", transports.Body["transports"])
+	}
+	announced, _ := list[0].(map[string]any)
+	if announced["url"] != focus["url"] {
+		t.Errorf("/rtc/transports says %v and the well-known says %v: one SFU, two answers",
+			announced["url"], focus["url"])
+	}
+
+	// No SFU, no entry. An empty list would still be a statement about calls, and a false one.
+	plain := NewServer(t)
+	bare := plain.MustDo(http.MethodGet, "/.well-known/matrix/client", "", nil, http.StatusOK)
+	if _, ok := bare.Body[service.RTCFociWellKnownKey]; ok {
+		t.Errorf("a server with no SFU publishes a call transport: %s", bare.Raw)
+	}
+}
+
+// onlyCallTransport reads the single transport a document announces under MSC4143's well-known
+// key. More than one is a failure rather than a choice: a client takes the first and the server
+// would then be choosing on its behalf, in a document an operator can also edit by hand.
+func onlyCallTransport(t *testing.T, document map[string]any) map[string]any {
+	t.Helper()
+	list, _ := document[service.RTCFociWellKnownKey].([]any)
+	if len(list) != 1 {
+		t.Fatalf("%s = %v, want exactly one entry", service.RTCFociWellKnownKey,
+			document[service.RTCFociWellKnownKey])
+	}
+	focus, ok := list[0].(map[string]any)
+	if !ok {
+		t.Fatalf("%s[0] is %T, want an object", service.RTCFociWellKnownKey, list[0])
+	}
+	return focus
+}

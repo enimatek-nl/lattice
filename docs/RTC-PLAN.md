@@ -190,6 +190,40 @@ writes. The measurements and the code they changed are under "Measured against t
 the stand-in SFU was handed. Nothing in `livekit.yaml` has to change for it: LiveKit reads what a
 caller may do out of the token, so the pair under `keys:` needs no rights attached to it.
 
+### Discovery: the three places a client may look (added 2026-12-06)
+
+A client has to learn where the SFU is before it can ask for a token, and it may learn it in any of
+three places. Lattice answered two of them, and an operator read the consequence in a room this
+server hosted while this server minted tokens for the same SFU all day: *"Call is not supported. The
+server is not configured to work with Element Call and no other call participant provides a usable
+transport"* — `MISSING_MATRIX_RTC_TRANSPORT`.
+
+| Where a client looks | What Lattice answers | Who reads it |
+| --- | --- | --- |
+| `GET /_matrix/client/versions` | `org.matrix.msc4143.stable`, `org.matrix.msc4195.stable` | matrix-js-sdk gates its transport fetch on the flag: without it the client never asks |
+| `GET /_matrix/client/v1/rtc/transports` | `{"transports":[{"type":"m.livekit","url":"wss://…"}]}` | element-call's `TransportAutoDiscovery`: its first and preferred source |
+| `GET /.well-known/matrix/client` | `org.matrix.msc4143.rtc_foci`, the same entry plus `server_name` | Element Web's `CallStore` fallback — and the only place a client that discovers a deployment through discovery looks |
+
+The well-known entry carries `url` and `server_name`, never `livekit_service_url`: that field names a
+standalone LiveKit JWT service, and here this server is the token issuer. It rides along in the copy
+`/login` and `/register` hand back with a session, because it is the same document;
+`TestTheCallTransportIsInBothPlacesAClientMayLook` pins that all three name one URL and that none of
+them appears without an SFU.
+
+What the clients in this field actually speak, read out of our own room state rather than guessed:
+
+```
+Element X, @tim:lattice.cybertim.net   foci_preferred: [{type: "livekit", url: "wss://livekit.vaulteq.com"}]
+Element Web, @enimatek:matrix.enimatek.nl  foci_preferred: [{type: "livekit",
+        livekit_alias: "!OaAibg6z…:lattice.cybertim.net", livekit_service_url: "https://jwt.matrix.enimatek.nl"}]
+```
+
+That is why an X-placed call worked and a Web-placed one did not: the newer client *carries* a
+transport another client can use, while the older one publishes the form its own well-known taught
+it. A Lattice-hosted room therefore has to publish a transport a Web client can read, and a Web build
+that requires `livekit_service_url` needs an upgrade rather than a JWT service — see
+[LEGACY.md](LEGACY.md).
+
 ### The steps (numbered L1.. so they do not collide with the release plan above)
 
 Work them in the order **L1, L2, L3, L5, L4, L6**: everything up to and including L5

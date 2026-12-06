@@ -3341,3 +3341,49 @@ Worth naming as a shape: **a read of "the current state" is a read of a moment t
 under the request.** Two halves of one answer were built from two moments, three statements apart, and
 neither half is wrong on its own. Where an endpoint promises a snapshot, take it once and pass it along —
 which is what `stateBefore` was already there for, used by one half of the answer and not the other.
+
+
+## 2026-12-06 — a client discovers a call in three places, and answering two of them is a refusal
+
+`lattice.cybertim.net` hosted a room, held a LiveKit SFU behind three flags, minted tokens for it
+all day — and told the operator, when *they* tried to place the call: *"Call is not supported. The
+server is not configured to work with Element Call and no other call participant provides a usable
+transport"* (`MISSING_MATRIX_RTC_TRANSPORT`). A call placed from the other client worked. The
+difference was not the media path, the room, or the token: it was **where that client looks for the
+SFU**, and our answer not being there.
+
+Read from the clients' own source, the discovery surface is three places, not one:
+
+1. `GET /_matrix/client/versions` — matrix-js-sdk gates its transport fetch on
+   `doesServerSupportUnstableFeature("org.matrix.msc4143.stable")`; an older build asks
+   `org.matrix.msc4143` and takes `/unstable/org.matrix.msc4143/rtc/transports` reading
+   `rtc_transports` instead. **The flag decides whether the client asks at all.**
+2. `GET /_matrix/client/v1/rtc/transports` → `{"transports":[…]}` — element-call's
+   `TransportAutoDiscovery.discoverPreferredTransport()` tries this first, matches on the
+   transport's `type`, and only then falls back to what its host gives it.
+3. `GET /.well-known/matrix/client` → `org.matrix.msc4143.rtc_foci` — Element Web's
+   `CallStore.getConfiguredRTCTransports()` uses this when the `/rtc/transports` cache is empty
+   (or when well-known lookups are the only thing enabled). **We published `m.homeserver` and
+   nothing else**, so step 3 returned nothing, and the error the user reads is that step's verdict.
+
+The client dialects, read out of our own room state rather than assumed:
+
+```
+Element X     foci_preferred: [{type: "livekit", url: "wss://livekit.vaulteq.com"}]
+Element Web   foci_preferred: [{type: "livekit", livekit_alias: "!OaAibg6z…", 
+                                                 livekit_service_url: "https://jwt.matrix.enimatek.nl"}]
+```
+
+So the newer client *carries a transport other clients can use*, which is why the call it started
+worked, and the older one publishes the shape its own deployment's well-known taught it. That also
+settles what a Lattice-hosted room must publish: MSC4143's form, `{type: "m.livekit", url,
+server_name}` — with `livekit_service_url` deliberately left out, because that field is a pointer to
+a standalone JWT service and Lattice is the token issuer. Publishing it would convert "no transport"
+into "404 at a service nobody deployed", which is a worse report to read.
+
+The shape of the mistake is worth keeping: **we had recorded the well-known key as legacy** — in
+`deploy/livekit/README.md`, in the sentence "no `org.matrix.msc4143.rtc_foci` in `.well-known`" — and
+it was not legacy, it was the specification's discovery document, one of three ways to be found.
+Refusing *dialects* is a decision; refusing *the specification's second door* because the first one
+works is how a deployment ends up unable to be called into. The strike, and the reason for it, now
+sits in that file instead of silently disappearing.

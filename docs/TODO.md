@@ -144,6 +144,13 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
 * [ ] **RT-4 — The M1 gate**: two accounts, two browsers, a real call, measured — the
       session-long soak (30 minutes) has never been done since the reconcile fix.
 
+* [ ] **RT-5 — Find out what the operator's Element Web speaks.** It publishes
+      `livekit_service_url` plus the draft field `livekit_alias` where Element X publishes `url`, so it
+      predates MSC4195's `url` form. Discovery now answers in all three places a client may look
+      (`/versions`, `/rtc/transports`, the well-known `rtc_foci`), so the next field test decides: the
+      call connects, or that build needs upgrading — the JWT-service flow is not carried.
+      *Proof:* a Web-placed call in a Lattice room, and the `foci_preferred` it leaves behind.
+
 ## Media
 
 * [ ] **ME-1 — `TestRoomImageRoundtrip`** and **ME-2 — `TestUrlPreview`** (previews come

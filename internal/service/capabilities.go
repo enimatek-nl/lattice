@@ -155,13 +155,27 @@ func (s *Service) Capabilities() matrix.Object {
 	}
 }
 
-// HomeServerConfiguration returns the well-known client document: the base URL
-// clients should talk to. The specification nests it under base_url, and the
+// HomeServerConfiguration returns the well-known client document: the base URL clients should
+// talk to, and — when an SFU is configured — the call transport they need to place a call. The
 // same document is returned by /login and /register.
+//
+// The call entry carries `url` and `server_name`, and deliberately no `livekit_service_url`: that
+// field names a standalone LiveKit JWT service, and here this server is the token issuer. Pointing
+// at a service that does not exist would turn a missing transport into a 404 somewhere else, and
+// the operator would be left comparing two error messages instead of reading one. docs/LEGACY.md
+// records which clients that leaves behind, because that is the honest place for it.
 func (s *Service) HomeServerConfiguration() matrix.Object {
-	return matrix.Object{
+	cfg := matrix.Object{
 		"m.homeserver": matrix.Object{"base_url": s.PublicBaseURL()},
 	}
+	if s.livekit != nil {
+		cfg[RTCFociWellKnownKey] = matrix.Array{matrix.Object{
+			"type":        LiveKitTransportType,
+			"url":         s.livekit.URL,
+			"server_name": s.serverName,
+		}}
+	}
+	return cfg
 }
 
 // PublicBaseURL is the URL clients should reach this homeserver on, as

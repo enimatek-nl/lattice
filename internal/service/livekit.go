@@ -39,6 +39,17 @@ import (
 // which "livekit" does not. Lattice answers the question as the specification asks it.
 const LiveKitTransportType = "m.livekit"
 
+// RTCFociWellKnownKey is the key MSC4143 publishes the call transports under, in the
+// /.well-known/matrix/client document — and in the copy of that document /login and /register
+// return with a session.
+//
+// It is a second place a client may look, not a duplicate to skip. The component that places a
+// call asks the homeserver's /rtc/transports; the shell around it falls back to this key, and a
+// client that finds neither concludes the server has no call infrastructure at all. That reading
+// is what an operator saw on 2026-12-06 as "Call is not supported … MISSING_MATRIX_RTC_TRANSPORT"
+// in a room this server hosted, while this server was signing tokens for the same SFU all day.
+const RTCFociWellKnownKey = "org.matrix.msc4143.rtc_foci"
+
 // LiveKitSlotApplication is the application type of the call application MSC4196
 // defines, and LiveKitDefaultSlot its default slot: the slot id is the state key of the
 // m.rtc.slot event, "{application}#{application_slot_id}".

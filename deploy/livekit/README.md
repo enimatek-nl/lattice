@@ -77,9 +77,32 @@ service registration it needed, and the OpenID exchange a client used to perform
 join. The access token on the request already says who is asking, and room membership is a row in
 Lattice's database, so the question the sidecar existed to ask has a local answer.
 
-Legacy is not supported by Lattice, by decision: no `/sfu/get`, no `org.matrix.msc4143.rtc_foci` in
-`.well-known`, no unstable route twins. **A client that still speaks the legacy flow will find no
-transport here**, and needs upgrading (Element Call and the MatrixRTC widgets are the ones to check)
-or keeps using the sidecar. The transport type this server announces is `m.livekit` — the
-specification's spelling, while MSC4195's own list of implementation differences records that the
-reference implementations still send `livekit`.
+Legacy is not supported by Lattice, by decision: no `/sfu/get`, no unstable route twins, no OpenID
+exchange. **A client that still speaks the legacy flow will find no transport here**, and needs
+upgrading (the Element Call and MatrixRTC widgets are the ones to check) or keeps using the sidecar.
+The transport type this server announces is `m.livekit` — the specification's spelling, while
+MSC4195's own list of implementation differences records that the reference implementations still
+send `livekit`.
+
+One item was struck from that list on 2026-12-06, and it is worth keeping the strike visible because
+the mistake was easy to make: the `org.matrix.msc4143.rtc_foci` entry in
+`/.well-known/matrix/client` **is** published. It had been read as the legacy sidecar's discovery
+mechanism. It is not — MSC4143 puts it in the client well-known, Element Web's `CallStore` falls back
+to it, and a deployment that answers `/rtc/transports` but not this sentence gets told, in a room it
+hosts itself: *"The server is not configured to work with Element Call"* (`MISSING_MATRIX_RTC_TRANSPORT`).
+What stays refused is the *form*: the entry names the SFU by `url`, never by `livekit_service_url`,
+because that field points at a standalone JWT service and Lattice signs the tokens itself.
+
+## What Lattice publishes so a client can find this SFU
+
+Nothing to configure. With `-livekit-url` set, the server answers:
+
+* `GET /_matrix/client/versions` → `org.matrix.msc4143.stable`, `org.matrix.msc4195.stable`;
+* `GET /_matrix/client/v1/rtc/transports` → `{"transports":[{"type":"m.livekit","url":"<-livekit-url>"}]}`;
+* `GET /.well-known/matrix/client` → `org.matrix.msc4143.rtc_foci` = that same entry plus
+  `"server_name"`, and the same document back on `/login` and `/register`.
+
+Point the client's homeserver at Lattice and the SFU comes from there. A test
+(`TestTheCallTransportIsInBothPlacesAClientMayLook`) pins that all three name the one URL the operator
+typed, and that none of them appears while no SFU is configured — an empty promise of a call is worse
+than an absent one.

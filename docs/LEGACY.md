@@ -171,6 +171,12 @@ newest standard" bought.
 - **`/sfu/get` and `/sfu/match`**, the client API of the standalone LiveKit JWT service. Clients talk
   MSC4143's `/_matrix/client/v1/rtc/*`. Consequence, stated plainly: a client old enough to know only
   `/sfu/get` cannot call on this server.
+  The same refusal shows one step earlier, in discovery: the transport this server publishes —
+  `/.well-known/matrix/client` under `org.matrix.msc4143.rtc_foci`, and `/rtc/transports` — names the
+  SFU by `url` and never by `livekit_service_url`, because there is no JWT service behind it. A client
+  that understands only `livekit_service_url` finds no transport here and says so out loud, in words
+  worth handing to whoever runs it: `MISSING_MATRIX_RTC_TRANSPORT`, "The server is not configured to
+  work with Element Call and no other call participant provides a usable transport".
 - **Legacy 1:1 VoIP call control.** `m.call`, `m.call.invite`, `m.call.candidates` are delivered as
   ordinary events and `GET /_matrix/client/v3/voip/turnServer` is answered, but this server implements
   no legacy call state machine: `livekit-eturnal` stays in the deployment for that path.
