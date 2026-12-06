@@ -41,14 +41,17 @@ func TestWellKnownClient(t *testing.T) {
 
 // TestWellKnownFederationEndpoint covers the other half of /.well-known/matrix/server:
 // it tells strangers where this server can be reached, and a peer that cannot reach it
-// cannot verify a single request signed by this server. A server name with no port means
-// port 8448, which is where a server that listens there wants to be found and where a
-// deployment behind a reverse proxy on 443 is never found.
+// cannot verify a single request signed by this server. So it names a port even when the
+// deployment named none - and it names 443, not 8448, because that is what a server behind
+// a reverse proxy is actually reachable on. Measured on 2026-12-06 with the bare form live:
+// peers followed {"m.server":"matrix.enimatek.nl"}, knocked on :8448, were refused, could
+// not fetch the signing key through that port either, and returned a key error for every
+// request.
 func TestWellKnownFederationEndpoint(t *testing.T) {
 	byName := NewServerWith(t, api.Config{AllowGuests: true, Federation: true})
 	resp := byName.MustDo(http.MethodGet, "/.well-known/matrix/server", "", nil, http.StatusOK)
-	if got := resp.Body["m.server"]; got != "test.server" {
-		t.Errorf("m.server = %v, want the server name itself (%s)", got, resp.Raw)
+	if got := resp.Body["m.server"]; got != "test.server:443" {
+		t.Errorf("m.server = %v, want the server name with the port it is reached on (%s)", got, resp.Raw)
 	}
 
 	behind := NewServerWith(t, api.Config{

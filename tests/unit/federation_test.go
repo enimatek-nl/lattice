@@ -744,3 +744,43 @@ func TestPeerAuthRefusalIsNotOurOwn(t *testing.T) {
 		}
 	}
 }
+
+// TestAuthorityForPortDefaults pins the three ways a name to dial comes about, and which
+// default belongs to each. Mixing the last two is what broke federation between two Lattice
+// instances on 2026-12-06: matrix.enimatek.nl published {"m.server":"matrix.enimatek.nl"}
+// after its takeover, a reader that treated that as "registered federation port" dialled
+// :8448, and every request came back as a signing-key refusal because the key endpoint was
+// unreachable over the same wrong port.
+func TestAuthorityForPortDefaults(t *testing.T) {
+	cases := []struct {
+		name      string
+		server    string
+		delegated string
+		want      string
+	}{
+		{"a name that names a port is used as it stands", "peer.example:9999", "", "peer.example:9999"},
+		{"a name that names a port ignores any delegation", "peer.example:9999", "other.example", "peer.example:9999"},
+		{"no delegation and no port means the registered federation port", "peer.example", "", "peer.example:8448"},
+		{"a delegation naming no port means 443", "peer.example", "matrix.example", "matrix.example:443"},
+		{"a delegation naming a port is used as it stands", "peer.example", "matrix.example:8448", "matrix.example:8448"},
+		{"an IPv6 delegation keeps its brackets", "peer.example", "[2001:db8::1]", "[2001:db8::1]:443"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := federation.AuthorityFor(tc.server, tc.delegated); got != tc.want {
+				t.Errorf("AuthorityFor(%q, %q) = %q, want %q", tc.server, tc.delegated, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAdvertiseAuthorityAlwaysNamesAPort covers the publishing side: a document that leaves
+// the port out lets each reader pick its own default, so Lattice never publishes one.
+func TestAdvertiseAuthorityAlwaysNamesAPort(t *testing.T) {
+	if got := federation.AdvertiseAuthority("matrix.example"); got != "matrix.example:443" {
+		t.Errorf("AdvertiseAuthority = %q, want matrix.example:443", got)
+	}
+	if got := federation.AdvertiseAuthority("matrix.example:8448"); got != "matrix.example:8448" {
+		t.Errorf("AdvertiseAuthority = %q, want the port the operator chose", got)
+	}
+}

@@ -780,34 +780,26 @@ func (t *Transport) rememberBase(serverName, baseURL string, expiresMS int64) {
 	t.mu.Unlock()
 }
 
-// resolveBaseURL applies the discovery rules: a name with an explicit port is used
-// as it stands, otherwise the well-known delegation is consulted, and its m.server
-// value is used in place of the name.
+// resolveBaseURL applies the discovery rules: a name with an explicit port is used as it
+// stands, otherwise the peer's /.well-known/matrix/server is consulted, and
+// [AuthorityFor] turns what comes back into a host and port to dial.
 func (t *Transport) resolveBaseURL(ctx context.Context, serverName string) (string, error) {
 	host, _, hasPort := ServerNameParts(serverName)
-	if !hasPort {
-		// A well-known document that is missing, unparseable, or on a server that
-		// refuses the connection means "no delegation", not "this peer cannot be
-		// reached": the discovery rules fall back to the name itself on the registered
-		// federation port. Treating the lookup's failure as fatal makes every server
-		// that does not publish a delegation unreachable, which is most of them - and
-		// the failure arrives as a connection error rather than a 404, because the
-		// lookup goes to port 443 whether anything listens there or not.
-		delegated, err := t.wellKnownServer(ctx, host)
-		if err != nil {
-			log.Printf("federation: no server delegation from %s, using the name as it stands: %v", host, err)
-		}
-		if delegated != "" {
-			serverName = delegated
-		}
+	if hasPort {
+		return "https://" + AuthorityFor(serverName, ""), nil
 	}
-	// A name without a port means the registered federation port, not 443: a
-	// homeserver behind a reverse proxy on 443 publishes that through
-	// /.well-known/matrix/server rather than by dropping the port.
-	if _, _, hasPort := ServerNameParts(serverName); !hasPort {
-		serverName = fmt.Sprintf("%s:%d", serverName, defaultFederationPort)
+	// A well-known document that is missing, unparseable, or on a server that refuses the
+	// connection means "no delegation", not "this peer cannot be reached": the discovery
+	// rules fall back to the name itself on the registered federation port. Treating the
+	// lookup's failure as fatal makes every server that does not publish a delegation
+	// unreachable, which is most of them - and the failure arrives as a connection error
+	// rather than a 404, because the lookup goes to port 443 whether anything listens
+	// there or not.
+	delegated, err := t.wellKnownServer(ctx, host)
+	if err != nil {
+		log.Printf("federation: no server delegation from %s, using the name as it stands: %v", host, err)
 	}
-	return "https://" + serverName, nil
+	return "https://" + AuthorityFor(serverName, delegated), nil
 }
 
 // wellKnownServer asks a hostname for its delegation. Any answer that is not a
@@ -842,6 +834,45 @@ func (t *Transport) wellKnownServer(ctx context.Context, host string) (string, e
 		return "", nil
 	}
 	return delegated, nil
+}
+
+// AuthorityFor decides the host:port to dial, from the name a caller was given and the
+// `m.server` value that name's /.well-known/matrix/server published ("" when it published
+// nothing usable). Three cases, and the difference between the last two is what a federation
+// outage came down to on 2026-12-06:
+//
+//   - the name already names a port: use it, and nobody's defaults are consulted;
+//   - the peer delegated to a name with no port: **443**, the default port of the scheme the
+//     delegation was fetched over, which is how Synapse reads it. A delegation is an
+//     instruction from that server about how to reach it; reading it as something else is
+//     indistinguishable from the server having disappeared;
+//   - nothing was delegated and the name names no port: the registered federation port 8448,
+//     which is where a server listening there wants to be found.
+func AuthorityFor(serverName, delegated string) string {
+	// A name that already names a port is an instruction in the room state or the user ID,
+	// and no document on a web server outranks it. (The specification only consults the
+	// delegation when the name names no port; checked here as well so a caller cannot get
+	// the order wrong.)
+	if _, _, hasPort := ServerNameParts(serverName); hasPort {
+		return serverName
+	}
+	if delegated != "" {
+		return WithPort(delegated, "443")
+	}
+	return WithPort(serverName, fmt.Sprintf("%d", defaultFederationPort))
+}
+
+// AdvertiseAuthority is the publishing side of the same rule: the value this server puts in
+// its own /.well-known/matrix/server, always naming a port. A port-less value is not a free
+// shorthand, because readers disagree about it - see [AuthorityFor] for what that cost.
+func AdvertiseAuthority(serverName string) string { return WithPort(serverName, "443") }
+
+// WithPort returns the server name with the given default applied when it names none.
+func WithPort(serverName, defaultPort string) string {
+	if _, _, hasPort := ServerNameParts(serverName); hasPort {
+		return serverName
+	}
+	return serverName + ":" + defaultPort
 }
 
 // ServerNameParts splits a Matrix server name into the host to connect to and the

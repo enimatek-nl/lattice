@@ -59,7 +59,15 @@ Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
 Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
 # media needs no line: -media defaults to on and its store lives beside the database in /data
 Environment=LATTICE_FEDERATION=1
-Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl
+# The advertised address has to name its port. Measured 2026-12-06 right after the switch: with a bare
+# matrix.enimatek.nl here, this server's /.well-known/matrix/server answered {"m.server":"matrix.enimatek.nl"},
+# and a peer following it dialled matrix.enimatek.nl:8448 - refused, because nothing listens there.
+# Every delivery then failed twice over: the PDUs never arrived, and the peer could not fetch this
+# server's signing key either, so it answered "signed with ed25519:3F8d50EQ, which it does not publish" -
+# a key error on top of a port error, which is what made it look like a broken takeover.
+# (internal/federation/transport.go also learned to read a port-less delegation as 443, which is what the
+# specification says; naming the port stays the explicit and safer thing to do.)
+Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl:443
 # accounts arrive by import; nobody signs themselves up here
 Environment=LATTICE_DISABLEREGISTRATION=1
 EnvironmentFile=/home/enimatek/.config/lattice-enimatek.env
