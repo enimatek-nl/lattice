@@ -251,6 +251,46 @@ matrix-rust-sdk already do. The argument is not specific to this server — it a
 a person migrates away from.
 
 
+## L9 — a room that never named a slot is a room where calling works
+
+**What is accepted.** A call token is signed for a room that holds **no `m.rtc.slot` event** for the slot
+at all. A slot the room *closed* (an event whose `status` is anything other than `open`) is still refused,
+and so is anybody who is not joined to the room. Counted as `SlotlessRoomUses` in `GET /_lattice/legacy`.
+
+**Why, measured.** MSC4196 does not open a slot from the server: it has the **client** put the open
+`m.rtc.slot` event into the `initial_state` of a `private_chat` or `trusted_private_chat` `/createRoom`,
+"so that a plain member can start a call without depending on a room administrator to send the slot event
+later". A room written by an older server has therefore never seen one, and MSC4195 makes *room
+membership* the authorisation for a token — not the presence of a state event.
+
+The field measurement was a direct message imported from Synapse on 2026-12-06. Both people were joined,
+both dialled, and every token request answered:
+
+```
+403 M_FORBIDDEN  slot m.call#room is not open in !phWiIiQPMGzqTLIcJt:matrix.enimatek.nl:
+                 the room holds no open m.rtc.slot event for this slot
+```
+
+The room's only call state was a pile of legacy `org.matrix.msc3401.call.member` rows the import had
+carried (row L1). Calls had worked on the previous server because that one — `lk-jwt-service` — trusted
+membership. Reading an absent event as a refusal turned every imported room, and every room created by a
+client whose slots flag is off, into a room where calls are forbidden; an absent event is silence, not a
+refusal.
+
+**What it costs, and what it cannot tell.** A room cannot *disable* calling by forgetting the event,
+because forgetting and refusing look the same from here. A room that wants calls off writes the event with
+`status: closed`, which is honoured, and MSC4196's own wording about the preset default implies the same
+distinction. Rooms this server creates get the open slot at creation (already shipped,
+`TestCallSlotIsBornWithTheRoom`), so the fallback only ever fires for rooms that came from elsewhere.
+
+**Exit.** `SlotlessRoomUses` stops growing for a release and no room imported from another server is left;
+then drop the `noEvent` branch of `rtcSlotState` in `internal/service/livekit.go` so an absent slot event
+is refused again.
+
+**Chase.** Nobody's client: this row retires when the rooms do. What *is* worth chasing is MSC4196's
+server-side alternative — writing the open slot into a room that has none, a one-time repair pass — which
+would retire the row without waiting for rooms to be rebuilt.
+
 ## Not carried, on purpose
 
 Saying what was refused is as much a part of this ledger as what was accepted — it is what "only the

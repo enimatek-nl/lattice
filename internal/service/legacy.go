@@ -181,5 +181,30 @@ func LegacyAudit() []LegacyRow {
 				"applies to any server a person migrates away from",
 			Uses: CarriedPositionUses(),
 		},
+		{
+			ID:   "L9",
+			Kind: "interop",
+			What: "a call token signed for a room that holds no m.rtc.slot event for the slot at " +
+				"all (a slot the room never named is treated as open; a slot the room closed is " +
+				"still refused)",
+			Added: "0.2.50",
+			Code:  "internal/service/livekit.go",
+			Why: "MSC4196 has the client put the open slot event into the initial_state of a " +
+				"private_chat or trusted_private_chat /createRoom - so that room members can call " +
+				"without depending on an administrator sending the event later - which means a room " +
+				"created before a client did that has no event to be found. Measured 2026-12-06 in a " +
+				"direct message imported from Synapse: both people joined, both dialled, every token " +
+				"request answered 403 slot m.call#room is not open in " +
+				"!phWiIiQPMGzqTLIcJt:matrix.enimatek.nl, and the room's only call state was the " +
+				"legacy org.matrix.msc3401.call.member rows the import carried. An absent event is " +
+				"silence, not a refusal",
+			Exit: "when SlotlessRoomUses stops growing for a release (watch GET /_lattice/legacy) " +
+				"and no room imported from another server is left, drop the noEvent branch of " +
+				"rtcSlotState so an absent slot event is refused again. Rooms Lattice creates already " +
+				"carry the event - see TestCallSlotIsBornWithTheRoom",
+			Chase: "nobody: this row retires when the rooms do, not the clients. A client that wants " +
+				"a room's calls explicitly switchable writes the slot event with status closed",
+			Uses: SlotlessRoomUses(),
+		},
 	}
 }

@@ -1160,7 +1160,12 @@ func TestASlotNamedInTheOldSpellingIsTheSameCall(t *testing.T) {
 // makes an open `m.rtc.slot` event a condition of joining; a server that signs anyway hands out a
 // token that its own webhook takes back seconds later, which a caller experiences as a connection
 // lost right after dialling.
-func TestASlotTheRoomNeverOpenedIsRefused(t *testing.T) {
+// TestASlotTheRoomClosedIsRefused is the half that must stay: a room that *said* it closed the
+// slot has ended this application, and a token for it would be a call the room refused. (The name
+// used to be TestASlotTheRoomNeverOpenedIsRefused, which is no longer true of this server: a room
+// that never opened a slot is a room that predates slots - see
+// TestACallInARoomThatHasNoSlotEventStillRuns.)
+func TestASlotTheRoomClosedIsRefused(t *testing.T) {
 	server, sfu := liveKitServer(t)
 	session := server.Register("closer", "hunter22")
 	roomID := startCallRoom(t, server, session, "memberCloser")
@@ -1674,4 +1679,71 @@ func announcedTransports(t *testing.T, announced any, where string) []map[string
 		}
 	}
 	return entries
+}
+
+// TestACallInARoomThatHasNoSlotEventStillRuns is the imported-room case, and it is the reason
+// calls worked before a takeover and stopped after it.
+//
+// MSC4196 lets the *client* open a slot by putting the event in the `initial_state` of a
+// `private_chat` or `trusted_private_chat` `/createRoom`, "without depending on a room
+// administrator to send the slot event later". A room written by an older server has never seen
+// one, so requiring it makes every imported room a room where calls are forbidden - measured on
+// 2026-12-06 in a direct message imported from Synapse, where both people were joined, both
+// dialled, and every token request came back `403 slot m.call#room is not open`: the room's only
+// call state was the legacy `org.matrix.msc3401.call.member` rows the import had carried.
+//
+// `public_chat` is the preset Lattice creates without a slot event (see
+// TestCallSlotIsBornWithTheRoom), so it stands in for a room that arrived from elsewhere: what the
+// token has to rest on is the membership, which is what MSC4195 makes the authorisation.
+func TestACallInARoomThatHasNoSlotEventStillRuns(t *testing.T) {
+	server, sfu := liveKitServer(t)
+	session := server.Register("vintage", "hunter22")
+	roomID := server.CreateRoom(session, map[string]any{"preset": "public_chat"})
+
+	// The room really holds no slot event, otherwise this test proves nothing.
+	state := server.MustDo(http.MethodGet, "/_matrix/client/v3/rooms/"+roomID+"/state", session.As(), nil, http.StatusOK)
+	for _, entry := range state.Array {
+		event, _ := entry.(map[string]any)
+		if event["type"] == "m.rtc.slot" {
+			t.Fatalf("the fixture room holds a slot event after all: %v", event)
+		}
+	}
+
+	before := service.SlotlessRoomUses()
+	for _, slot := range []string{"m.call#room", "m.call#ROOM"} {
+		issued := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(),
+			map[string]any{
+				"url":       liveKitTestURL,
+				"room_id":   roomID,
+				"slot_id":   slot,
+				"member_id": "memberVintage",
+			}, http.StatusOK)
+		// MSC4195's field is `jwt` - the LiveKit token itself.
+		if token, _ := issued.Body["jwt"].(string); token == "" {
+			t.Errorf("no token for slot %s in a room that never named one: %s", slot, issued.Raw)
+		}
+	}
+
+	if grew := service.SlotlessRoomUses() - before; grew != 2 {
+		t.Errorf("ledger row L9 counted %d uses, want 2: the fallback ran but was not counted, so its "+
+			"exit criterion will never be readable (GET /_lattice/legacy)", grew)
+	}
+	// And it was a real call room: the SFU was asked for it.
+	if created, _ := sfu.snapshot(); len(created) == 0 {
+		t.Error("the token was signed without preparing the LiveKit room")
+	}
+
+	// Somebody who is not in the room is still refused - the fallback is about the slot event, not
+	// about who may call.
+	stranger := server.Register("passerby", "hunter22")
+	refused := server.Do(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", stranger.As(),
+		map[string]any{
+			"url":       liveKitTestURL,
+			"room_id":   roomID,
+			"slot_id":   "m.call#room",
+			"member_id": "memberPasserby",
+		})
+	if refused.Status != http.StatusForbidden || refused.ErrCode() != "M_FORBIDDEN" {
+		t.Errorf("a stranger to the room got %d %s, want 403 M_FORBIDDEN", refused.Status, refused.Raw)
+	}
 }

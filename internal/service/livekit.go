@@ -31,6 +31,7 @@ import (
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
+	"sync/atomic"
 )
 
 // LiveKitTransportType is the transport identifier MSC4195 announces.
@@ -553,7 +554,7 @@ func (s *Service) issueLiveKitToken(ctx context.Context, userID string, req Live
 	// alternative, which is what this function used to do, is to hand out a token the room's own
 	// webhook takes back a few seconds later, and a caller experiences that as a connection lost
 	// right after dialling.
-	open, reason, slotErr := s.rtcSlotOpen(ctx, req.RoomID, slotID)
+	slot, slotErr := s.rtcSlotState(ctx, req.RoomID, slotID)
 	if slotErr != nil {
 		var refused *matrix.Error
 		if errors.As(slotErr, &refused) {
@@ -561,8 +562,11 @@ func (s *Service) issueLiveKitToken(ctx context.Context, userID string, req Live
 		}
 		return "", matrix.ErrInternal(slotErr)
 	}
-	if !open {
-		return "", matrix.ErrForbidden("slot %s is not open in %s: %s", slotID, req.RoomID, reason)
+	if !slot.allowed() {
+		return "", matrix.ErrForbidden("slot %s is not open in %s: %s", slotID, req.RoomID, slot.reason)
+	}
+	if slot.noEvent {
+		slotlessRoomUses.Add(1)
 	}
 	roomName, plainErr := LiveKitRoomName(req.RoomID, slotID)
 	if plainErr != nil {
@@ -649,29 +653,83 @@ func (s *Service) LiveKitParticipantAllowed(ctx context.Context, roomID, slotID,
 	return s.rtcMemberJoined(ctx, roomID, slotID, sender, memberID)
 }
 
-// rtcSlotOpen asks the room whether a slot is open: an m.rtc.slot state event at that
-// state key whose status is "open".
+// rtcSlotOpen asks the room whether a call may run in this slot.
+//
+// Three situations matter, and collapsing the middle one into the last is what stopped calls in
+// direct messages on a server people had just moved to: `403 slot m.call#room is not open in
+// !phWiIi…:matrix.enimatek.nl`, in a room where both people were sitting and calling.
+//
+//   - the room holds an open `m.rtc.slot` for the slot: calls run;
+//   - the room holds **none at all**: calls run too. MSC4196 puts the event there through the
+//     *client*, which includes it in the `initial_state` of a `private_chat` or
+//     `trusted_private_chat` `/createRoom` - "Including the slot event at room creation time,
+//     ensures that room members are able to have calls in the room without depending on a room
+//     administrator to send the slot event later". So a room created before a client did that has
+//     no event to be found: every room imported from Synapse, and every room created by a client
+//     whose slots flag is off (it is a labs flag, off by default). Reading an absent event as a
+//     refusal turns "nobody ever wrote the invitation" into "this room forbids calls", and it is
+//     the room's *membership* that MSC4195 makes the authorisation;
+//   - the room holds an event that says anything other than open: the room ended this application,
+//     which is a real decision and gets its own reason.
+//
+// The exit for the second case is RTC step L7 (Lattice writing the open slot itself when a room is
+// created with those presets, which the MSC names as the server-side alternative), after which a
+// room without a slot event really would mean "not enabled".
 func (s *Service) rtcSlotOpen(ctx context.Context, roomID, slotID string) (bool, string, error) {
+	state, err := s.rtcSlotState(ctx, roomID, slotID)
+	return state.allowed(), state.reason, err
+}
+
+// rtcSlotState is rtcSlotOpen with the distinction callers need to count: whether the room holds
+// an event naming the slot at all. [slotlessRoomUses] counts the tokens that went out because the
+// room predated slot events, and that number is the exit criterion of ledger row L9.
+func (s *Service) rtcSlotState(ctx context.Context, roomID, slotID string) (rtcSlotAnswer, error) {
+	var sawEvent bool
 	for _, key := range rtcSlotLookupKeys(slotID) {
-		state, err := s.db.StateRepo.Get(roomID, matrix.TypeRTCSlot, key)
+		event, err := s.db.StateRepo.Get(roomID, matrix.TypeRTCSlot, key)
 		if err != nil {
 			if persist.IsNotFound(err) {
 				continue
 			}
-			return false, "", matrix.ErrInternal(err)
+			return rtcSlotAnswer{}, matrix.ErrInternal(err)
 		}
+		sawEvent = true
 		var content struct {
 			Status string `json:"status"`
 		}
-		if err := matrix.DecodeContent(matrix.RawMessage(state.Content), &content); err != nil {
-			return false, "the slot event's content cannot be read", nil
+		if err := matrix.DecodeContent(matrix.RawMessage(event.Content), &content); err != nil {
+			// An event that exists and cannot be read is not an absent one: the room did say
+			// something about this slot, and this server will not guess what.
+			return rtcSlotAnswer{closed: true, reason: "the slot event's content cannot be read"}, nil
 		}
 		if content.Status == "open" {
-			return true, "", nil
+			return rtcSlotAnswer{}, nil
 		}
 	}
-	return false, "the room holds no open m.rtc.slot event for this slot", nil
+	if !sawEvent {
+		return rtcSlotAnswer{noEvent: true}, nil
+	}
+	return rtcSlotAnswer{closed: true, reason: "the room closed this slot"}, nil
 }
+
+// rtcSlotAnswer is what a room says about one slot: it opened it, it closed it, or it never said
+// anything - the last being the case a room created before slot events is in.
+type rtcSlotAnswer struct {
+	closed  bool
+	noEvent bool
+	reason  string
+}
+
+// allowed is the decision: open (nothing to read means open, see [Service.rtcSlotOpen]) unless the
+// room closed the slot.
+func (a rtcSlotAnswer) allowed() bool { return !a.closed }
+
+// slotlessRoomUses counts tokens signed for a slot the room never named. Row L9's exit is this
+// counter staying still while the rooms that came from another server are gone.
+var slotlessRoomUses atomic.Int64
+
+// SlotlessRoomUses is the counter behind ledger row L9.
+func SlotlessRoomUses() int64 { return slotlessRoomUses.Load() }
 
 // roomJoined answers the question every RTC decision starts from: is this user joined to this
 // room right now.
