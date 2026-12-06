@@ -111,6 +111,14 @@ the spelling `~/.config/lattice.env` already uses.
 loopback-only listener, the instance answering through it, and the proxy reachable from inside a NAT'd
 container - plus the control case that shows why the `AddHost` lines are there.
 
+The operator's inventory file, `vaulteq.com:~/iac/docker-compose.yaml` (a git repository), carries the
+same story in comments: `STAYS` over caddy, livekit and livekit-redis, `RETIRED BY THE SWITCH - DO NOT
+DELETE YET` over synapse, synapse-livekit and livekit-eturnal, and the compose form of `lattice-enimatek`
+at the bottom **commented out** - the quadlet unit owns the container today, and a container name cannot
+have two owners, because the next `podman-compose up` would recreate the systemd-managed one. Comments
+only, verified: `git diff --stat` is 113 insertions and no deletions, `podman-compose config` reads it,
+and the file's backup sits beside it as `docker-compose.yaml.bak-<timestamp>`.
+
 Two things in the unit are deliberate and should not be "tidied":
 
 Two things in it are deliberate and should not be "tidied":
