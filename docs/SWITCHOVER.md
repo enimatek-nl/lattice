@@ -578,6 +578,24 @@ with the token their client already had and see the same number of rooms as befo
    (`dial .well-known: unknown network .well-known`), and with the static `handle` blocks gone the site's
    own `file_server` answered the well-known with 404. Correct shape: one rule per path, both to 8010.
 
+**The first thing the switch revealed** was not federation or keys, it was the position clients carry.
+Element Web on matrix.enimatek.nl showed `M_UNKNOWN_POS` for `s83141_1201662_…` and never recovered, and
+@pico's pi-courier stopped responding: an imported account keeps the position the old server gave it,
+and matrix-js-sdk has no handling of that error on v2 `/sync` (docs/LEGACY.md row L8 holds the
+measurement). Fixed in v0.2.47 and read back on that release: the same request answers **200 with 13
+joined rooms and 1 invite**, the `next_batch` it mints is honoured, and the instance log shows the live
+clients being carried over on their own:
+
+```
+lattice: a batch token from another server arrived (s83143_1201664_…): answering as a first sync
+         instead of M_UNKNOWN_POS, because matrix-js-sdk keeps sending it - counted as ledger row L8
+```
+
+A `/messages` page for an imported room is empty until something new is said in it: the import carries
+state, not the timeline, so there is nothing local to page through (the empty page is the known limit,
+not the fallback misbehaving - `TestAMessagesWindowFromACarriedTokenStartsAtTheNewest` pins the
+fallback in a room that does hold events).
+
 **Rollback state**: `~/switch/` holds `Caddyfile.bak.20261206T152502Z` (the whole original file: 8008
 **and** the two handle blocks) plus the later partial ones, `homeserver.copy.db`, the phase reports and
 `lattice-enimatek-data-20261206-1605.tar.gz`. `rollback.sh` now picks the newest backup that still
