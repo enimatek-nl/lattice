@@ -24,7 +24,8 @@ Volume=/home/enimatek/switch:/import:ro
 Environment=LATTICE_ADDR=:8010
 Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
 Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
-Environment=LATTICE_MEDIA=/data/media
+# Media is on by default and its store lives with the database in /data; set
+# LATTICE_MAX_UPLOAD_SIZE only to change the 50 MB-ish default Synapse had too.
 Environment=LATTICE_FEDERATION=1
 Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl
 # accounts arrive by import; nobody signs themselves up here
