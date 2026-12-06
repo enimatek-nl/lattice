@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -593,7 +594,33 @@ func (s *Service) issueLiveKitToken(ctx context.Context, userID string, req Live
 	if tokenErr != nil {
 		return "", matrix.ErrInternal(tokenErr)
 	}
+	// The seat is recorded after the signature exists and before the token leaves: the reconcile
+	// pass decides whether a participant may stay, and the row saying "this server signed for that
+	// identity in that room" is what makes that judgement about a seat of ours rather than somebody
+	// else's. Losing the row costs a stricter pass, never a wrong removal of a foreign seat, so a
+	// failure here is logged and the token still goes out.
+	if seatErr := s.recordLiveKitSeat(ctx, roomName, identity, userID); seatErr != nil {
+		log.Printf("livekit: the seat of %s in %s could not be recorded: %v", identity, roomName, seatErr)
+	}
 	return token, nil
+}
+
+// recordLiveKitSeat notes that this server signed a join token for one identity in one LiveKit room.
+func (s *Service) recordLiveKitSeat(ctx context.Context, roomName, identity, userID string) error {
+	if err := ctx.Err(); err != nil {
+		return matrix.ErrInternal(err)
+	}
+	now := s.NowMS()
+	if err := s.db.LiveKitSeatRepo.Touch(&persist.LiveKitSeat{
+		RoomName: roomName,
+		Identity: identity,
+		UserID:   userID,
+		IssuedTS: now,
+		SeenTS:   now,
+	}); err != nil {
+		return matrix.ErrInternal(err)
+	}
+	return nil
 }
 
 // LiveKitParticipantAllowed re-answers the question the SFU just asked: may this

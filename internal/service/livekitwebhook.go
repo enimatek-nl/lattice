@@ -113,7 +113,13 @@ func (s *Service) liveKitParticipantMayBeHere(ctx context.Context, liveRoom, ide
 	if err != nil {
 		return false, "", matrix.ErrInternal(err)
 	}
-	for _, event := range events {
+	// Newest claim first. [persist.EventRepo.Sticky] answers in stream order, and the claim that
+	// counts is the last one written at the state key: read the other way, a claim a later event
+	// has already ended - the member who wrote their leave - is the one that answers, and a seat
+	// whose call was over keeps its place on the SFU. Measured on 2026-12-06 that way: the room
+	// held the leave, the gate honoured the join beneath it.
+	for next := len(events) - 1; next >= 0; next-- {
+		event := events[next]
 		if event.Type != matrix.TypeRTCMember {
 			continue
 		}
@@ -158,7 +164,46 @@ func (s *Service) liveKitParticipantMayBeHere(ctx context.Context, liveRoom, ide
 	if reason != "" {
 		return false, reason, nil
 	}
+	// Nothing in the room's state names this identity in either dialect, and two very different
+	// things lead here. Only one of them is ours to act on:
+	//
+	//   - a seat this server signed for, whose claim has since ended. Their client left, or wrote
+	//     the empty claim that means left, and the token still has minutes to live. Taking the seat
+	//     is the whole point of this pass;
+	//   - a seat this server never signed for. A LiveKit room is addressable by anybody holding a
+	//     token for it, and the standalone LiveKit JWT service beside a Synapse hands those out for
+	//     the same SFU, so a deployment can hold a participant whose identity no claim in the room
+	//     can derive. Measured on 2026-12-06: exactly such a seat was removed on the next pass, and
+	//     the field report was a call whose video ran for a minute and then went black on both
+	//     sides. Kicking it does not end their call - the server that signed their token can do
+	//     that - it only ends their media and leaves the room churning.
+	//
+	// A token this server did not sign is not its to revoke. The pass leaves the seat alone and
+	// says so, so an operator can see two issuers in one room instead of reading a removal that
+	// was never a protection.
+	if issued, seatErr := s.seatedLiveKitParticipant(record.Name, identity); seatErr != nil {
+		return false, "", seatErr
+	} else if !issued {
+		log.Printf("livekit: leaving %s in the LiveKit room of %s alone: no token this server signed carries that identity, so the seat belongs to whoever signed it (docs/RTC-PLAN.md: one SFU, one issuer per deployment)",
+			identity, record.RoomID)
+		return true, "", nil
+	}
 	return false, "no live m.rtc.member or org.matrix.msc3401.call.member event names that participant", nil
+}
+
+// seatedLiveKitParticipant reports whether this server signed a join token carrying that identity
+// into that LiveKit room: the difference between a seat it granted and one it merely shares.
+func (s *Service) seatedLiveKitParticipant(roomName, identity string) (bool, error) {
+	identities, err := s.db.LiveKitSeatRepo.Identities(roomName)
+	if err != nil {
+		return false, matrix.ErrInternal(err)
+	}
+	for _, candidate := range identities {
+		if candidate == identity {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // legacyCallMemberHere answers the same question from the pre-MSC4143 membership event, the type

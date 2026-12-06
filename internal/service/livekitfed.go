@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -123,6 +124,12 @@ func (s *Service) LiveKitTokenForPeer(ctx context.Context, peer string, req Live
 	token, tokenErr := s.livekit.joinToken(identity, roomName, true, s.Now(), s.livekit.TokenTTL)
 	if tokenErr != nil {
 		return "", matrix.ErrInternal(tokenErr)
+	}
+	// Recorded as a seat of ours, because it is one: this server signed the token, so this server
+	// is the one that can and must take the participant out when their claim ends. A relayed seat
+	// left off this ledger would be read as foreign and left sitting on the SFU forever.
+	if seatErr := s.recordLiveKitSeat(ctx, roomName, identity, req.UserID); seatErr != nil {
+		log.Printf("livekit: the relayed seat of %s in %s could not be recorded: %v", identity, roomName, seatErr)
 	}
 	return token, nil
 }

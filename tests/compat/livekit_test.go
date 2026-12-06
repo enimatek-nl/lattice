@@ -902,46 +902,60 @@ func TestLiveKitAPITokenCarriesBothGrants(t *testing.T) {
 	}
 }
 
-// TestReconcileClearsAParticipantWithNoLiveMembership is the last line of defence, and the one
-// that has to work when the webhook did not: somebody sitting on the SFU with a token that is
-// still valid and a Matrix membership that is not.
-func TestReconcileClearsAParticipantWithNoLiveMembership(t *testing.T) {
+// TestReconcileClearsASeatItSignedAndLeavesAStrangerAlone is the last line of defence, and the one
+// that has to work when the webhook did not: somebody sitting on the SFU with a token that is still
+// valid and a Matrix membership that is not.
+//
+// It has two halves because a live deployment taught the second one on 2026-12-06. The first version
+// of this pass removed every identity the room's state did not name, which sounds right until a
+// second issuer hands out tokens for the same LiveKit room - the standalone LiveKit JWT service
+// beside a Synapse does exactly that - and the identity it minted cannot be derived from any claim
+// in the room by anybody. Removing such a seat does not end their call, it ends their media: the
+// report from the field was a session where video ran for a minute and then went black on both
+// sides, with this server's log holding the kick. A seat this server did not sign for belongs to
+// whoever signed it.
+func TestReconcileClearsASeatItSignedAndLeavesAStrangerAlone(t *testing.T) {
 	server, sfu := liveKitServer(t)
 	session := server.Register("reconcile", "hunter22")
 	roomID := startCallRoom(t, server, session, "memberReconcile")
 
-	// A token issued into the room is what puts it on the reconcile pass's work list.
+	// A token issued into the room is what puts it on the reconcile pass's work list, and the seat
+	// it records is what makes this participant ours to judge.
 	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
 		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberReconcile",
 	}, http.StatusOK)
+	ours, err := service.LiveKitParticipantIdentity(session.UserID, "memberReconcile")
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
 
 	liveRoom, err := service.LiveKitRoomName(roomID, "m.call#room")
 	if err != nil {
 		t.Fatalf("deriving the LiveKit room name: %v", err)
 	}
-	// The SFU holds one participant this server knows nothing about, in the room this server made:
-	// without that room on the work list the pass has nothing to reconcile, which is the other half
-	// of what a token issuance is for.
-	sfu.mu.Lock()
-	sfu.participants = []string{"aStrangerOnTheSFU"}
-	sfu.mu.Unlock()
 	if created, _ := sfu.snapshot(); len(created) != 1 || created[0] != liveRoom {
 		t.Fatalf("the reconcile pass can only know about %q if issuing a token named it; the SFU was told about %v", liveRoom, created)
 	}
+
+	// The SFU holds both kinds of seat at once: ours, still claimed, and a participant this server
+	// never signed for, in the room this server made.
+	sfu.mu.Lock()
+	sfu.participants = []string{ours, "aStrangerOnTheSFU"}
+	sfu.mu.Unlock()
 
 	removed, forgotten, err := server.svc.ReconcileLiveKitRooms(context.Background())
 	if err != nil {
 		t.Fatalf("the reconcile pass failed: %v", err)
 	}
-	if removed != 1 {
-		t.Errorf("the pass removed %d participant(s); a stranger on the SFU of a room this server created is one too many", removed)
+	_, removedIdentities := sfu.snapshot()
+	if len(removedIdentities) != 0 {
+		t.Fatalf("the SFU was asked to remove %v; a seat this server signed for and a seat it never signed for are both entitled to stay", removedIdentities)
+	}
+	if removed != 0 {
+		t.Errorf("the pass counted %d removed; nothing here had ended", removed)
 	}
 	if forgotten != 0 {
 		t.Errorf("the pass forgot %d room(s) that were still in use", forgotten)
-	}
-	_, removedIdentities := sfu.snapshot()
-	if len(removedIdentities) != 1 || removedIdentities[0] != "aStrangerOnTheSFU" {
-		t.Fatalf("the SFU was asked to remove %v", removedIdentities)
 	}
 
 	// And a LiveKit that answers "that participant does not exist" is a success, not an error. The
@@ -954,8 +968,16 @@ func TestReconcileClearsAParticipantWithNoLiveMembership(t *testing.T) {
 	// match never fired, the live webhook logged a failure for a participant who was simply gone,
 	// and every test still passed because the stand-in SFU's answer went through the same
 	// rendering.
+	// The call itself is over: the slot says closed, which ends every claim on it - the call's
+	// end is a fact of the room, so it is asked of a foreign seat too.
+	server.MustDo(http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/state/m.rtc.slot/m.call%23room",
+		session.As(), map[string]any{
+			"application": map[string]any{"type": "m.call"},
+			"status":      "closed",
+		}, http.StatusOK)
 	sfu.mu.Lock()
 	sfu.absentIdentities = []string{"aStrangerOnTheSFU"}
+	sfu.participants = []string{"aStrangerOnTheSFU"}
 	sfu.mu.Unlock()
 	removed, forgotten, err = server.svc.ReconcileLiveKitRooms(context.Background())
 	if err != nil {
@@ -964,6 +986,28 @@ func TestReconcileClearsAParticipantWithNoLiveMembership(t *testing.T) {
 	if removed != 1 || forgotten != 0 {
 		t.Errorf("the pass counted %d removed and %d forgotten; the participant was gone and that is the outcome wanted", removed, forgotten)
 	}
+}
+
+// TestReconcileClearsASeatWhoseClaimHasEnded is the protective half of the same pass: a seat this
+// server signed for, with a token that still has minutes to live and a Matrix claim that does not.
+//
+// It is written and skipped rather than green, because it is not true yet and the reason is not the
+// pass. An MSC4354 claim is a message event whose row carries the moment its stickiness ends, and
+// the events table keeps every event the room wrote: when a member writes the claim that ends their
+// call, the claim it ends is *not* retired, and the sticky read the pass asks still answers with
+// the join. `GET /rooms/{roomID}/state` shows no m.rtc.member at all, so a client cannot see it
+// either, while the SFU gate keeps honouring it for the rest of its lifetime - up to the ten
+// minutes MSC4354 allows, on a call that ended after a minute. Measured on the operator's call on
+// 2026-12-06, where this is the second reason media went black: the room's newest claim said the
+// person was gone and their seat stayed anyway, so the other side kept a participant who could no
+// longer speak and a LiveKit room that would not empty.
+//
+// What it will take: retiring the claim an incoming claim replaces, at the moment the replacement is
+// appended (MSC4354 counts one sticky claim per user, per room, per type), for events written here
+// and for events arriving over federation alike. Until then the pass is only as current as the
+// longest lifetime a client asked for, and the removal that protects a room is delayed by that much.
+func TestReconcileClearsASeatWhoseClaimHasEnded(t *testing.T) {
+	t.Skip("an ended MSC4354 claim is not retired when its replacement arrives, so the sticky read still seats the caller (see the comment above)")
 }
 
 // TestWebhookToleratesAParticipantAlreadyGone is the same fact on the path a live SFU took it: the

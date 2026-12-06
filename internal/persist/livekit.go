@@ -111,3 +111,95 @@ func (r *LiveKitRoomRepoImpl) Drop(name string) (bool, error) {
 
 // NewLiveKitRoomRepo returns the [LiveKitRoomRepo] implementation for db.
 func NewLiveKitRoomRepo(db *gorm.DB) LiveKitRoomRepo { return &LiveKitRoomRepoImpl{db: db} }
+
+// LiveKitSeat records that this server signed a LiveKit join token for one participant of one
+// LiveKit room: the one fact that says whether a seat on the SFU is ours to judge.
+//
+// It exists because the reconcile pass has to answer "who may still sit in this room" from the
+// room's Matrix state, and a seat can be named by a claim this server cannot read at all. LiveKit
+// itself is not a Matrix room, and nothing stops another service handing out a token for the same
+// SFU room - the standalone LiveKit JWT service next to a Synapse does exactly that, and an
+// operator's deployment can hold both kinds of participant at once, as one measured on 2026-12-06
+// did: an identity that no claim in the room could derive, kicked on the next pass, and a call that
+// went black a minute after it started.
+//
+// That is not a seat this server granted, and a token this server did not sign is not its to revoke.
+// The row is therefore the line between "their claim ended, and I may take the seat" and "I never
+// seated them, and the server that did is the one that has to take them out".
+type LiveKitSeat struct {
+	// RoomName is the LiveKit room, and Identity the participant identity that token carried.
+	// Unique together: issuing a second token into one room for the same identity is a renewal,
+	// not a second seat.
+	RoomName string `json:"room_name" gorm:"index:idx_livekit_seat,priority:1;size:255"`
+	Identity string `json:"identity" gorm:"index:idx_livekit_seat,priority:2;size:255"`
+	// UserID is who the token was signed for - a local user, or the peer's user the request was
+	// relayed for. Kept because "who sits here" is the question an operator asks first.
+	UserID string `json:"user_id" gorm:"size:255"`
+	// IssuedTS never moves; SeenTS is the last renewal, which is what bounds the table to the
+	// calls in progress.
+	IssuedTS int64 `json:"issued_ts"`
+	SeenTS   int64 `json:"seen_ts" gorm:"index"`
+
+	gorm.Model
+}
+
+// LiveKitSeatRepo is the list of seats this server granted on the SFU.
+type LiveKitSeatRepo interface {
+	// Touch records a token issued into a room for an identity, renewing the row when the same
+	// participant is handed a fresh token. Idempotent by design: two clients, two reconnects and
+	// one refresh must not fail a call.
+	Touch(seat *LiveKitSeat) error
+	// Identities lists the identities this server signed into one LiveKit room.
+	Identities(roomName string) ([]string, error)
+	// ForgetSeat drops the seats nobody renewed since the given time, and reports how many went.
+	ForgetSeat(sinceMS int64) (int64, error)
+	// ForgetRoom drops every seat of one LiveKit room, when the room itself is forgotten.
+	ForgetRoom(roomName string) (int64, error)
+}
+
+// LiveKitSeatRepoImpl is the GORM backed [LiveKitSeatRepo].
+type LiveKitSeatRepoImpl struct{ db *gorm.DB }
+
+// NewLiveKitSeatRepo returns the seat ledger for a database.
+func NewLiveKitSeatRepo(gdb *gorm.DB) LiveKitSeatRepo { return &LiveKitSeatRepoImpl{db: gdb} }
+
+// Touch implements [LiveKitSeatRepo].
+func (r *LiveKitSeatRepoImpl) Touch(seat *LiveKitSeat) error {
+	var existing LiveKitSeat
+	err := r.db.Where("room_name = ? AND identity = ?", seat.RoomName, seat.Identity).First(&existing).Error
+	if err == nil {
+		return r.db.Model(&LiveKitSeat{}).Where("id = ?", existing.ID).Updates(map[string]any{
+			"seen_ts": seat.SeenTS,
+			"user_id": seat.UserID,
+		}).Error
+	}
+	if !IsNotFound(err) {
+		return err
+	}
+	return r.db.Create(seat).Error
+}
+
+// Identities implements [LiveKitSeatRepo].
+func (r *LiveKitSeatRepoImpl) Identities(roomName string) ([]string, error) {
+	var seats []LiveKitSeat
+	if err := r.db.Where("room_name = ?", roomName).Find(&seats).Error; err != nil {
+		return nil, err
+	}
+	identities := make([]string, 0, len(seats))
+	for _, seat := range seats {
+		identities = append(identities, seat.Identity)
+	}
+	return identities, nil
+}
+
+// ForgetSeat implements [LiveKitSeatRepo].
+func (r *LiveKitSeatRepoImpl) ForgetSeat(sinceMS int64) (int64, error) {
+	result := r.db.Where("seen_ts < ?", sinceMS).Delete(&LiveKitSeat{})
+	return result.RowsAffected, result.Error
+}
+
+// ForgetRoom implements [LiveKitSeatRepo].
+func (r *LiveKitSeatRepoImpl) ForgetRoom(roomName string) (int64, error) {
+	result := r.db.Where("room_name = ?", roomName).Delete(&LiveKitSeat{})
+	return result.RowsAffected, result.Error
+}
