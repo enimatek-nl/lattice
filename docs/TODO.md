@@ -17,9 +17,9 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | `Lattice/0.2.46` on `lattice.cybertim.net`, `NRestarts=0`, image revision `d81694a`; the previous image (`0.2.45`) stays on the host as the rollback |
-| `main` | ahead of live by two things: a LiveKit seat this server did not sign for is no longer removed (docs/FINDINGS.md, the black-video measurement), and the Synapse drop-report line that claimed rooms were not coming. **v0.2.47 is cut on the operator's word**, and the field check after it is one call with one issuer |
-| `matrix.enimatek.nl` | phase A of [SWITCHOVER.md](SWITCHOVER.md) is done: `lattice-enimatek` runs on `127.0.0.1:8010` with the five accounts imported and `-verify` clean (70 questions, 0 not ok). Synapse still answers the name; the flip has not happened and `-sessions` was not used |
+| Live | **`Lattice/0.2.48` on both instances**, `NRestarts=0`, image revision `16dbef0`. The previous image (`0.2.47`) stays on the host as the rollback |
+| `main` | nothing unreleased |
+| `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13 |
 | Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
