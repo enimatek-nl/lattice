@@ -33,7 +33,8 @@ of questions only you can answer, and the answers change the commands.
 | appservices | none declared, so no bridges to lose | `homeserver.yaml` |
 | Lattice today | container `lattice`, quadlet `lattice.container`, host network, `LATTICE_ADDR=:8009`, volume `lattice-data`, `EnvironmentFile=~/.config/lattice.env` | `~/.config/containers/systemd/lattice.container` |
 | free space | `/opt/storage` 3.4 TB free, `/` 191 GB free | `df` |
-| exposure | firewalld is **inactive**, Caddy runs in **host** network mode, and `ss -lntp` shows Synapse on `0.0.0.0:8008` and the lattice.cybertim.net instance on `*:8009` - both reachable beside the proxy. The new instance therefore binds `127.0.0.1:8010`: Caddy reaches it from the host stack, nobody else does | `ss -lntp`, `podman inspect caddy` |
+| exposure | firewalld is **inactive** and Caddy runs in **host** network mode; `ss -lntp` shows Synapse on `0.0.0.0:8008` and the lattice.cybertim.net instance on `*:8009`, both reachable beside the proxy. The new instance is therefore behind the podman NAT with one published address, `127.0.0.1:8010`, served by `rootlessport` - Caddy reaches it, nobody else does, and no firewall rule is involved (operator rule 2026-12-06: no host networking, firewalld stays as it is, Caddy is the way in) | `ss -lntp`, `podman inspect caddy` |
+| this box's own names from a NAT'd container | `ens18` holds the public address as a **/32**, so a NAT'd container dialling `matrix.enimatek.nl`, `lattice.cybertim.net` or `livekit.vaulteq.com` has its packet leave and never come back (refused in 1-2 ms on both `podman` and `pasta`). At `ens19`'s `192.168.1.11` the same names answer 200 and `/_matrix/federation/v1/version` replies - so the unit carries three `AddHost=` lines pointing them at the LAN address, and `net-check.sh` is the command that says whether they still hold | throwaway `curlimages/curl` containers, both network drivers |
 
 `lattice.cybertim.net` is untouched by all of this: a second Lattice instance means a second
 container, a second port, a second data volume. Both already federate with each other, which is the
@@ -97,7 +98,7 @@ What lives where, so private strings never enter the repository:
 
 | file | keys |
 | --- | --- |
-| `lattice-enimatek.container` | `LATTICE_ADDR=127.0.0.1:8010`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, the `lattice-enimatek-data` volume, `/import` read-only |
+| `lattice-enimatek.container` | `Network=podman` (NAT) with `PublishPort=127.0.0.1:8010:8008`, `LATTICE_ADDR=:8008` inside, and the three `AddHost` lines for this box's own names at `192.168.1.11`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, the `lattice-enimatek-data` volume, `/import` read-only |
 | `~/.config/lattice-enimatek.env` (600) | `LATTICE_JWT_SECRET`, `LATTICE_REGISTRATION_SECRET`, `LATTICE_LIVEKIT_URL/KEY/SECRET`, and `LATTICE_SYNAPSE_PEPPER=` for as long as imported hashes stand (phase D) |
 
 Media needs no line: `-media` defaults to on and its store lives beside the database in `/data`;
@@ -105,6 +106,10 @@ Media needs no line: `-media` defaults to on and its store lives beside the data
 `cmd/server/main.go` (`base-url`, `disable-registration`, `registration-secret`, `max-upload-size`,
 `synapse-pepper`, `livekit-url/key/secret`), read from the environment as `LATTICE_<THAT_WITH_UNDERSCORES>`,
 the spelling `~/.config/lattice.env` already uses.
+
+`net-check.sh` in the same directory answers, in one run, whether the arrangement still holds: a
+loopback-only listener, the instance answering through it, and the proxy reachable from inside a NAT'd
+container - plus the control case that shows why the `AddHost` lines are there.
 
 Two things in the unit are deliberate and should not be "tidied":
 
@@ -462,3 +467,27 @@ built, so **peers and other devices learn the imported keys only when one of tho
 key** (docs/IMPORT-PLAN numbers it), and the imported hashes stay in Synapse's form until each account
 signs in once, which is why `LATTICE_SYNAPSE_PEPPER=` - empty, as this source has no `password_config` -
 stays in the env file until then.
+
+## 10. The instance is behind the NAT, not on host networking (2026-12-06)
+
+The first preparation run used `Network=host` with `LATTICE_ADDR=127.0.0.1:8010`. The operator's rule
+is different and better: **no host networking, Caddy is the way in, firewalld stays untouched** - so
+the container now runs on the podman NAT and publishes `127.0.0.1:8010`, which is what a host-network
+Caddy proxies to. Measured after the change, in this order:
+
+| what | result |
+| --- | --- |
+| listener | `127.0.0.1:8010` only, held by `rootlessport` |
+| answers through it | `/_matrix/client/versions` (`Lattice/0.2.46`) and the well-known with both `rtc_foci` |
+| `https://example.com` from the NAT | 200 - outbound works, and peers authenticate requests by TLS and signatures, so masquerade costs federation nothing |
+| the box's own names from the NAT | **refused in 1-2 ms** on `podman` and on `pasta`: `ens18` carries the public address as a **/32**, so the packet leaves and never returns |
+| the same names at `ens19`'s `192.168.1.11` | 200, and `/_matrix/federation/v1/version` answered - Caddy selects the site by SNI, so the LAN address with the right name is enough |
+
+Hence three `AddHost=` lines in the unit (`matrix.enimatek.nl`, `lattice.cybertim.net`,
+`livekit.vaulteq.com` → `192.168.1.11`), confirmed on the running container through
+`.HostConfig.ExtraHosts`. They are what lets the instance reach the proxy for federation with a peer
+on this machine, for its own well-known and key checks at startup, and for the LiveKit API. **If ens19
+changes, they change** - `net-check.sh` says so in one run.
+
+After the move: `-verify` again on the imported volume - **70 questions, 0 not ok, verdict `true`** -
+so the data is intact and the network change cost nothing but three lines.

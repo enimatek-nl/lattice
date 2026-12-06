@@ -2,36 +2,52 @@
 Description=Lattice homeserver for matrix.enimatek.nl
 Documentation=https://github.com/enimatek-nl/lattice docs/SWITCHOVER.md
 
-# Host networking on purpose, for the reason written in lattice.container: in a container
-# network namespace this machine's own public names resolve back to the container, and a
-# federation push to matrix.enimatek.nl would be retired as delivered without leaving.
+# Behind the podman NAT, on purpose (operator decision 2026-12-06): Caddy in front of every service
+# is the way in, and nothing else gets a listener. This container has its own network namespace and
+# publishes exactly one address - the host's loopback - which is all a host-network Caddy needs to
+# reverse_proxy to it. No public port, and firewalld is not touched: the port is not reachable from
+# outside because it is bound to 127.0.0.1, not because a rule hides it.
 #
-# Loopback on port 8010 while Synapse still holds 8008. Caddy runs in host network mode too,
-# so reverse_proxy 127.0.0.1:8010 reaches it - and a homeserver that only the proxy can talk to
-# is the shape you want, because this host has no firewalld running: measured 2026-12-06,
-# Synapse answers on 0.0.0.0:8008 and lattice.cybertim.net's instance on *:8009, which means a
-# client can bypass the proxy, its TLS and its rate limits on those ports today. Do not repeat
-# that here; docs/SWITCHOVER.md phase B changes one line in Caddy and nothing in this file.
-#
-# Secrets are NOT in this file. Everything that must stay private lives in
-# ~/.config/lattice-enimatek.env, mode 600, written by the operator; see
-# lattice-enimatek.env.example next to this file.
+# Secrets are NOT in this file. Everything private lives in ~/.config/lattice-enimatek.env, mode 600,
+# written by the operator; see lattice-enimatek.env.example next to this file.
 
 [Container]
 Image=ghcr.io/enimatek-nl/lattice:latest
 ContainerName=lattice-enimatek
-Network=host
+# NAT: own namespace, outbound masqueraded. Peers believe a request's TLS certificate and its
+# signatures, never its source address, so masquerade costs federation nothing.
+Network=podman
+# Loopback only. Caddy runs in host network mode and reaches this at reverse_proxy 127.0.0.1:8010.
+PublishPort=127.0.0.1:8010:8008
+
+# This box's own names, at its LAN address - because the public address on ens18 is a /32: a NAT'd
+# container that dials 45.137.205.246 has its packet leave and never come back. Measured 2026-12-06
+# from throwaway containers on both NAT drivers (`podman` bridge and `pasta`), with the same result:
+#
+#   https://example.com                          200    outbound works
+#   https://matrix.enimatek.nl  (public /32)     refused in 2 ms
+#   https://livekit.vaulteq.com (public /32)     refused in 1 ms
+#   the same names at 192.168.1.11 (ens19, LAN)  200, and /_matrix/federation answered
+#
+# So the container is given the LAN address for these names, which is what lets it reach the proxy
+# for: federation with a peer that lives on this machine (lattice.cybertim.net), its own well-known
+# and key checks at startup, and the LiveKit API. Caddy picks the site by SNI, so arriving at the LAN
+# address with the right name is enough. If ens19 changes, these lines change with it - net-check.sh
+# is the one command that says whether they still hold.
+AddHost=matrix.enimatek.nl:192.168.1.11
+AddHost=lattice.cybertim.net:192.168.1.11
+AddHost=livekit.vaulteq.com:192.168.1.11
+
 Volume=lattice-enimatek-data:/data
 # the read-only copy of Synapse's database, for the import; removable after the switch.
-# The ",z" is SELinux: this host is Enforcing, and a plain bind mount of a home directory is a
-# label the container may not read. "z" (shared) rather than "Z" (private) so the host user can
-# still read its own files afterwards.
+# The ",z" is SELinux: this host is Enforcing, and a plain bind mount of a home directory is a label
+# the container may not read. "z" (shared) rather than "Z" (private) so the host user can still read
+# its own files afterwards.
 Volume=/home/enimatek/switch:/import:ro,z
-Environment=LATTICE_ADDR=127.0.0.1:8010
+Environment=LATTICE_ADDR=:8008
 Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
 Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
-# Media is on by default and its store lives with the database in /data; set
-# LATTICE_MAX_UPLOAD_SIZE only to change the 50 MB-ish default Synapse had too.
+# media needs no line: -media defaults to on and its store lives beside the database in /data
 Environment=LATTICE_FEDERATION=1
 Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl
 # accounts arrive by import; nobody signs themselves up here
