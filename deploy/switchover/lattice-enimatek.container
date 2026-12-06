@@ -38,7 +38,17 @@ AddHost=matrix.enimatek.nl:192.168.1.11
 AddHost=lattice.cybertim.net:192.168.1.11
 AddHost=livekit.vaulteq.com:192.168.1.11
 
-Volume=lattice-enimatek-data:/data
+# The data directory, like every other service in the inventory: a plain directory, ~/iac/lattice-enimatek,
+# so `ls` shows what the server holds instead of an opaque podman volume. It carries the SQLite database
+# (plus -wal and -shm) and, once media arrives, the media store.
+Volume=/home/enimatek/iac/lattice-enimatek:/data:z
+# Run as the operator's uid, and map it so that uid means the same person inside and outside the
+# container - the same line synapse and caddy carry in docker-compose.yaml. Without it the image's own
+# user (10001) lands outside the host account's reach: files a plain `ls` cannot read and a backup
+# cannot tar. ",z" (shared label) rather than Synapse's ":Z" so a throwaway container can still read the
+# directory for a backup or a look-around.
+User=1000:1000
+PodmanArgs=--userns=keep-id:uid=1000,gid=1000
 # the read-only copy of Synapse's database, for the import; removable after the switch.
 # The ",z" is SELinux: this host is Enforcing, and a plain bind mount of a home directory is a label
 # the container may not read. "z" (shared) rather than "Z" (private) so the host user can still read

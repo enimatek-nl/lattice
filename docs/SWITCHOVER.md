@@ -98,7 +98,9 @@ What lives where, so private strings never enter the repository:
 
 | file | keys |
 | --- | --- |
-| `lattice-enimatek.container` | `Network=podman` (NAT) with `PublishPort=127.0.0.1:8010:8008`, `LATTICE_ADDR=:8008` inside, and the three `AddHost` lines for this box's own names at `192.168.1.11`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, the `lattice-enimatek-data` volume, `/import` read-only |
+| `lattice-enimatek.container` | `Network=podman` (NAT) with `PublishPort=127.0.0.1:8010:8008`, `LATTICE_ADDR=:8008` inside, and the three `AddHost` lines for this box's own names at `192.168.1.11`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, `/import` read-only, and the data as a plain directory
+`/home/enimatek/iac/lattice-enimatek:/data:z` with `User=1000:1000` plus
+`PodmanArgs=--userns=keep-id:uid=1000,gid=1000` |
 | `~/.config/lattice-enimatek.env` (600) | `LATTICE_JWT_SECRET`, `LATTICE_REGISTRATION_SECRET`, `LATTICE_LIVEKIT_URL/KEY/SECRET`, and `LATTICE_SYNAPSE_PEPPER=` for as long as imported hashes stand (phase D) |
 
 Media needs no line: `-media` defaults to on and its store lives beside the database in `/data`;
@@ -449,7 +451,8 @@ Prepared on the host, **without touching the live domain**: Synapse still answer
 
 | | value |
 | --- | --- |
-| instance | `lattice-enimatek.service`, container `lattice-enimatek`, `Lattice/0.2.46`, `LATTICE_ADDR=127.0.0.1:8010`, volume `lattice-enimatek-data` |
+| instance | `lattice-enimatek.service`, container `lattice-enimatek`, `Lattice/0.2.46`, `Network=podman` with `PublishPort=127.0.0.1:8010:8008`, data in `~/iac/lattice-enimatek` (owned by the operator, `lattice.db` 0600) |
+| inventory | `~/iac/docker-compose.yaml` marks `STAYS` / `RETIRED BY THE SWITCH` per service and carries the compose form of `lattice-enimatek` commented out; `.gitignore` got `lattice-enimatek/**` so the database and media store can never be committed; the volume `lattice-enimatek-data` is **removed**, its content copied to `~/iac/lattice-enimatek` and tarred to `~/switch/lattice-enimatek-data-20261206-1605.tar.gz` |
 | identity | signs federation as `matrix.enimatek.nl` with its **own** key `ed25519:3F8d50EQ`; Synapse still answers the name with `a_tPNY`, and that is fine until the flip - a peer only ever believes the key the name publishes |
 | well-known it serves | `{"m.homeserver":{"base_url":"https://matrix.enimatek.nl"}}` plus `rtc_foci` under both spellings, on loopback |
 | source copy | 271 MB, schema 95, taken with the online backup over `mode=ro`, then `PRAGMA journal_mode=delete` |
@@ -499,3 +502,28 @@ changes, they change** - `net-check.sh` says so in one run.
 
 After the move: `-verify` again on the imported volume - **70 questions, 0 not ok, verdict `true`** -
 so the data is intact and the network change cost nothing but three lines.
+
+## 11. The data is a directory in the inventory, not a podman volume (2026-12-06)
+
+`lattice-enimatek-data` is gone; the instance reads and writes `~/iac/lattice-enimatek`, the way every
+other service in that tree does it. Ordered as it happened, because two of the steps are not obvious:
+
+1. **stop the instance**, then tar the volume from a throwaway container
+   (`podman run --rm -v lattice-enimatek-data:/v:ro alpine tar -C /v -czf - .`) - a rootless volume's
+   mountpoint is not readable by the host account, so `cp` on the host is not a path;
+2. `cp -a` into the new directory **inherits the volume root's ownership and mode** (`10001`, `750`) -
+   which left the directory unreadable to the operator and made `git status` complain
+   `could not open directory 'lattice-enimatek/': Permission denied`. The owner fixes the mode
+   (`--user 10001` container: `chmod 777`), the files are then re-extracted from the tar as the
+   operator (non-root extraction ignores stored ownership);
+3. the unit runs `User=1000:1000` with `PodmanArgs=--userns=keep-id:uid=1000,gid=1000` - the same pair
+   synapse and caddy carry - so the uid means the same person inside and outside the container. The
+   image's own user `10001` is unassigned on this host, which is why the first attempt produced files
+   nobody could read;
+4. `.gitignore` gains `lattice-enimatek/**`. The directory holds password hashes, key material and
+   tokens: it is data, never inventory. Tracked inventory stays the container unit and the 0600 env file.
+
+Read back afterwards: container `active`, process owner `enimatek`, `/data` writable by that uid,
+`/_matrix/client/versions` answering through `127.0.0.1:8010`, no permission errors in the log, and
+`-verify` again **70 questions, 0 not ok, verdict `true`**. `podman-compose config` still reads the
+inventory file and nothing was restarted to find this out.
