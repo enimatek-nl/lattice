@@ -203,6 +203,12 @@ release tag goes in — and none of those are code.
 * [ ] **ME-1 — `TestRoomImageRoundtrip`** and **ME-2 — `TestUrlPreview`** (previews come
       after the outbound-URL policy in FE-7, not before).
 * [ ] **ME-3 — `POST /_matrix/media/v1/report`.**
+* [ ] **ME-4 — The media an imported profile points at.** Every imported account now has its
+      `avatar_url` (measured: `mxc://matrix.enimatek.nl/FVgrKYOVRXxSmTkJrQbKHmsT` for
+      `@enimatek`), and the bytes behind it stayed on Synapse with the other 4.5 GB. The reference is
+      the truth and is kept, so a client falls back to its generated letter-avatar instead of being
+      told a lie; the fix is carrying the store, not deleting the pointer. *Proof:* `GET
+      /_matrix/media/v3/download/matrix.enimatek.nl/<id>` answers the image after a media import.
 
 ## Operators and operations
 
