@@ -168,6 +168,7 @@ Lattice does not pretend to be pure, and does not hide what it accepts either.
 | [docs/FINDINGS.md](docs/FINDINGS.md) | the evidence log, append-only: what was measured, and the rule it left behind |
 | [docs/RTC-PLAN.md](docs/RTC-PLAN.md) | calling and LiveKit in depth |
 | [docs/IMPORT-PLAN.md](docs/IMPORT-PLAN.md), [docs/MIGRATE.md](docs/MIGRATE.md) | the Synapse takeover: the mapping, the steps, the runbook |
+| [docs/SWITCHOVER.md](docs/SWITCHOVER.md) | flipping a live `matrix.enimatek.nl` from Synapse to Lattice on one host: phases, the Caddy line to change, and the two kinds of rollback |
 | [docs/coverage.md](docs/coverage.md), [docs/spec-coverage.md](docs/spec-coverage.md) | endpoint-by-endpoint coverage against the specification index |
 | [docs/ARCHIVE-2026-12.md](docs/ARCHIVE-2026-12.md) | the frozen working history: day-by-day handovers, release notes v0.2.18 → v0.2.43, the old red tables |
 | [docs/STEPS-LOG.md](docs/STEPS-LOG.md) | how the first 26 steps were built |

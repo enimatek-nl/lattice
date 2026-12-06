@@ -1,0 +1,360 @@
+# Switching `matrix.enimatek.nl` from Synapse to Lattice
+
+A runbook for replacing the Synapse (and the `jwt.matrix.enimatek.nl` JWT service beside it) on
+`vaulteq.com` with a second Lattice instance answering the same domain, keeping the accounts
+`@enimatek`, `@weena`, `@max`, `@sophie`, `@pico` - same user ids, same passwords, same devices,
+same keys, same rooms - and rolling back with one line of Caddy if anything is wrong.
+
+It is written against measurements taken on the host on 2026-12-06, so the numbers below are the
+thing you are switching, not an idea of it. Read section 1 and 6 before anything else: 6 is the list
+of questions only you can answer, and the answers change the commands.
+
+## 1. What was measured
+
+| | value | how |
+| --- | --- | --- |
+| Synapse | `ghcr.io/element-hq/synapse:latest`, container `synapse`, host network, `network_mode: "host"` | `podman ps`, `~/iac/docker-compose.yaml:146` |
+| domain → server | Caddy `matrix.enimatek.nl` → `reverse_proxy /_matrix/* 127.0.0.1:8008` | `~/iac/caddy/Caddyfile:92` |
+| federation pointer | `{"m.server": "matrix.enimatek.nl:443"}` - federation rides the same HTTPS name, port 8448 is unused | `~/iac/caddy/well-known-server.json` |
+| client pointer | `{"m.homeserver": {"base_url": "https://matrix.enimatek.nl"}}` plus `org.matrix.msc4143.rtc_foci` naming `livekit_service_url: https://jwt.matrix.enimatek.nl` | `~/iac/caddy/well-known-client.json` |
+| JWT service | `synapse-livekit` (`lk-jwt-service`) on `127.0.0.1:6880`, `LIVEKIT_URL=https://livekit.vaulteq.com` | compose line 161 |
+| database | SQLite: `/opt/storage/enimatek/synapse/db/homeserver.db`, 264 MB | `du` |
+| media | `/opt/storage/enimatek/synapse/media_store`, **4.5 GB** | `du` |
+| local accounts | 6: `@enimatek`, `@sophie`, `@weena`, `@max`, `@pico`, `@tokbot` - none deactivated, `appservice_id` null on all | `select name,is_guest,deactivated from users` |
+| rooms | 36 rooms, 260 current state events, 29 joined local memberships | same database |
+| devices | 59 device rows, 20 device-key objects, cross-signing rows present | same database |
+| registration | `enable_registration: false`, a `registration_shared_secret` exists | `homeserver.yaml:22` |
+| password pepper | **none configured** - there is no `password_config` block, so the stored bcrypt hashes are over `NFKC(password)` with no pepper | `homeserver.yaml` |
+| appservices | none declared, so no bridges to lose | `homeserver.yaml` |
+| Lattice today | container `lattice`, quadlet `lattice.container`, host network, `LATTICE_ADDR=:8009`, volume `lattice-data`, `EnvironmentFile=~/.config/lattice.env` | `~/.config/containers/systemd/lattice.container` |
+| free space | `/opt/storage` 3.4 TB free, `/` 191 GB free | `df` |
+
+`lattice.cybertim.net` is untouched by all of this: a second Lattice instance means a second
+container, a second port, a second data volume. Both already federate with each other, which is the
+evidence that the two can live side by side.
+
+## 2. What the people on that server notice
+
+Comes over, verified by `lattice import-synapse`:
+
+* the user id, the password they already type, the bcrypt cost it was stored at;
+* device ids and key material, cross-signing keys (public parts and signatures), one-time key pool,
+  fallback keys, the server-side key backup, the SSSS secrets, account data (ignore list, room tags,
+  direct chats), push rules and pushers, saved filters, room memberships and each room's current state;
+* with `-sessions`, the access tokens too, so a client that is open when you flip stays signed in.
+
+Does **not** come, and this is what to tell them:
+
+* **message history**: the importer copies memberships and state, not the timeline. Scrolling back in
+  a room fetches what peers still hold (late-joiner backfill, v0.2.43) - so history is only there
+  while a peer in the room still has it. Rooms where Synapse was the only holder lose their past, and
+  Synapse stops being a peer the moment you stop it.
+* **media**: the 4.5 GB `media_store` stays behind. Old `mxc://matrix.enimatek.nl/...` links - images,
+  files, avatars - stop resolving. There is no importer for media (the ids in the URLs would have to
+  be re-issued), so this is a decision, not an oversight: see Q4 below.
+* **third-party IDs** (email, phone) and any identity-server binding; **room history of other
+  servers** was never theirs to give.
+* a **new device cannot decrypt old E2EE history** unless it can restore the key backup or the person
+  has their recovery key. Cross-signing private keys never live in a database, so the server cannot
+  hand them over; the recovery key still works, and the key backup comes with the account.
+* `@tokbot`: see Q1.
+
+## 3. Phase A - prepare, while Synapse serves everything (about an hour, nothing user-visible)
+
+Work in a directory on the host, e.g. `~/switch`. Nothing in this phase can break the live server:
+the source is opened read-only, and the new instance has its own database that nothing points at.
+
+**A1 - a consistent copy of the source.** A live WAL database is not a snapshot; `cp` can catch it
+mid-checkpoint.
+
+```bash
+mkdir -p ~/switch
+podman exec synapse true    # only to prove the container is up
+python3 -c 'import sqlite3 as s; \
+  a=s.connect("file:/opt/storage/enimatek/synapse/db/homeserver.db?mode=ro",uri=True); \
+  b=s.connect("/home/enimatek/switch/homeserver.copy.db"); a.backup(b); b.close(); a.close()'
+```
+
+**A2 - the second instance, as a quadlet unit.** `~/.config/containers/systemd/lattice-enimatek.container`:
+
+```ini
+[Unit]
+Description=Lattice homeserver for matrix.enimatek.nl
+
+[Container]
+Image=ghcr.io/enimatek-nl/lattice:latest
+ContainerName=lattice-enimatek
+Network=host
+Volume=lattice-enimatek-data:/data
+# read-only, for the import source only; can be removed after the switch
+Volume=/home/enimatek/switch:/import:ro
+Environment=LATTICE_ADDR=:8010
+Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
+Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
+Environment=LATTICE_MEDIA=/data/media
+Environment=LATTICE_FEDERATION=1
+Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl
+# accounts arrive by import; nobody signs themselves up here
+Environment=LATTICE_DISABLEREGISTRATION=1
+Environment=LATTICE_REGISTRATION_SECRET=<a fresh random string, for you only>
+Environment=LATTICE_JWT_SECRET=<fresh random string, per instance>
+Environment=LATTICE_MAXUPLOADSIZE=<match or raise what Synapse allowed>
+# calls: the same SFU Lattice already signs for on lattice.cybertim.net
+Environment=LATTICE_LIVEKIT_URL=wss://livekit.vaulteq.com
+Environment=LATTICE_LIVEKIT_KEY=APIhUoBDhu6YBZ3
+EnvironmentFile=/home/enimatek/.config/lattice.env
+Environment=LATTICE_LIVEKIT_SECRET=<the secret that goes with that key id>
+# only while an account still carries a Synapse-shaped hash; see phase D
+Environment=LATTICE_SYNAPSE_PEPPER=
+
+[Service]
+Restart=always
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+Two things in it are deliberate and should not be "tidied":
+
+* `Network=host`, for the reason written in `lattice.container`: in a container network namespace
+  this machine's own public names resolve back to the container and federation pushes never leave.
+* the pepper as an **empty** value. Synapse has no `password_config` block, so its hashes are over
+  `NFKC(password)` with no pepper. If `homeserver.yaml` ever grows a pepper, that is the value that
+  goes here - check before the first login, because a wrong pepper means "wrong password", not an error.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user start lattice-enimatek.service
+curl -s http://127.0.0.1:8010/ | head -3      # server_name must say matrix.enimatek.nl
+```
+
+**A3 - the report, writing nothing.**
+
+```bash
+podman exec lattice-enimatek lattice import-synapse \
+  -source /import/homeserver.copy.db -db /data/lattice.db \
+  -user enimatek -user weena -user max -user sophie -user pico \
+  -server-name matrix.enimatek.nl -dry-run -json | tee ~/switch/report.dry.json
+```
+
+Read the drop report before writing: it names every field it will leave behind and why. `-user`
+takes a bare localpart, so the five named accounts only; add `-user tokbot` if Q1 says so.
+
+**A4 - the write, into the shadow database.**
+
+```bash
+podman exec lattice-enimatek lattice import-synapse \
+  -source /import/homeserver.copy.db -db /data/lattice.db \
+  -user enimatek -user weena -user max -user sophie -user pico \
+  -server-name matrix.enimatek.nl -password verbatim -yes
+```
+
+`-sessions` is **not** here: a carried token is a live session for whoever holds the string, so it is
+taken during the switch (phase B) as late as possible, and only if Q2 says yes.
+
+**A5 - `-verify`, the exit code is the answer.**
+
+```bash
+podman exec lattice-enimatek lattice import-synapse \
+  -source /import/homeserver.copy.db -db /data/lattice.db \
+  -user enimatek -user weena -max -sophie -pico \
+  -server-name matrix.enimatek.nl -verify -json | tee ~/switch/report.verify.json
+echo "verify exit: $?"
+```
+
+Twelve questions per account, per section: identity, devices, key objects (present, byte-equal,
+self-verifying), cross-signing, backup, account data, SSSS, push, filters, rooms. Non-zero means
+something did not land; read `differences`, do not shrug at it.
+
+**A6 - prove it answers as that domain**, from the host:
+
+```bash
+curl -s http://127.0.0.1:8010/_matrix/client/versions | tr , '\n' | grep -c msc   # 1.11 today
+curl -s -X POST http://127.0.0.1:8010/_matrix/client/v3/login -H 'Content-Type: application/json' \
+  -d '{"type":"m.login.password","identifier":{"type":"m.id.user","user":"enimatek"},"password":"<the real one>"}'
+```
+
+A login that returns a token is the whole password story proven: same MXID, same password, and the
+first success rewrites the hash so the pepper rule stops mattering. Then, with that token:
+`/sync` (rooms the import says they are in must be there), `/keys/query` for their own user (key JSON
+byte-equal to what Synapse answers), `/rooms/{id}/state/m.room.member/{their mxid}` (`join`).
+
+**A7 - the browser rehearsal (optional, 15 minutes, worth it).** Caddy cannot answer
+`matrix.enimatek.nl` twice, so give the shadow instance a temporary name of its own and log in to
+Element against it by hand - that is the closest thing to seeing the switch before it happens:
+
+```
+matrix-test.enimatek.nl { reverse_proxy 127.0.0.1:8010 }
+```
+
+(`_matrix` paths included, so no path prefix; Element's "Edit homeserver" points at
+`https://matrix-test.enimatek.nl`.) Remove the block after the rehearsal.
+
+## 4. Phase B - the switch (aim: under five minutes with nothing written on either side)
+
+The order is what makes rollback trivial: **freeze the source, take the delta, point the name, watch.**
+
+```bash
+# 1. freeze: no new writes to import, and no two servers answering one domain
+podman stop synapse-livekit
+podman stop synapse
+podman ps --filter name=synapse --format '{{.Names}} {{.Status}}'    # both must be gone
+```
+
+```bash
+# 2. a fresh copy - with Synapse stopped, this is a clean snapshot including -wal
+rm -f ~/switch/homeserver.copy.db*
+cp /opt/storage/enimatek/synapse/db/homeserver.db ~/switch/homeserver.copy.db
+cp /opt/storage/enimatek/synapse/db/homeserver.db-wal ~/switch/homeserver.copy.db-wal 2>/dev/null || true
+podman exec lattice-enimatek chown -R 1000:1000 /import 2>/dev/null || true
+```
+
+```bash
+# 3. the delta, idempotent: existing accounts are updated with -force
+podman exec lattice-enimatek lattice import-synapse \
+  -source /import/homeserver.copy.db -db /data/lattice.db \
+  -user enimatek -user weena -user max -user sophie -user pico -user tokbot \
+  -server-name matrix.enimatek.nl -password verbatim -sessions -force -yes
+```
+
+(`-user tokbot` only if Q1 says so.)
+
+```bash
+# 4. same server still running the old signing keys - never start two servers with the same name.
+#    Lattice keeps its own signing key in its data volume, which is correct and expected:
+#    from now on matrix.enimatek.nl signs with a Lattice key, and peers fetch it the normal way.
+systemctl --user restart lattice-enimatek.service
+curl -s http://127.0.0.1:8010 | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d)'
+```
+
+**5 - flip Caddy.** `~/iac/caddy/Caddyfile`, in the `matrix.enimatek.nl` site block:
+
+```
+matrix.enimatek.nl {
+	root * /www/matrix.enimatek.nl
+	file_server
+	reverse_proxy /_matrix/* 127.0.0.1:8010      # was 127.0.0.1:8008
+	...
+}
+```
+
+and `~/iac/caddy/well-known-client.json` - the transport entry becomes Lattice's own, because Lattice
+signs tokens itself and there is no JWT service to name:
+
+```json
+{
+  "m.homeserver": { "base_url": "https://matrix.enimatek.nl" },
+  "org.matrix.msc4143.rtc_foci": [
+    { "type": "m.livekit", "url": "wss://livekit.vaulteq.com", "server_name": "matrix.enimatek.nl" },
+    { "type": "livekit",   "url": "wss://livekit.vaulteq.com", "server_name": "matrix.enimatek.nl" }
+  ]
+}
+```
+
+Both spellings, because element-call asked for `["m.livekit","livekit"]` while an older build asks for
+`["livekit"]` alone and throws `MatrixRTCTransportMissingError` on an answer it cannot use (that is the
+`MISSING_MATRIX_RTC_TRANSPORT` screen the operator saw on lattice.cybertim.net before v0.2.45). Do not
+publish `livekit_service_url`: that field names a standalone JWT service, and the point of the switch is
+that there is no second issuer any more - see `docs/LEGACY.md` row L7.
+
+```bash
+podman exec caddy caddy reload --config /etc/caddy/Caddyfile
+curl -s https://matrix.enimatek.nl/_matrix/client/versions | head -c 120   # 200 from Lattice
+```
+
+**6 - read it back like a user, not like a log:**
+
+```bash
+curl -s https://matrix.enimatek.nl/.well-known/matrix/client
+curl -s https://matrix.enimatek.nl | python3 -c 'import sys,json;print(json.load(sys.stdin))'
+podman logs --since 2m lattice-enimatek > /tmp/eni.log 2>&1; tail -20 /tmp/eni.log
+```
+
+Then the five people open their clients. Expected and normal: E2EE re-establishing itself, a prompt to
+confirm a new session or to enter the recovery key once, and empty scrollback in rooms whose history
+nobody else holds. **Stay in this window before sending anything** - it is what keeps rollback cheap.
+
+## 5. Rollback
+
+**5.1 - inside the window, nothing written yet (the good case).** Three commands, and the
+half-minute of downtime is the only cost:
+
+```bash
+podman stop lattice-enimatek
+sed -i 's#reverse_proxy /_matrix/\* 127.0.0.1:8010#reverse_proxy /_matrix/* 127.0.0.1:8008#' ~/iac/caddy/Caddyfile
+# and put the old rtc_foci entry back in well-known-client.json if clients depend on the JWT service
+podman exec caddy caddy reload --config /etc/caddy/Caddyfile
+podman start synapse synapse-livekit
+curl -s https://matrix.enimatek.nl/_matrix/client/versions | head -c 80    # Synapse answers again
+```
+
+Nothing was written by Lattice, Synapse's database and volume are untouched, its signing key is
+unchanged, and peers never saw a second identity. The shadow database and `~/switch` can stay for the
+next attempt.
+
+**5.2 - after Lattice wrote: honest version.** There is no "export to Synapse". Events Lattice sent
+are on the peers and unknown to Synapse; the rooms keep working because peers keep sending new events,
+but Synapse's own view of those rooms has holes, and the imported accounts' device keys on peers are
+the ones Lattice published. Expect unreadable messages in the affected rooms. So:
+
+* rollback stays **possible** the whole time, but after the first message it is a repair job, not a flip;
+* keep `lattice-enimatek`, its volume and `~/switch/*.json` until you are sure - deleting them turns a
+  bad day into a lost account;
+* the rule that keeps 5.2 rare: **the switch is not done until the five accounts have synced, and you
+  do not send anything you would hate to lose for the first thirty minutes.**
+
+**5.3 - the pieces you never touch during a rollback**: `livekit`, `livekit-redis`, `livekit-eturnal`
+(three services Lattice does not replace), Synapse's `/data` volumes, and `lattice` (the
+lattice.cybertim.net instance).
+
+## 6. Questions to answer before doing it
+
+* **Q1 - `@tokbot`: in or out?** It is an ordinary account (`appservice_id` null), so it imports like
+  the rest - but if something drives it with an access token, it only works after the switch with
+  `-sessions`, and Lattice has no application-service support, so a bridge-style bot is out of scope.
+* **Q2 - `-sessions`, yes or no?** Yes: nobody logs in again anywhere, at the cost that every Synapse
+  token becomes a live session on Lattice. No: everyone signs in once with their existing password
+  (recommended if you want a known-clean session list - and you can then delete the sessions you do
+  not recognise).
+* **Q3 - how long does Synapse stay stopped-but-present?** It answers nothing while stopped, and its
+  data is not touched. A week is comfortable; keep the container and the volumes until then, and keep
+  `media_store` as long as you might want the follow-up in Q4.
+* **Q4 - the 4.5 GB of media.** Options, in ascending cost: accept broken old media; copy
+  `media_store` aside so nothing is lost while a read-through importer is built (a Lattice feature it
+  does not have yet, and the only honest way to keep old `mxc://` URLs working); or leave Synapse
+  running as a media-only server, which means it keeps answering federation too, so **no**.
+* **Q5 - which Lattice release goes in.** v0.2.46 is live for lattice.cybertim.net; the seat fix
+  (docs/FINDINGS.md, "kicking a seat another service signed") needs v0.2.47. Do the switch on a
+  released tag and name it in the notes.
+* **Q6 - `set-admin` after the switch**, for whichever account should hold administration:
+  `podman exec lattice-enimatek lattice set-admin enimatek`, then that account logs in again (the flag
+  lives in the access token).
+
+## 7. Aftercare (the part people forget, and that decides whether this was quiet)
+
+* `-verify` once a week until every imported account has signed in at least once - each first login
+  rewrites its own hash - and then delete `LATTICE_SYNAPSE_PEPPER` from the environment file.
+* `podman logs --since 1h lattice-enimatek | grep -iE "federation|refus|removed"` once a day for the
+  first week: peers are where a takeover shows up first. `GET /_lattice/federation/queue` (admin) says
+  whether anything is stuck behind a peer.
+* `GET /_lattice/legacy` (admin) says whether any client is still living on the legacy call dialect;
+  `docs/LEGACY.md` says what each row means and how it goes away.
+* Retire the JWT service for real once no call needs it: remove `jwt.matrix.enimatek.nl` from Caddy,
+  remove `synapse-livekit` from `~/iac/docker-compose.yaml`. One SFU, one issuer - Lattice only removes
+  a participant whose token it signed, so a second issuer in the same SFU room is enforcement nobody
+  is doing (docs/FINDINGS.md, 2026-12-06).
+* When you are done with Synapse: keep a cold copy of `homeserver.db` and `media_store` for as long as
+  the accounts matter, then remove the compose services. Do not remove them in the same session as the
+  switch.
+
+## 8. Known gaps that will be visible, stated before the switch rather than after
+
+| what | why | what to say |
+| --- | --- | --- |
+| scrollback is empty in some rooms | timeline is not imported; backfill asks peers, and a peer that is gone has nothing | "history comes back from servers that still hold it" |
+| old images and files stop loading | 4.5 GB media store stays behind | Q4 |
+| a client asks to confirm a session, or wants the recovery key | cross-signing private keys are not on a server, and E2EE re-establishes per device | "that is the encryption, not the migration" |
+| `/versions` stops at v1.11 while Synapse answered v1.17 | Lattice implements less | only matters to a client that needs a newer feature; each missing one is a TODO item |
+| no bridges | no application-service support in Lattice | nothing to lose here: `homeserver.yaml` declares none |
+| ignored users still show up in search and `/messages` | `m.ignored_user_list` is honoured in `/sync` only | queue item in docs/TODO.md |
