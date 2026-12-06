@@ -287,6 +287,28 @@ func TestSendJoinHandsOverEveryAuthEventItCites(t *testing.T) {
 	// room here is version 11, where an event carries no `event_id` of its own, so this only holds
 	// for a server that names events the way its peer will: by the hash. Before that, the trim
 	// matched nothing at all and the chain went out twice.
+	// The join this request carries is not news to the server that sent it, and it is not part of
+	// the state the answer describes: Synapse computes the chain from the state before the join.
+	// Ours was computed from the state afterwards, so the join rode along in `auth_chain` - and in
+	// a trimmed answer that contradicts the trim, because a membership is exactly what was left out.
+	if id, err := eventcrypto.EventID(joinEvent, "11"); err == nil {
+		for name, answer := range map[string]matrix.Object{"the answer asked for": handed, "the trimmed answer": trimmed} {
+			for _, entry := range answer["auth_chain"].([]any) {
+				event, _ := entry.(matrix.Object)
+				if event == nil {
+					continue
+				}
+				chainID, _ := event["event_id"].(string)
+				if chainID == "" {
+					chainID, _ = eventcrypto.EventID(event, "11")
+				}
+				if chainID == id {
+					t.Errorf("%s carries the join event %s in its auth chain, which the peer wrote itself", name, id)
+				}
+			}
+		}
+	}
+
 	repeated := repeatedBetween(trimmed, "11")
 	if len(repeated) > 0 {
 		t.Errorf("the trimmed answer sends %d event(s) twice, in `state` and in `auth_chain`: %s",

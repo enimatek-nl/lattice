@@ -764,10 +764,6 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 		log.Printf("federation: the join of %s in %s was accepted but cannot be read back to relay it: %v",
 			federation.EventField(judged, "state_key"), roomID, err)
 	}
-	state, err := s.roomStateForTransport(ctx, roomID, version)
-	if err != nil {
-		return nil, err
-	}
 	// The chain belongs in the answer as much as the state does, and for a reason worth saying
 	// out loud: a server joining a room it has never been told about cannot *look up* an auth
 	// event, because it owns nothing of the room yet. Every `auth_events` entry in every event
@@ -776,16 +772,27 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 	// then failed its own assertion about auth chain coverage and answered the client with a
 	// 500 - and this server never noticed, because a Lattice that is missing an auth event goes
 	// and fetches it instead of giving up.
-	chain, err := s.authChainForRoom(roomID, version)
+	// The state an answer describes is the room as it was before this join, and so is its chain:
+	// Synapse computes `auth_chain` from that same state. Reading this server's state afterwards —
+	// which is what reading the room's state does now that the join is stored — slips the join itself
+	// into the chain. That is an event the peer wrote and sent us, so it is not news to anyone, and
+	// in a partial-state answer it contradicts the trim made in the same breath: a membership is
+	// precisely what was left out, and MSC3706's peer looks at the events beside `state` and finds
+	// exactly that one waiting there.
+	stateEvents := stateBefore
+	if v2 && omitMembers {
+		stateEvents = s.partialStateOf(ctx, roomID, stateBefore, sender)
+	}
+	chain, err := s.authChainForAnswer(stateEvents, version)
 	if err != nil {
 		return nil, err
 	}
 	if !v2 {
-		return matrix.Object{"state": state, "auth_chain": chain}, nil
+		return matrix.Object{"state": stateBefore, "auth_chain": chain}, nil
 	}
 	answer := matrix.Object{
 		"origin":          s.serverName,
-		"state":           state,
+		"state":           stateBefore,
 		"auth_chain":      chain,
 		"servers_in_room": servers,
 		// The membership this server's room granted, which is how the joining server knows it
@@ -800,7 +807,7 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 	// it holds the room's whole membership list, the one conclusion a partial answer cannot
 	// license.
 	if omitMembers {
-		trimmed := s.partialStateOf(ctx, roomID, stateBefore, sender)
+		trimmed := stateEvents
 		answer["state"] = trimmed
 		answer["members_omitted"] = true
 		// MSC4095: a server that trimmed the member list is not obliged to ship the chain
@@ -961,6 +968,55 @@ func (s *Service) restrictedJoinIsAdmitted(ctx context.Context, roomID string, e
 
 // withoutOtherMemberships drops the membership events of a state list except those named
 // in keep, and reports whether anything was dropped.
+// authChainForAnswer gathers the events the given state cites, and the events those cite: the chain of
+// the events an answer hands over, which is the question a joining server actually has. Every
+// `auth_events` entry of every event in the answer has to be an event the same answer brought, because
+// the joining server owns nothing of the room yet and cannot look one up.
+//
+// It is handed the events rather than the room, and that is the whole of the fix. This server's current
+// state includes the join being answered — the event is stored before the answer is built, because the
+// room has to carry it — and a walk that starts from the room's state therefore reports the peer's own
+// event back to it. Synapse computes the chain from the state before the join, which is also what its
+// `state` section describes.
+func (s *Service) authChainForAnswer(events []any, version string) ([]any, error) {
+	seen := map[string]bool{}
+	out := make([]any, 0, len(events))
+	wave := events
+	for depth := 0; depth < maxAuthChainDepth && len(wave) > 0; depth++ {
+		next := make([]string, 0, len(wave))
+		for _, entry := range wave {
+			event, ok := entry.(matrix.Object)
+			if !ok {
+				continue
+			}
+			id := transportEventID(event, version)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, event)
+			next = append(next, idsOfPDUList(event, "auth_events")...)
+		}
+		if len(next) == 0 {
+			break
+		}
+		rows, err := s.db.EventRepo.ListByIDs(next)
+		if err != nil {
+			return nil, err
+		}
+		wave = make([]any, 0, len(rows))
+		for _, row := range rows {
+			pdu, err := transportPDU(row.JSON, version)
+			if err != nil {
+				log.Printf("federation: the auth event %s of %s cannot be prepared: %v", row.EventID, row.RoomID, err)
+				continue
+			}
+			wave = append(wave, pdu)
+		}
+	}
+	return out, nil
+}
+
 // transportEventID names an event the way a receiving server names it: the `event_id` field when
 // the room version writes one, and the reference hash when it does not.
 //
@@ -1071,42 +1127,6 @@ func (s *Service) roomStateForTransport(ctx context.Context, roomID, version str
 			continue
 		}
 		out = append(out, pdu)
-	}
-	return out, nil
-}
-
-// authChainForRoom gathers the events the room's state cites, and the events those cite:
-// the chain a receiving server needs to check the state it was handed without fetching
-// each event back one at a time.
-func (s *Service) authChainForRoom(roomID, version string) ([]any, error) {
-	state, err := s.db.StateRepo.Events(roomID, nil)
-	if err != nil {
-		return nil, matrix.ErrInternal(err)
-	}
-	seen := map[string]bool{}
-	out := make([]any, 0, len(state))
-	wave := state
-	for depth := 0; depth < maxAuthChainDepth && len(wave) > 0; depth++ {
-		next := make([]string, 0, len(wave))
-		for _, row := range wave {
-			if seen[row.EventID] {
-				continue
-			}
-			seen[row.EventID] = true
-			pdu, err := transportPDU(row.JSON, version)
-			if err == nil {
-				out = append(out, pdu)
-			}
-			next = append(next, storedIDsOf(row.AuthEvents)...)
-		}
-		if len(next) == 0 {
-			break
-		}
-		rows, err := s.db.EventRepo.ListByIDs(next)
-		if err != nil {
-			return nil, matrix.ErrInternal(err)
-		}
-		wave = rows
 	}
 	return out, nil
 }
