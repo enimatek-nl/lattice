@@ -3423,3 +3423,41 @@ survives without it is absent from the comparison.** Synapse's answer set (measu
 `/v1/rtc/transports` 401 = registered; every MSC4195 path 404; `/versions` advertising
 `org.matrix.msc4143.stable: true` with `org.matrix.msc4143: false`) is the cheapest oracle available
 for "what does a working deployment actually answer", and it is one `curl` away.
+
+
+## 2026-12-06 — a grant MSC4195 forgot, and the direction of a call it broke
+
+Element X showed *"waiting for media"* for one peer's video while that peer saw X's video without
+trouble; two Element Web clients in the same room called each other fine. Media routing, tokens and
+removals were all cleared — the cause was one JSON field our token never wrote.
+
+**Cleared, by measurement rather than by argument:**
+
+* *Tokens admit both directions.* Every join token Lattice signs carries `canPublish: true,
+  canSubscribe: true` — in the code and pinned by `TestLiveKitTokenGrants`.
+* **The keys cross the federation boundary.** The `to_devices` table around the call's timestamps
+  holds `m.room.encrypted` messages in **both** directions, including `@enimatek:matrix.enimatek.nl`
+  → `@tim:lattice.cybertim.net` for the device that was missing video. Inbound `m.direct_to_device`
+  is applied, queued per device, and served by both sync flavours (v2's `to_device`, sliding sync's
+  `to_device` extension with MSC4538's naming).
+* *The SFU saw the tracks.* `mediaTrack published … kind: video, mimeType: video/VP8, 720x1280,
+  isReceiverAdded: true` — and, the tell, **`"encryption": "GCM"`** on every published track: call
+  E2EE was on. Both sides left with `CLIENT_REQUEST_LEAVE`, no removals.
+
+**The grant.** MSC4195's list of `video` claims prescribes `roomJoin`, `canPublish`, `canSubscribe`,
+`canUpdateOwnMetadata: false`, `hidden: false` — and says nothing about `canPublishData`. Lattice
+wrote exactly the prescribed set, so the field was absent, and LiveKit reads an absent
+`canPublishData` as **false**. LiveKit's E2EE for calls runs its frame-key handshake over a reliable
+data channel: a participant that may not publish data **receives the encrypted packets and cannot
+conduct the handshake that would let it decrypt them**. That is "waiting for media", and it explains a
+*direction* rather than a whole call — which is exactly the shape the operator reported.
+
+**The rule: an absent field is a value.** Following a specification's example payload literally is not
+the same as following its intent, and when the reader of the token is a third party's software, that
+software's zero values are part of the contract. `canPublishData: true` is now in every client join
+token — never in the API token Lattice signs for the SFU itself, which publishes nothing — pinned by
+the same `TestLiveKitTokenGrants`, with the direction of the failure written next to it.
+
+Still open in that call, and not ours: the SFU logged `dependencyDescriptorExtID mismatch
+{current: 6, negotiated: 12}` on a downtrack. LiveKit rewrites that extension itself; if a client
+still shows no video after this grant, that line is the next thread and it belongs to LiveKit.

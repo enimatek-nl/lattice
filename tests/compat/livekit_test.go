@@ -302,8 +302,20 @@ func TestLiveKitTokenGrants(t *testing.T) {
 	if !video.CanPublish || !video.CanSubscribe {
 		t.Errorf("canPublish=%t canSubscribe=%t: a caller must be able to speak and to hear", video.CanPublish, video.CanSubscribe)
 	}
+	// canPublishData is the grant MSC4195 does not write and LiveKit E2EE needs. The field is
+	// absent from the specification's own example payload, so a server that follows MSC4195
+	// literally leaves it at LiveKit's zero value: false. LiveKit's frame-key handshake for
+	// end-to-end-encrypted calls runs over a reliable data channel, and a participant that may not
+	// publish data cannot take part in it - it receives the packets and cannot decrypt them, which
+	// the client words as "waiting for media". Measured 2026-12-06: a call in which every published
+	// track carried encryption "GCM", the participant on a Lattice token saw no video from a peer
+	// while that peer saw its own video just fine, and the same room worked between two clients
+	// holding tokens from the standalone JWT service, which grants this.
+	if !video.CanPublishData {
+		t.Error("`video.canPublishData` is false: LiveKit's E2EE key handshake needs a data channel")
+	}
 	if video.CanUpdateOwnMetadata {
-		t.Error("`video.canUpdateOwnMetadata` is true; no MatrixRTC application uses it")
+		t.Error("`video.canUpdateOwnMetadata` is true; MSC4195 says SHOULD be false and no MatrixRTC application uses it")
 	}
 	if video.Hidden {
 		t.Error("`video.hidden` is true, which lets a participant lurk and subscribe unseen")
@@ -734,6 +746,7 @@ type liveKitTokenClaims struct {
 		RoomJoin             bool   `json:"roomJoin"`
 		CanPublish           bool   `json:"canPublish"`
 		CanSubscribe         bool   `json:"canSubscribe"`
+		CanPublishData       bool   `json:"canPublishData"`
 		CanUpdateOwnMetadata bool   `json:"canUpdateOwnMetadata"`
 		Hidden               bool   `json:"hidden"`
 		RoomAdmin            bool   `json:"roomAdmin"`

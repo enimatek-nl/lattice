@@ -153,11 +153,13 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
       element-call turns into `MISSING_MATRIX_RTC_TRANSPORT` while `/rtc/transports` answers 200.
       One SFU is now announced under both spellings and served at MSC4195's old unstable paths
       (ledger row L7, release v0.2.45). Smaltino, asking `m.livekit`, never noticed either way.
-* [ ] **RT-6 — Confirm v0.2.45 in the field.** *Proof:* the operator places a call from that Element
-      Web in a Lattice room, and the `foci_preferred` it leaves in the room state names
-      `url: wss://livekit.vaulteq.com`. If it still refuses, that build requires
-      `livekit_service_url` — a standalone LiveKit JWT service, which is refused on purpose — and the
-      answer is a client upgrade, not more server surface.
+* [x] **RT-6 — v0.2.45 confirmed in the field: Web↔Web calls work.** The transport-name fix landed it.
+* [ ] **RT-7 — Confirm the `canPublishData` grant with Element X (v0.2.46).** The one-directional
+      "waiting for media" — X saw no video from a peer while that peer saw X — traces to a grant
+      MSC4195 does not write and LiveKit defaults to false, which blocks the E2EE frame-key handshake
+      on the data channel. *Proof:* that same call with video in both directions while the SFU still
+      logs `encryption: "GCM"` on the published tracks: encrypted *and* visible. If one direction
+      still stalls, the next thread is LiveKit's own `dependencyDescriptorExtID mismatch` line.
 
 ## Media
 

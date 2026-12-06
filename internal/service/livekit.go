@@ -319,13 +319,23 @@ func liveKitHash(first, second string) (string, error) {
 //   - hidden would let a participant sit in the room subscribing to everyone without ever
 //     being seen, which is the opposite of a call;
 //   - canSubscribe is true for every token, so that one token per SFU covers publishing
-//     and subscribing, which is what keeps a session's connection count down.
+//     and subscribing, which is what keeps a session's connection count down;
+//   - canPublishData is true because LiveKit's end-to-end-encrypted calls carry their frame-key
+//     handshake over a reliable data channel. MSC4195 does not mention this grant - it is absent
+//     from the example payload in the proposal - so a server that follows the text literally leaves
+//     it at LiveKit's zero value, false, and the participant then receives encrypted media it
+//     cannot ask anyone to unlock. Measured on 2026-12-06 as one direction of one call: every
+//     published track carried encryption "GCM", the holder of a Lattice token saw no video and
+//     said "waiting for media", the peer saw that holder's video fine, and the same two clients
+//     called each other successfully while both held tokens from the standalone JWT service,
+//     which grants this.
 type liveKitVideoGrant struct {
 	Room                 string `json:"room"`
 	RoomCreate           bool   `json:"roomCreate"`
 	RoomJoin             bool   `json:"roomJoin"`
 	CanPublish           bool   `json:"canPublish"`
 	CanSubscribe         bool   `json:"canSubscribe"`
+	CanPublishData       bool   `json:"canPublishData"`
 	CanUpdateOwnMetadata bool   `json:"canUpdateOwnMetadata"`
 	Hidden               bool   `json:"hidden"`
 	// RoomAdmin is the right to call the SFU's RoomService API for that room - creating it,
@@ -366,7 +376,10 @@ func (c *LiveKitConfig) joinToken(identity, room string, canPublish bool, now ti
 			RoomJoin:     true,
 			CanPublish:   canPublish,
 			CanSubscribe: true,
-			Hidden:       false,
+			// Not in MSC4195's list, and needed anyway: see the grant's comment above. The SFU
+			// reads this out of the token, so there is nothing for the operator to configure.
+			CanPublishData: true,
+			Hidden:         false,
 		},
 	}
 	return c.sign(claims)
