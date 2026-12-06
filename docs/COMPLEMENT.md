@@ -410,14 +410,17 @@ Three name-level facts came out of it:
 - **`TestLeftRoomFixture` is green** (csapi). Its subject — a departed member reading the window they
   left in — closed with the token rule of 2026-12-05; it leaves the block list.
 - **`TestRestrictedRoomsRemoteJoinFailOverInMSC3787Room` is green** (fed) and leaves its block list.
-- **`TestSendJoinPartialStateResponse` is red and was on no list.** It sends `/v2/send_join` with
-  `org.matrix.msc3787.partial_state=true` and expects `state` to hold only `m.room.create`,
-  `m.room.power_levels`, `m.room.join_rules`, `m.room.history_visibility` and the two heroes'
-  memberships, with `auth_events` empty. This server answers with every member — including the joiner,
-  put there in v0.2.34 because a real Synapse drops a join whose state carries no members and answers
-  500. The two requests want opposite things and the parameter is the difference between them: honour
-  it when it is present. Blocked with that reason rather than left to fail unnamed; the fixing is a
-  decision still open.
+- **`TestSendJoinPartialStateResponse` is red and was on no list.** MSC3706's partial state: the peer
+  sends `/v2/send_join?omit_members=true` and expects `state` to hold the non-membership state, the
+  joiner's membership *as the room already held it*, and the heroes when the room has no name and no
+  canonical alias — and, per MSC4095, nothing in `auth_chain` that `state` already carries. This
+  server trimmed the state exactly the way Synapse's own `_get_event_ids_for_partial_state_join` does
+  (read in the operator's container, and it keeps the joiner too), and then shipped the whole auth
+  chain beside it anyway: **the MSC4095 dedupe compared `event["event_id"]`, and rooms 11 and 12 carry
+  no `event_id` inside an event** — the id is the reference hash — so the comparison matched nothing,
+  silently, in exactly the room versions where the chain is largest. Measured in
+  `TestSendJoinHandsOverEveryAuthEventItCites`: 8 events in both sections before, 0 after, and the
+  answer's own coverage check (`uncoveredAuthEvents`) stays green, which is what makes the trim safe.
 
 And `TestMessagesOverFederation` was still red after the first backfill, which is what found a bug no
 in-repo test could see: **the backfill this server serves reads a parameter named `since`, while the

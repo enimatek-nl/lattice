@@ -283,6 +283,48 @@ func TestSendJoinHandsOverEveryAuthEventItCites(t *testing.T) {
 	if len(keep) == 0 {
 		t.Error("the trimmed state holds no member event of the joining user")
 	}
+	// MSC4095 says what the state already carries is not shipped again as an auth event - and the
+	// room here is version 11, where an event carries no `event_id` of its own, so this only holds
+	// for a server that names events the way its peer will: by the hash. Before that, the trim
+	// matched nothing at all and the chain went out twice.
+	repeated := repeatedBetween(trimmed, "11")
+	if len(repeated) > 0 {
+		t.Errorf("the trimmed answer sends %d event(s) twice, in `state` and in `auth_chain`: %s",
+			len(repeated), strings.Join(repeated, ", "))
+	}
+}
+
+// repeatedBetween names the events an answer carries in both `state` and `auth_chain`, identifying
+// them the way a receiving server does: by the hash, for the room versions that write no
+// `event_id` inside an event.
+func repeatedBetween(answer matrix.Object, version string) []string {
+	idOf := func(entry any) string {
+		event, ok := entry.(matrix.Object)
+		if !ok {
+			return ""
+		}
+		if id, _ := event["event_id"].(string); id != "" {
+			return id
+		}
+		id, err := eventcrypto.EventID(event, version)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
+	held := map[string]bool{}
+	for _, entry := range answer["state"].([]any) {
+		if id := idOf(entry); id != "" {
+			held[id] = true
+		}
+	}
+	dupes := []string{}
+	for _, entry := range answer["auth_chain"].([]any) {
+		if id := idOf(entry); id != "" && held[id] {
+			dupes = append(dupes, id)
+		}
+	}
+	return dupes
 }
 
 // joinIDOf is the event id the peer's path names for this join.

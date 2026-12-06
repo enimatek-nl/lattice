@@ -3301,3 +3301,24 @@ be readable as "absent" when absent has a different meaning — a route that sil
 default answers with confident nonsense. And **two Lattice servers agree with each other's mistakes**:
 `tests/federation` proves the transport and the DAG, and cannot prove that a foreign server gets what
 it asked for, which is the sentence this file already carries and this week confirms again.
+
+## 2026-12-06 — comparing events by `event_id` matches nothing in rooms 11 and 12
+
+The partial-state answer of `/v2/send_join` trims the member list and is allowed (MSC4095) to drop from
+`auth_chain` the events `state` already carries. That dedupe read `event["event_id"]` on both sides.
+Room versions 11 and later **carry no `event_id` inside the event** — the id is the reference hash over
+the bytes — so the map of "already included" stayed empty, the comparison matched nothing, and the
+answer shipped its whole auth chain beside a state that held it: 8 events twice in the smallest room
+that can be built, in the room versions where chains are longest and the answer's bytes cost the most.
+
+`transportEventID` now names an event the way the receiving server does — the field when the version
+writes one, the computed hash when it does not — and the trim is pinned by
+`TestSendJoinHandsOverEveryAuthEventItCites` (red: 8 repeated; green: 0), which keeps its existing
+coverage assertion so the trim cannot be "fixed" by dropping what the peer still needs.
+
+The rule behind it is older than today and bites again: **this repository already knows that a PDU of a
+derived-id room carries no id** (`wireshape_test.go` asserts the bytes a peer receives; backfilled events
+get their id computed before they are judged). What was missing is that the same care is needed when two
+PDUs are compared to each other, not only when one is looked up. A comparison by an optional field is a
+comparison that silently never matches: no error, no log, and an answer that looks complete. Where an id
+is needed, derive it.

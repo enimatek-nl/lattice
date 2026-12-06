@@ -809,7 +809,7 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 		included := map[string]bool{}
 		for _, entry := range trimmed {
 			if event, ok := entry.(matrix.Object); ok {
-				if id, ok := event["event_id"].(string); ok {
+				if id := transportEventID(event, version); id != "" {
 					included[id] = true
 				}
 			}
@@ -817,8 +817,7 @@ func (s *Service) ServeSendJoin(ctx context.Context, roomID, eventID string, eve
 		kept := make([]any, 0, len(chain))
 		for _, entry := range chain {
 			event, ok := entry.(matrix.Object)
-			id, hasID := event["event_id"].(string)
-			if ok && hasID && included[id] {
+			if ok && included[transportEventID(event, version)] {
 				continue
 			}
 			kept = append(kept, entry)
@@ -962,6 +961,24 @@ func (s *Service) restrictedJoinIsAdmitted(ctx context.Context, roomID string, e
 
 // withoutOtherMemberships drops the membership events of a state list except those named
 // in keep, and reports whether anything was dropped.
+// transportEventID names an event the way a receiving server names it: the `event_id` field when
+// the room version writes one, and the reference hash when it does not.
+//
+// Rooms 11 and later carry no `event_id` inside the event - the id is the hash over the bytes - so
+// an answer that compares events by that field alone finds nothing to overlap. That is how a
+// partial-state `/send_join` shipped its whole auth chain beside a state that already held it: the
+// MSC4095 trim matched nothing, silently, in exactly the room versions where the chain is biggest.
+func transportEventID(event matrix.Object, version string) string {
+	if id, ok := event["event_id"].(string); ok && id != "" {
+		return id
+	}
+	id, err := eventcrypto.EventID(event, version)
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
 func withoutOtherMemberships(state []any, keep map[string]bool) ([]any, bool) {
 	out := make([]any, 0, len(state))
 	omitted := false
