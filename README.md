@@ -24,7 +24,7 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.49` — live on `lattice.cybertim.net` **and** on `matrix.enimatek.nl`, which moved from Synapse to Lattice on 2026-12-06 ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). Image revision `16dbef0`, `NRestarts=0`. It carries the late-joiner backfill, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
+| Version | `Lattice/0.2.50` — live on `lattice.cybertim.net` **and** on `matrix.enimatek.nl`, which moved from Synapse to Lattice on 2026-12-06 ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). Image revision `16dbef0`, `NRestarts=0`. It carries the late-joiner backfill, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
 | Shape | one binary, one SQLite database, **44 flags**, no Redis, no Postgres, no workers |
 | Client API | **130 paths** under `/_matrix/client/` (plus the well-known documents) and **10 media paths** |
 | Server-server API | **44 paths** — federation and server keys, registered only with `-federation`; without it those paths answer `M_UNRECOGNIZED`. Plus three operator routes under `/_lattice/` |

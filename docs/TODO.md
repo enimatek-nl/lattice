@@ -17,7 +17,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.48` on both instances**, `NRestarts=0`, image revision `16dbef0`. The previous image (`0.2.47`) stays on the host as the rollback |
+| Live | **`Lattice/0.2.50` on both instances**, `NRestarts=0`, image revision `2069d688`. The previous image (`0.2.49`) stays on the host as the rollback. Carried since: names and avatars of imported accounts, presence from activity, a room that predates slot events can call again (ledger L9) |
 | `main` | nothing unreleased |
 | `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13 |
 | Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
@@ -157,6 +157,11 @@ release tag goes in — and none of those are code.
 * [ ] **RT-4 — The M1 gate**: two accounts, two browsers, a real call, measured — the
       session-long soak (30 minutes) has never been done since the reconcile fix.
 
+* [ ] **RT-12 — Give the rooms that have none their open slot.** MSC4196 names the server-side
+      alternative to the client writing `m.rtc.slot` at `/createRoom`: write it once into the rooms that
+      predate it, so an absent slot event can mean "not enabled" again and ledger row L9 can be dropped.
+      *Proof:* a room imported without one holds an open `m.call#room` afterwards, `SlotlessRoomUses`
+      stops growing, and calls in it keep working.
 * [ ] **RT-11 — Restart pi-courier on the box that runs it** (it is not on vaulteq.com: no unit, no
       container, nothing in `~/iac`). It synced as @pico with a Synapse position and met the refusal
       v0.2.47 removed; a client that exits on that error stays exited until somebody starts it again.
