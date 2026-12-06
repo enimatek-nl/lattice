@@ -4,6 +4,55 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## A nameless account is an untraceable one, and presence is not a stored fact (measured 2026-12-06)
+
+Reported from the field after the takeover: `@enimatek:matrix.enimatek.nl` shows **offline** in
+`#iaa:cluephone.org` while reading it, and a bot in that room addressing them gets **an empty
+string** where their identity should be. Both are true, and neither is federation.
+
+**The name was imported and never found.** Synapse keys `profiles` by the **localpart** and keeps the
+MXID in `full_user_id` (schema 95, measured):
+
+```
+user_id='enimatek'  full_user_id='@enimatek:matrix.enimatek.nl'  displayname='cybertim'
+```
+
+`select … from profiles where user_id = <mxid>` matches no row **and raises no error**. So accounts
+arrived without a display name and without an avatar, `GET /profile` answered `{}`, and the count the
+import run printed agreed with the bug because it asked with the same key. A bot resolving a mention
+uses `/_matrix/federation/v1/query/profile`, which reads exactly that store: an account with no name
+there is a person a bot cannot identify - not an error, an empty string. The rule: **a query that
+finds nothing on a schema you assumed is not a clean answer** - and a fixture holding the MXID in
+`user_id` lets this pass forever, so the fixture now writes the shape that was measured.
+
+`Source.profileOf` tries the fullest spelling first, then the localpart, and accepts a
+localpart-matched row only when it does not name a *different* account (a localpart identifies a
+person within one domain; one Synapse can serve several). Live after the fix: five accounts with
+`displayname` and `avatar_url`, and `GET /profile/@enimatek:matrix.enimatek.nl` → `cybertim`.
+
+**Presence was stored and derived from nothing.** `GET /presence/{user}/status` returned whatever a
+`PUT /presence/{user}/status` had last said - and a client sends one when a human picks an
+availability from a menu, otherwise never. Every account in every room therefore read as offline,
+including the person looking at the room list. Synapse derives presence from request activity, so
+Lattice does the same now: the authentication wrapper records activity (a `/sync` long poll included)
+and the answer follows Synapse's clocks - **60 s** online (`sync_online_timeout`), **5 min** idle
+(`idle_timeout`), **30 s** between writes (`last_active_granularity`). Two rules worth keeping:
+
+* a state the account chose is honoured but **can only lower** the derived answer, never raise it -
+  choosing "unavailable" and then typing stays unavailable, and a stated "online" does not outlive
+  the laptop;
+* an account never seen has **no age to report**, so `last_active_ago` is left out rather than
+  invented as 0 (an invented 0 says "they just left").
+
+Live after the fix: `@enimatek` and `@pico` → `{"currently_active":true,"presence":"online"}`,
+three accounts that had not asked for anything in five minutes → `offline`. Presence is still **not
+federated**, so a user on another homeserver reads offline; Synapse does not push `m.presence` across
+by default either.
+
+One consequence left open (TODO **ME-4**): the imported `avatar_url`s point at media that stayed on
+Synapse. The pointer is the truth and was kept, so a client shows its generated letter-avatar rather
+than being told the person has no picture.
+
 ## Where a peer dials: a delegation that names no port (measured 2026-12-06)
 
 Two hours after matrix.enimatek.nl moved to Lattice, messages between it and lattice.cybertim.net
