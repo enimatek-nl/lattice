@@ -338,3 +338,59 @@ func TestMediaUnspoolMovesTheBytesOutOfTheDatabase(t *testing.T) {
 		t.Errorf("a second run had work left to do:\n%s", again)
 	}
 }
+
+// TestARowThatPredatesTheStorageColumnIsStillMoved is the shape a real upgrade produces: the storage
+// column is added to a table that already holds uploads, and SQLite gives the existing rows NULL -
+// not the empty string the Go zero value writes. A predicate reading `storage = ”` matches nothing
+// against NULL, so the command exists and reports "nothing to move" over 9.7 MB of content. That is
+// exactly how a migration quietly fails to happen, so the row is written here the way the migration
+// writes it, with the column left out of the INSERT.
+func TestARowThatPredatesTheStorageColumnIsStillMoved(t *testing.T) {
+	dir := t.TempDir()
+	database := filepath.Join(dir, "lattice.db")
+	db := openTarget(t, database)
+	body := []byte("an upload from before the storage column existed")
+	if err := db.GORM().Exec(
+		`INSERT INTO media (media_id, origin, user_id, file_name, content_type, size, blob, created_at, updated_at)
+		 VALUES ('predates000000000000001', 'test.server', '@alice:test.server', 'old.png', 'image/png', ?, ?, datetime('now'), datetime('now'))`,
+		len(body), body).Error; err != nil {
+		t.Fatalf("writing a row the way the migration leaves them: %v", err)
+	}
+	// The column really is NULL, or this test proves nothing.
+	var storage *string
+	if err := db.GORM().Raw("SELECT storage FROM media WHERE media_id = 'predates000000000000001'").
+		Scan(&storage).Error; err != nil {
+		t.Fatalf("reading the column back: %v", err)
+	}
+	if storage != nil {
+		t.Fatalf("the fixture row has storage %q, not NULL", *storage)
+	}
+
+	rows, bytes, err := db.MediaRepo.InlineTotals()
+	if err != nil {
+		t.Fatalf("counting: %v", err)
+	}
+	if rows != 1 || bytes != int64(len(body)) {
+		t.Errorf("the row that predates the column is invisible to the report (%d rows, %d bytes): the unspool would say \"nothing to move\"",
+			rows, bytes)
+	}
+
+	report := operator(t, cli.MediaUnspool, "-db", database)
+	if !strings.Contains(report, "moved 1 piece(s)") {
+		t.Errorf("the unspool did not move the row:\n%s", report)
+	}
+
+	server := NewServerWithDatabase(t, database, api.Config{}, service.WithMediaDir(filepath.Join(dir, "media")))
+	got := server.MustDo(http.MethodGet, "/_matrix/media/v3/download/test.server/predates000000000000001",
+		"", nil, http.StatusOK)
+	if !bytesEqual(got.Raw, body) {
+		t.Errorf("the moved row serves %q", got.Raw)
+	}
+	if totals, err := db.MediaRepo.StorageTotals(); err != nil || len(totals) != 1 ||
+		totals[0].Storage != "file" || totals[0].Rows != 1 {
+		t.Errorf("the health line does not see the moved row: %+v (err %v)", totals, err)
+	}
+}
+
+// bytesEqual compares a response body with what was stored.
+func bytesEqual(got, want []byte) bool { return string(got) == string(want) }

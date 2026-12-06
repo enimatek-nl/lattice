@@ -147,13 +147,23 @@ func (r *MediaRepoImpl) DeleteReservationsBefore(createdBefore int64) (int64, er
 	return result.RowsAffected, result.Error
 }
 
+// inlinedCondition names the rows whose bytes are inside the row itself.
+//
+// NULL has to be spelled out. The storage column was added to a table that already held uploads, and
+// SQLite gives existing rows a NULL for a new column - not the empty string the Go zero value uses.
+// A predicate reading `storage = ”` therefore matches nothing at all on a database that predates the
+// column, which is precisely the database `lattice media-unspool` exists for: the operator is told
+// "nothing to move" while 9.7 MB sits in the file. NULL and "" are the same answer here, and the old
+// spelling "db" is accepted as well because a hand-edited row should not become unreadable.
+const inlinedCondition = "(storage IS NULL OR storage = '' OR storage = 'db')"
+
 // InlineRows implements [MediaRepo].
 func (r *MediaRepoImpl) InlineRows(limit int) ([]*Media, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	var rows []*Media
-	err := r.db.Where("(storage = '' OR storage = 'db') AND size > 0 AND blob IS NOT NULL AND length(blob) > 0").
+	err := r.db.Where(inlinedCondition + " AND size > 0 AND blob IS NOT NULL AND length(blob) > 0").
 		Order("id").Limit(limit).Find(&rows).Error
 	return rows, err
 }
@@ -162,7 +172,7 @@ func (r *MediaRepoImpl) InlineRows(limit int) ([]*Media, error) {
 func (r *MediaRepoImpl) InlineTotals() (int64, int64, error) {
 	var rows, bytes int64
 	err := r.db.Model(&Media{}).
-		Where("(storage = '' OR storage = 'db') AND size > 0 AND blob IS NOT NULL AND length(blob) > 0").
+		Where(inlinedCondition+" AND size > 0 AND blob IS NOT NULL AND length(blob) > 0").
 		Select("count(*) as rows, coalesce(sum(length(blob)), 0) as bytes").Row().Scan(&rows, &bytes)
 	return rows, bytes, err
 }
@@ -205,7 +215,7 @@ func (r *MediaRepoImpl) SetStorage(id int64, storage, key, sha256 string, size i
 func (r *MediaRepoImpl) StorageTotals() ([]StorageTotal, error) {
 	var totals []StorageTotal
 	err := r.db.Model(&Media{}).Select(
-		"case when storage = '' then 'db' else storage end as storage, " +
+		"case when storage is null or storage = '' then 'db' else storage end as storage, " +
 			"count(*) as rows, coalesce(sum(size), 0) as bytes").
 		Group("storage").Order("storage").Scan(&totals).Error
 	return totals, err

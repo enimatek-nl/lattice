@@ -3749,3 +3749,36 @@ database loses content. The media directory is part of the server's data, it liv
 by default (so a deployment that mounts `/data` already has it), and the runbooks say so. A deployment
 that names `-media-path` outside the database directory now has two things to back up and one way to
 lose pictures that did not exist before.
+
+## NULL is not the empty string, and it hid 9.7 MB from the command that moves it (2026-12-07)
+
+Deployed 0.2.52, ran `lattice media-unspool -report` on both live instances, and both said **"content
+in the database: 0 piece(s)"**. The measurement taken the day before said 50 rows and 8 771 162 blob
+bytes on `lattice.cybertim.net`, 8 rows and 930 723 on `matrix.enimatek.nl`. Copied the databases out
+and asked the tables directly:
+
+```
+select coalesce(storage,'<nul>'), count(*), sum(size), sum(length(blob)) from media group by storage
+   storage='<nul>'  rijen=50  som size=8771162  som blob=8771162
+   storage='<nul>'  rijen=8   som size=930723   som blob=930723
+```
+
+`storage` was added to a table that already held uploads, and **SQLite gives existing rows a NULL for
+a new column** - not the empty string that a Go zero value writes and not the default of a column that
+has none. The predicate reading `storage = '' OR storage = 'db'` therefore matched nothing, because
+comparing to NULL is neither true nor false. The report said "nothing to move" about the exact content
+`media-unspool` exists for, and the health line grouped those rows under a NULL storage name.
+
+*Rule:* a column added to a live table has three states - value, empty string, NULL - and every
+predicate over it has to say which of the last two are the same answer. Here it is spelled once, as
+`inlinedCondition` in `internal/persist/media.go`, with the reason beside it.
+*Test:* `TestARowThatPredatesTheStorageColumnIsStillMoved` inserts the row with the column left out of
+the `INSERT` — the way the migration writes it — asserts the column really is NULL, then requires the
+report to count it, the unspool to move it, and the download to answer byte-equal. Seen red before the
+fix with the live symptom in its own message (`0 rows, 0 bytes: the unspool would say "nothing to
+move"`).
+
+The lesson generalises past this table: **run the migration-shaped data through the new command before
+believing the new command.** Both instances had upgraded cleanly, the code was correct against rows it
+wrote itself, and the old rows were invisible - which is the worst arrangement, because the tool
+reported success.
