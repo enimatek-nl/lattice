@@ -317,6 +317,36 @@ the ones Lattice published. Expect unreadable messages in the affected rooms. So
 (three services Lattice does not replace), Synapse's `/data` volumes, and `lattice` (the
 lattice.cybertim.net instance).
 
+### 5.4 - `livekit-eturnal`: keep for the window, then it is yours to delete
+
+Measured on 2026-12-06, because "is it still needed" deserves a measurement and not an opinion:
+
+* `eturnal` is a TURN server, and the only thing that ever hands a client its address is Synapse:
+  `homeserver.yaml` has `turn_uris: ["turns:turn.vaulteq.com?transport=udp",
+  "turns:turn.vaulteq.com?transport=tcp"]`, `turn_shared_secret`, `turn_user_lifetime: 1h` - that is
+  the **legacy 1:1 call** (`m.call` ICE) path, which reaches the client through
+  `GET /_matrix/client/v3/voip/turnServer`.
+* MatrixRTC does not go through it. LiveKit relays its own media and has its own TURN, which on this
+  box is `turn: enabled: false` in `~/iac/livekit/livekit.yaml`. Nothing in the MatrixRTC path asks a
+  TURN server this way at all.
+* Lattice answers `/_matrix/client/v3/voip/turnServer` with empty `uris` on purpose ("Lattice runs no
+  TURN server, so clients are told to place calls without relays rather than shown an error they
+  cannot act on" - `internal/api/thirdparty.go`), and Lattice does not speak legacy 1:1 calls in the
+  first place. So after the switch, nothing on this host asks for eturnal.
+* What the measurement adds is that it is already half-dead: `turns:` means TURN-over-TLS and its
+  default port is 5349, and `ss -lntp` shows **no listener on 5349**. eturnal listens on 3478
+  (udp, tcp and TLS with Caddy's ACME certificate for `turn.vaulteq.com`, which verifies). A client
+  honouring the URI it was given never reached the relay.
+
+So: keep the container through the rollback window (it costs one idle container, and a rollback to
+Synapse should not change more than it has to), then remove `livekit-eturnal` from
+`~/iac/docker-compose.yaml`, the `turn_uris`/`turn_shared_secret` lines with Synapse, and the
+`turn.vaulteq.com { abort }` line in Caddy.
+
+Do not "fix" legacy TURN by opening 5349. If relays turn out to matter, the modern path is the one
+that needs them - LiveKit's own `turn:` block, whose enabling is written up as an RTC item in
+[RTC-PLAN.md](RTC-PLAN.md).
+
 ## 6. Questions - three answered on 2026-12-06, three left
 
 * **Q1 - ANSWERED: `@tokbot` does not move.** `deploy/switchover/accounts.txt` holds the five. The
