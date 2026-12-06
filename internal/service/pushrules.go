@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"slices"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
@@ -751,14 +752,14 @@ func (s *Service) SetPusher(ctx context.Context, userID, sessionDeviceID string,
 		if len(body) != 2 {
 			return matrix.ErrInvalidParam("kind is required: http, email, or null to delete")
 		}
-		return s.db.PusherRepo.Delete(userID, pushKey, appID)
+		return forgetPusher(s.db, userID, pushKey, appID, "the client asked for it without a kind")
 	case rawKind == nil:
-		return s.db.PusherRepo.Delete(userID, pushKey, appID)
+		return forgetPusher(s.db, userID, pushKey, appID, "the client sent kind: null")
 	}
 	kind, _ := rawKind.(string)
 	if kind == "" {
 		// An empty kind is what an older client sent for "not registering".
-		return s.db.PusherRepo.Delete(userID, pushKey, appID)
+		return forgetPusher(s.db, userID, pushKey, appID, "the client sent an empty kind")
 	}
 	data := matrix.Object{}
 	if raw, ok := body["data"].(matrix.Object); ok {
@@ -829,9 +830,18 @@ func (s *Service) DeletePusher(ctx context.Context, userID, pushKey, appID strin
 	if err != nil || pusher.UserID != userID {
 		return matrix.ErrNotFound("no pusher with pushkey %q and app id %q", pushKey, appID)
 	}
-	if err := s.db.PusherRepo.Delete(userID, pushKey, appID); err != nil {
+	return forgetPusher(s.db, userID, pushKey, appID, "DELETE /pushers asked for it")
+}
+
+// forgetPusher deletes one pusher and says so. A notification registration is invisible in every
+// other log this server writes, and a person whose phone has gone quiet has no way to tell
+// "the app unsubscribed" from "the server lost it" - which, on 2026-12-06, was exactly the
+// question an operator had to answer about an imported pusher.
+func forgetPusher(database *persist.Database, userID, pushKey, appID, why string) error {
+	if err := database.PusherRepo.Delete(userID, pushKey, appID); err != nil {
 		return matrix.ErrInternal(err)
 	}
+	log.Printf("push: forgot the pusher %s of %s (%s): %s", pushKey, userID, appID, why)
 	return nil
 }
 

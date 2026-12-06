@@ -57,11 +57,26 @@ const (
 // pushDevice is one entry of the `devices` array: what to knock at, when it was
 // registered, and what the rules said about this notification for it.
 type pushDevice struct {
-	AppID     string          `json:"app_id"`
-	PushKey   string          `json:"pushkey"`
-	PushKeyTS int64           `json:"pushkey_ts"`
-	Data      matrix.Object   `json:"data,omitempty"`
-	Tweaks    []matrix.Object `json:"tweaks,omitempty"`
+	AppID     string        `json:"app_id"`
+	PushKey   string        `json:"pushkey"`
+	PushKeyTS int64         `json:"pushkey_ts"`
+	Data      matrix.Object `json:"data,omitempty"`
+	// Tweaks is an OBJECT, and this line is the difference between a phone that wakes up and
+	// one that stays dark.
+	//
+	// The notify API is not the push-rules API. Rules store actions -
+	// [{"set_tweak":"sound"},{"set_tweak":"highlight"}] - while the notification names them as
+	// keys: {"sound":"default","highlight":true}. Synapse does exactly that
+	// (push/httppusher.py: tweaks[a["set_tweak"]] = a.get("value", True), and the key is left out
+	// when the map is empty), and a gateway checks the type before anything else: sending the
+	// action list answers 400 {"error":"tweaks is of invalid type"}.
+	//
+	// Measured on this host with the operator's own imported pusher after matrix.enimatek.nl
+	// moved here: the notification row was written, the push rules matched, the pusher was
+	// registered and reachable - and no phone ever rang, because every POST to the gateway was
+	// refused for the shape of this one field. The test that covered it agreed, because the
+	// gateway in that test was ours; see the amendment in tests/compat/pushdelivery_test.go.
+	Tweaks matrix.Object `json:"tweaks,omitempty"`
 }
 
 // pushOwner names a pusher for the bookkeeping that follows a gateway's answer: a
@@ -272,9 +287,21 @@ func (s *Service) deliverPush(task pushTask) {
 		// the one line.
 		log.Printf("push: %s: no push endpoint at %s: %s", task.what, task.url, firstLine(raw))
 	case resp.StatusCode == http.StatusBadRequest:
-		// The Push Gateway API answers 400 for a pushkey it will not accept, which is
-		// the one answer that says: stop registering for this device.
-		s.dropPushers(task.devices, "the push gateway refused the pushkey with a 400: "+firstLine(raw))
+		// A 400 is about the request, not about the device, and this line used to delete
+		// people's pushers.
+		//
+		// The Push Gateway API reports a pushkey it will not accept as a **200 with a
+		// `rejected` list** (the branch below). A 400 means the body was malformed. Two weeks
+		// of that distinction being inverted cost a homeserver its notifications twice over:
+		// this server sent `tweaks` as an action list, the real gateway answered
+		// `400 tweaks is of invalid type` (measured against https://matrix.org/_matrix/push/v1/notify
+		// on 2026-12-06), and every such answer made this server forget the pusher of everyone
+		// who had just received a message. So a phone missed its notifications AND lost the
+		// registration that would have let it try again, which is why nothing came back on its
+		// own after the shape was fixed. Synapse keeps the pusher on a non-2xx for the same
+		// reason: the device did nothing wrong.
+		log.Printf("push: %s: gateway refused our request with 400 (the pushers are kept - this "+
+			"is a body this server built): %s", task.what, firstLine(raw))
 	case resp.StatusCode >= http.StatusBadRequest:
 		// Some other rejection. It says nothing about the pushkey, so the pushers stay;
 		// retrying a request the gateway already refused once is a way to be rate
@@ -394,7 +421,7 @@ func (s *Service) queuePushesForEvent(ctx context.Context, roomID string, event 
 				// keeps an internal gateway address out of a payload that continues on
 				// to a push provider.
 				Data:   pusherDeviceData(data),
-				Tweaks: tweaksOf(recipient.Actions),
+				Tweaks: TweaksForGateway(recipient.Actions),
 			})
 		}
 		if len(order) == 0 {
@@ -545,10 +572,12 @@ func contentWithDefaultPayload(event *persist.Event, devices []pushDevice) matri
 	return merged
 }
 
-// tweaksOf turns the tweak actions of the matched rule into the `tweaks` list a gateway
-// reads: highlight, sound, and anything else a rule name set.
-func tweaksOf(actions matrix.Array) []matrix.Object {
-	var tweaks []matrix.Object
+// TweaksForGateway turns the tweak actions of the matched rule into the `tweaks` object a gateway
+// reads. Exported because the shape is a protocol contract worth its own test.
+// A tweak with no value takes Synapse's default of true; the map stays nil when the rule set
+// nothing, which marshals to no `tweaks` key at all.
+func TweaksForGateway(actions matrix.Array) matrix.Object {
+	var tweaks matrix.Object
 	for _, action := range actions {
 		entry, ok := action.(matrix.Object)
 		if !ok {
@@ -558,13 +587,14 @@ func tweaksOf(actions matrix.Array) []matrix.Object {
 		if name == "" {
 			continue
 		}
-		tweak := matrix.Object{"set_tweak": name}
-		// A tweak without a value means the default one, and the spec keeps the field out
-		// rather than sending a null.
-		if value, ok := entry["value"]; ok {
-			tweak["value"] = value
+		if tweaks == nil {
+			tweaks = matrix.Object{}
 		}
-		tweaks = append(tweaks, tweak)
+		if value, present := entry["value"]; present {
+			tweaks[name] = value
+			continue
+		}
+		tweaks[name] = true
 	}
 	return tweaks
 }

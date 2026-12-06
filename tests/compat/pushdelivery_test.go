@@ -236,11 +236,29 @@ func TestPushGatewayIsKnockedAt(t *testing.T) {
 	if label, _ := data["account"].(string); label != "repro-account" {
 		t.Errorf("the pusher's own data did not travel along: %v", device["data"])
 	}
-	// A room of two notifies with a sound, and the sound is the tweak a phone reads to
-	// decide whether to wake up for this.
-	tweaks, _ := device["tweaks"].([]any)
+	// A room of two notifies with a sound, and the sound is the tweak a phone reads to decide
+	// whether to wake up for this.
+	//
+	// This assertion read `device["tweaks"].([]any)` until 2026-12-06, and it was wrong in the
+	// same way the code was: the notify API names tweaks as an OBJECT ({"sound":"default",…}),
+	// while the push-rules API stores them as an action list ([{"set_tweak":"sound"}]). A gateway
+	// checks the type first - Sygnal answers 400 {"error":"tweaks is of invalid type"} - so every
+	// notification this server sent was refused while a fake gateway in this very test accepted
+	// it. Measured against the operator's real pusher: notification rows written, rules matched,
+	// pusher reachable, no phone ever ringing. A test that speaks only to its own stub is not
+	// evidence about the protocol; the object shape is what Synapse sends
+	// (push/httppusher.py: tweaks[a["set_tweak"]] = a.get("value", True)).
+	tweaks, isObject := device["tweaks"].(map[string]any)
+	if !isObject {
+		t.Fatalf("devices[0].tweaks is %#v, want an object of tweak names: a real push gateway "+
+			"refuses the whole notification with errcode-less 400 \"tweaks is of invalid type\": %s",
+			device["tweaks"], call.raw)
+	}
 	if len(tweaks) == 0 {
 		t.Fatalf("the matched rule set no tweaks, so the app would stay silent: %s", call.raw)
+	}
+	if _, named := tweaks["sound"]; !named {
+		t.Errorf("no sound tweak, so the phone has nothing to decide on: %v", tweaks)
 	}
 	if prio, _ := body["prio"].(string); prio != "high" {
 		t.Errorf("prio is %q; a notification with a sound is high priority", prio)
@@ -320,7 +338,8 @@ func TestPushGatewayAnswerIsActedOn(t *testing.T) {
 		body   string
 	}{
 		{name: "rejected pushkey", status: http.StatusOK, body: `{"rejected":["repro-key"]}`},
-		{name: "invalid pushkey", status: http.StatusBadRequest, body: `{"errcode":"M_INVALID_PARAM","error":"pushkey is not accepted"}`},
+		// A 400 is NOT in this table any more, and that reversal is the point: see
+		// TestAPushedBackRequestDoesNotCostTheDeviceItsPusher.
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			server, alice, bob, gateway := pushDeliveryTest(t)
@@ -603,5 +622,43 @@ func TestPushGatewayIsQuietForAMembershipAboutSomebodyElse(t *testing.T) {
 	if got := gateway.count(); got != before {
 		t.Errorf("a leave knocked at the gateway %d time(s): the default rules suppress a "+
 			"membership event about somebody else", got-before)
+	}
+}
+
+// TestAPushedBackRequestDoesNotCostTheDeviceItsPusher is the second half of the tweaks story, and
+// the half that did the real damage.
+//
+// The Push Gateway API reports a pushkey it will not accept as a **200 with a `rejected` list**. A
+// 400 means the request was malformed. This server used to read every 400 as "this device is dead"
+// and forget its pusher, so when its own body was malformed - `tweaks` sent as an action list, which
+// the real gateway answers with `400 tweaks is of invalid type`, measured against
+// https://matrix.org/_matrix/push/v1/notify on 2026-12-06 - each notification attempt also deleted
+// the registration of the person it was meant for. A phone then missed its messages AND lost the way
+// back, which is why notifications stayed broken after the shape was fixed until the pusher was
+// re-imported or the app registered again.
+func TestAPushedBackRequestDoesNotCostTheDeviceItsPusher(t *testing.T) {
+	server, alice, bob, gateway := pushDeliveryTest(t)
+	gateway.answerAs(http.StatusBadRequest, `{"errcode":"M_UNKNOWN","error":"tweaks is of invalid type"}`)
+	roomID := twoPersonRoom(t, server, alice, bob)
+
+	server.Send(alice, roomID, "reject-1", "the body was ours, the key is fine")
+
+	if _, ok := gateway.await(t, 5*time.Second); !ok {
+		t.Fatalf("the homeserver never knocked at the gateway")
+	}
+	// Whatever the gateway made of the request, the device is not the thing that was wrong.
+	for attempt := 0; attempt < 20; attempt++ {
+		listing := server.MustDo(http.MethodGet, "/_matrix/client/v3/pushers", bob.Token, nil, http.StatusOK)
+		var answer struct {
+			Pushers []matrix.Object `json:"pushers"`
+		}
+		if err := json.Unmarshal(listing.Raw, &answer); err != nil {
+			t.Fatalf("reading the pusher list: %v", err)
+		}
+		if len(answer.Pushers) == 0 {
+			t.Fatalf("a 400 about OUR OWN request deleted the pusher; the notification is already "+
+				"lost, and now the way to deliver the next one is too (%s)", listing.Raw)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

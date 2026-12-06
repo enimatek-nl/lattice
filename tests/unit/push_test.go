@@ -1,12 +1,14 @@
 package unit
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/push"
+	"github.com/enimatek-nl/lattice/internal/service"
 )
 
 // TestPushRuleOrder pins the precedence of rule kinds. The specification
@@ -617,5 +619,48 @@ func TestRuleMatches(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("Matches(%s/%s) = %v, want %v (%s)", tt.rule.Kind, tt.rule.RuleID, got, tt.want, tt.comment)
 		}
+	}
+}
+
+// TestTweaksAreAnObjectNotAnActionList pins the shape the push gateway checks before it looks at
+// anything else.
+//
+// Rules store actions, notifications name keys: Synapse turns
+// [{"set_tweak":"sound","value":"default"},{"set_tweak":"highlight"}] into
+// {"sound":"default","highlight":true}, defaulting a valueless tweak to true and leaving the
+// field out when nothing was set. The list form is refused outright - `400 tweaks is of invalid
+// type` - which is how a server with correct rules, a real pusher and written notification rows
+// sent not one notification for a day.
+func TestTweaksAreAnObjectNotAnActionList(t *testing.T) {
+	actions := matrix.Array{
+		matrix.Object{"set_tweak": "sound", "value": "default"},
+		matrix.Object{"set_tweak": "highlight"},
+		matrix.Object{"set_tweak": ""},
+		matrix.Object{"not_a_tweak": true},
+	}
+	got := service.TweaksForGateway(actions)
+	want := map[string]any{"sound": "default", "highlight": true}
+	if len(got) != len(want) {
+		t.Fatalf("tweaks = %v, want %v", got, want)
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("tweak %q = %#v, want %#v", name, got[name], value)
+		}
+	}
+
+	// Nothing set means the key is absent, not an empty list or an empty object: Synapse guards
+	// it with `if tweaks:`, and a gateway that distinguishes the two should never have to.
+	if made := service.TweaksForGateway(matrix.Array{}); made != nil {
+		t.Errorf("an action list with no tweaks produced %#v, want nothing at all", made)
+	}
+	body, err := json.Marshal(struct {
+		Tweaks matrix.Object `json:"tweaks,omitempty"`
+	}{Tweaks: service.TweaksForGateway(matrix.Array{})})
+	if err != nil {
+		t.Fatalf("marshalling: %v", err)
+	}
+	if string(body) != "{}" {
+		t.Errorf("an empty tweak set serialised as %s, want {}", body)
 	}
 }

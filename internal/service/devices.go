@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -199,8 +200,22 @@ func (s *Service) ChangePassword(ctx context.Context, userID, deviceID, oldPassw
 	// other sessions, so the pushers that were made with them end too; the one that
 	// made the change survives, because the device that is holding this very request
 	// is still signed in.
+	// Counted before the delete, because a pusher that disappears without a trace is how an
+	// operator spends an evening: "no notifications" and nothing in the log to look at.
+	lost := 0
+	if known, err := s.db.PusherRepo.List(userID); err == nil {
+		for _, pusher := range known {
+			if pusher.DeviceID != deviceID {
+				lost++
+			}
+		}
+	}
 	if err := s.db.PusherRepo.DeleteExceptDevice(userID, deviceID); err != nil {
 		return matrix.ErrInternal(err)
+	}
+	if lost > 0 {
+		log.Printf("push: forgot %d pusher(s) of %s because their sessions were signed out; the app "+
+			"has to register again for notifications to come back", lost, userID)
 	}
 	return nil
 }
