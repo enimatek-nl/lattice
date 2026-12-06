@@ -20,9 +20,10 @@ import (
 // a room's member list then kept the queue busy on servers that would never read what it
 // sent while a room's message waited behind them.
 
-// The bounds are spelled out here because README.md promises them to an operator: "a
-// queue, retried with the same transaction id and the same bytes, backing off from five
-// seconds to ten minutes".
+// The bounds are spelled out here because README.md promises an operator a queue that
+// retries with the same transaction id and the same bytes, backing off from a five-second
+// floor to a ten-minute ceiling. Those two constants are that promise; the ceiling is also
+// what HealBackoffs forgives at startup.
 const (
 	outboxRetryFloor   = 5 * time.Second
 	outboxRetryCeiling = 10 * time.Minute
