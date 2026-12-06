@@ -3491,3 +3491,39 @@ the same `TestLiveKitTokenGrants`, with the direction of the failure written nex
 Still open in that call, and not ours: the SFU logged `dependencyDescriptorExtID mismatch
 {current: 6, negotiated: 12}` on a downtrack. LiveKit rewrites that extension itself; if a client
 still shows no video after this grant, that line is the next thread and it belongs to LiveKit.
+
+## A flip that changes nothing must not look like a flip that worked (2026-12-06)
+
+Measured while switching matrix.enimatek.nl, in the order they were hit.
+
+1. **A sed pattern is a pattern.** `sed -i "s#$LITERAL#…#"` with `LITERAL='reverse_proxy /_matrix/* 127.0.0.1:8008'`
+   matched nothing: `*` after `/` is a quantifier, so the pattern demanded a space where the file has `*`.
+   It exited **0**, `grep -F` had "confirmed" the line (a literal substring match), the flip printed
+   success, and every client got 502 while Caddy's own log said `dial tcp 127.0.0.1:8008: connection
+   refused`. Reproduced on a copy in one command. *Rule:* escape what you mean (`/_matrix/\*`) or match
+   narrowly, and **assert the wanted text afterwards** - a pre-check with `grep -F` proves the file was
+   findable, not that the write happened.
+
+2. **`caddy reload` on this box does not apply the file.** The admin API answered, `validate` passed, the
+   adapter logged `adapted config to JSON`, and the *running* config kept the old upstream until
+   `podman restart caddy`. *Rule:* on vaulteq.com apply Caddy changes with `podman restart -t 3 caddy`
+   (`-t 3` because this container ignores SIGTERM for its full ten-second grace period before podman
+   resorts to SIGKILL); the reload is attempted only because it is free.
+
+3. **Caddy takes one path per `reverse_proxy`.** `reverse_proxy /_matrix/* /.well-known/matrix/* upstream`
+   is parsed as one matcher plus **two upstreams**, and requests logged
+   `dial .well-known: unknown network .well-known` - it still answered 200 for `/_matrix/*` by falling
+   through to the real upstream, which is how it stayed invisible for a minute. *Rule:* one rule per path.
+   And because that site also has `root * /www/<domain>` + `file_server`, removing the static
+   `handle /.well-known/matrix/*` blocks makes those paths fall to disk and answer **404**: the well-known
+   must be proxied to the homeserver that builds it, not merely un-stubbed.
+
+4. **A nested heredoc terminates the outer one.** A `python3 - <<'PY'` whose payload itself contained a
+   line reading `PY` ended the patch script early; the remaining lines ran as shell. *Rule:* distinct
+   markers per nesting level, or write the file with the editor instead of a heredoc when the payload
+   contains shell.
+
+5. **An imported pusher can be invalid at its gateway**: `push: forgot 1 pusher(s): the push gateway
+   refused the pushkey with a 400: tweaks is of invalid type`. Lattice forgets such a pusher rather than
+   retrying forever, which is the right shape - and the line is the whole evidence trail, so a person
+   reporting "no notifications" after a migration starts here.
