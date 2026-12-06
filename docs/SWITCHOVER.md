@@ -20,7 +20,8 @@ of questions only you can answer, and the answers change the commands.
 | Synapse | `ghcr.io/element-hq/synapse:latest`, container `synapse`, host network, `network_mode: "host"` | `podman ps`, `~/iac/docker-compose.yaml:146` |
 | domain → server | Caddy `matrix.enimatek.nl` → `reverse_proxy /_matrix/* 127.0.0.1:8008` | `~/iac/caddy/Caddyfile:92` |
 | federation pointer | `{"m.server": "matrix.enimatek.nl:443"}` - federation rides the same HTTPS name, port 8448 is unused | `~/iac/caddy/well-known-server.json` |
-| client pointer | `{"m.homeserver": {"base_url": "https://matrix.enimatek.nl"}}` plus `org.matrix.msc4143.rtc_foci` naming `livekit_service_url: https://jwt.matrix.enimatek.nl` | `~/iac/caddy/well-known-client.json` |
+| client pointer | `{"m.homeserver": {"base_url": "https://matrix.enimatek.nl"}}` plus `org.matrix.msc4143.rtc_foci` naming `livekit_service_url: https://jwt.matrix.enimatek.nl` - served from a **file**, so it will still say that after the switch unless the `handle` blocks are taken out | `~/iac/caddy/well-known-client.json`, Caddyfile lines 97-114 |
+| well-known, after the switch | Lattice answers both paths itself. Measured on `lattice.cybertim.net`: client `m.homeserver.base_url` from `-base-url` plus `org.matrix.msc4143.rtc_foci` with `m.livekit` **and** `livekit`; server `{"m.server": "<server_name>:443"}`; both with `Access-Control-Allow-Origin: *`, which a browser needs to read the client one at all | `curl -i https://lattice.cybertim.net/.well-known/matrix/{client,server}` |
 | JWT service | `synapse-livekit` (`lk-jwt-service`) on `127.0.0.1:6880`, `LIVEKIT_URL=https://livekit.vaulteq.com` | compose line 161 |
 | database | SQLite: `/opt/storage/enimatek/synapse/db/homeserver.db`, 264 MB | `du` |
 | media | `/opt/storage/enimatek/synapse/media_store`, **4.5 GB** | `du` |
@@ -232,7 +233,10 @@ systemctl --user restart lattice-enimatek.service
 curl -s http://127.0.0.1:8010 | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d)'
 ```
 
-**5 - flip Caddy.** `~/iac/caddy/Caddyfile`, in the `matrix.enimatek.nl` site block:
+**5 - flip Caddy.** Two edits to `~/iac/caddy/Caddyfile`, both inside the `matrix.enimatek.nl` block, and
+`deploy/switchover/phase-b.sh --flip` does exactly these with a timestamped backup first.
+
+*5a - the port:*
 
 ```
 matrix.enimatek.nl {
@@ -243,24 +247,36 @@ matrix.enimatek.nl {
 }
 ```
 
-and `~/iac/caddy/well-known-client.json` - the transport entry becomes Lattice's own, because Lattice
-signs tokens itself and there is no JWT service to name:
+*5b - the well-known: delete, do not rewrite.* Lattice answers `/.well-known/matrix/client` and
+`/.well-known/matrix/server` itself, built from its own `-base-url` and LiveKit settings, so these two
+blocks in the site have to go:
 
-```json
-{
-  "m.homeserver": { "base_url": "https://matrix.enimatek.nl" },
-  "org.matrix.msc4143.rtc_foci": [
-    { "type": "m.livekit", "url": "wss://livekit.vaulteq.com", "server_name": "matrix.enimatek.nl" },
-    { "type": "livekit",   "url": "wss://livekit.vaulteq.com", "server_name": "matrix.enimatek.nl" }
-  ]
-}
+```
+	handle /.well-known/matrix/client { root * /static; try_files /client =404; file_server; ... }
+	handle /.well-known/matrix/server { root * /static; try_files /server =404; file_server; ... }
 ```
 
-Both spellings, because element-call asked for `["m.livekit","livekit"]` while an older build asks for
-`["livekit"]` alone and throws `MatrixRTCTransportMissingError` on an answer it cannot use (that is the
-`MISSING_MATRIX_RTC_TRANSPORT` screen the operator saw on lattice.cybertim.net before v0.2.45). Do not
-publish `livekit_service_url`: that field names a standalone JWT service, and the point of the switch is
-that there is no second issuer any more - see `docs/LEGACY.md` row L7.
+Nothing is written into `~/iac/caddy/well-known-client.json` to replace them - a file left beside a
+homeserver answers **for** it, and this one currently advertises `livekit_service_url:
+https://jwt.matrix.enimatek.nl`, which after the switch would send every client to a service nobody
+runs. `phase-b.sh` removes the blocks with brace counting and prints how many went; `/static/server`
+does not matter, because Lattice's answer for the federation pointer is `matrix.enimatek.nl:443`, the
+same thing the file says today.
+
+What Lattice then answers, which is the point of the change - both transport spellings, no service URL:
+
+```json
+{ "m.homeserver": { "base_url": "https://matrix.enimatek.nl" },
+  "org.matrix.msc4143.rtc_foci": [
+    { "type": "m.livekit", "url": "wss://livekit.vaulteq.com", "server_name": "matrix.enimatek.nl" },
+    { "type": "livekit",   "url": "wss://livekit.vaulteq.com", "server_name": "matrix.enimatek.nl" } ] }
+```
+
+Both spellings because element-call asks for `["m.livekit","livekit"]` while an older build asks for
+`["livekit"]` alone and throws `MatrixRTCTransportMissingError` on an answer it cannot use (the
+`MISSING_MATRIX_RTC_TRANSPORT` screen on lattice.cybertim.net before v0.2.45). `livekit_service_url` is
+never published: it names a standalone JWT service, and the point of the switch is that there is one
+issuer - `docs/LEGACY.md` row L7.
 
 ```bash
 podman exec caddy caddy reload --config /etc/caddy/Caddyfile
@@ -287,7 +303,9 @@ half-minute of downtime is the only cost:
 ```bash
 podman stop lattice-enimatek
 sed -i 's#reverse_proxy /_matrix/\* 127.0.0.1:8010#reverse_proxy /_matrix/* 127.0.0.1:8008#' ~/iac/caddy/Caddyfile
-# and put the old rtc_foci entry back in well-known-client.json if clients depend on the JWT service
+# Synapse needs its well-known back, and it came from those two static handle blocks: restore
+# ~/switch/Caddyfile.bak.<stamp> (rollback.sh does that) rather than editing the port alone, or
+# Synapse answers without the .well-known it and the JWT service depend on.
 podman exec caddy caddy reload --config /etc/caddy/Caddyfile
 podman start synapse synapse-livekit
 curl -s https://matrix.enimatek.nl/_matrix/client/versions | head -c 80    # Synapse answers again

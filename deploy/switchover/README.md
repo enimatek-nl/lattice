@@ -9,7 +9,7 @@ the thing that was read here.
 | `accounts.txt` | the accounts that move. `@tokbot` is out by operator decision (2026-12-06) |
 | `lattice-enimatek.container` | the quadlet unit for the second instance: host network, `:8010`, its own volume, `/import` read-only. No secrets in it |
 | `lattice-enimatek.env.example` | the shape of `~/.config/lattice-enimatek.env` (mode 600): JWT secret, registration secret, LiveKit key and secret, and the empty pepper this source needs |
-| `well-known-client.json` | the client well-known after the switch: same `m.homeserver`, and `org.matrix.msc4143.rtc_foci` naming the SFU twice (`m.livekit` and `livekit`) with no `livekit_service_url`, because there is no second issuer any more |
+| *(no well-known file)* | Lattice answers `/.well-known/matrix/client` and `/.well-known/matrix/server` itself - measured on `lattice.cybertim.net`: `m.homeserver` from `-base-url`, `org.matrix.msc4143.rtc_foci` naming the SFU under both spellings, `m.server` as `<server_name>:443`, with the CORS header a browser needs. So `phase-b.sh --flip` **removes** Caddy's static `handle` blocks for those two paths instead of replacing the JSON: a file left in place answers for a homeserver that is no longer there, and that is how a stale `livekit_service_url` keeps clients knocking on a retired JWT service |
 | `phase-a.sh` | copy the source read-only, dry-run, `-write` on the second run, `-verify`. Cannot affect the live server |
 | `phase-b.sh` | freeze Synapse, fresh copy, delta import with `-sessions -force`, restart; `--flip` also edits and reloads Caddy (with timestamped backups into `~/switch`) |
 | `rollback.sh` | the name back to Synapse: restore the two Caddy files from those backups, reload, start Synapse |

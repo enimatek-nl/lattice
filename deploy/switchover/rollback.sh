@@ -17,7 +17,6 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR=${DIR:-"$HOME/switch"}
 CADDYFILE=${CADDYFILE:-"$HOME/iac/caddy/Caddyfile"}
-WELLKNOWN=${WELLKNOWN:-"$HOME/iac/caddy/well-known-client.json"}
 CONTAINER=${CONTAINER:-lattice-enimatek}
 DOMAIN=${DOMAIN:-matrix.enimatek.nl}
 PORT=${PORT:-8010}
@@ -33,10 +32,9 @@ else
 	sed -i 's#reverse_proxy /_matrix/\* 127.0.0.1:'"$PORT"'#reverse_proxy /_matrix/* 127.0.0.1:8008#' "$CADDYFILE"
 	echo "   no Caddyfile backup found; set the port back to 8008 in place"
 fi
-if KN_BAK=$(ls -1t "$DIR"/well-known-client.json.bak.* 2>/dev/null | head -1) && [[ -n "$KN_BAK" ]]; then
-	cp "$KN_BAK" "$WELLKNOWN"
-	echo "   restored $WELLKNOWN from $KN_BAK"
-fi
+# There is nothing else to restore: the two /.well-known/matrix/* endpoints are answered by the
+# homeserver itself (Lattice builds them from -base-url and its LiveKit settings, Synapse from its
+# own config), so the `handle` blocks that used to serve them off disk come back with the Caddyfile.
 
 echo "== 3. reload and start Synapse again"
 podman exec caddy caddy reload --config /etc/caddy/Caddyfile
