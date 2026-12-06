@@ -503,6 +503,32 @@ changes, they change** - `net-check.sh` says so in one run.
 After the move: `-verify` again on the imported volume - **70 questions, 0 not ok, verdict `true`** -
 so the data is intact and the network change cost nothing but three lines.
 
+## 13. Federation broke an hour after the flip: the well-known must name its port (2026-12-06)
+
+Messages between matrix.enimatek.nl and lattice.cybertim.net arrived sporadically, and the operator's
+question — hairpinning? — was wrong. The instance published `{"m.server":"matrix.enimatek.nl"}`, so peers
+dialled `matrix.enimatek.nl:8448`, were refused, and (the key endpoint being behind that same wrong port)
+answered every request with `matrix.enimatek.nl signed with ed25519:3F8d50EQ, which it does not publish`.
+Details and the two port rules in [FINDINGS.md](FINDINGS.md).
+
+The setting, in the quadlet unit:
+
+```
+Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl:443
+```
+
+Then restart **both** instances: a peer caches a resolution for an hour, so a restart is what makes the
+repair visible rather than something that "will fix itself eventually". Checks afterwards:
+
+```bash
+curl -s https://matrix.enimatek.nl/.well-known/matrix/server | grep -o ':443' || echo "NO PORT"
+podman logs --since 5m lattice | grep -c "8448\|does not publish"        # must be 0
+podman logs --since 5m lattice | grep "matrix.enimatek.nl delivered" | tail -2
+```
+
+Since v0.2.48 Lattice always publishes a port and reads a port-less delegation as 443, so a
+`-federation-advertise`-less deployment no longer has this failure — but naming it stays explicit.
+
 ## 11. The data is a directory in the inventory, not a podman volume (2026-12-06)
 
 `lattice-enimatek-data` is gone; the instance reads and writes `~/iac/lattice-enimatek`, the way every

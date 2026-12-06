@@ -4,6 +4,41 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## Where a peer dials: a delegation that names no port (measured 2026-12-06)
+
+Two hours after matrix.enimatek.nl moved to Lattice, messages between it and lattice.cybertim.net
+arrived "at random", and two log lines explained it:
+
+```
+refusing PUT /_matrix/federation/v1/send/… from matrix.enimatek.nl: matrix.enimatek.nl signed with
+  ed25519:3F8d50EQ, which it does not publish
+Put "https://matrix.enimatek.nl:8448/_matrix/federation/v1/send/…": dial tcp 45.137.205.246:8448: connection refused
+```
+
+The second causes the first. The new instance published `{"m.server":"matrix.enimatek.nl"}` — no port,
+because nothing was configured and the code fell back to the server name — so peers dialled **8448**,
+where nothing listens. Because the signing-key endpoint is reached over that same wrong port, a
+correctly signed request was rejected as an unknown key. **A port mistake reports itself as a key
+mistake**, and both look like a broken takeover.
+
+Two rules that had been merged into one:
+
+* **a delegation naming no port means 443** — the default port of the scheme the delegation was fetched
+  over, and what Synapse does;
+* **no delegation at all and a port-less name means 8448** — that default is right and stays.
+
+On the publishing side, a value readers disagree about is not a shorthand: Synapse's old static file said
+`matrix.enimatek.nl:443`, and the moment Lattice answered, peers were sent somewhere else. Lattice now
+always names a port (`federation.AdvertiseAuthority`), and the dialling rule is
+`federation.AuthorityFor(name, delegated)`, where a name that carries its own port outranks any document.
+
+Field proof: `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl:443`, restart **both** instances — a restart
+also clears the peer-cache, which holds a resolution for an hour, so waiting for the TTL looks like nothing
+happening — and within a minute: `matrix.enimatek.nl delivered 1 event(s) in 1 room(s)`, then
+`delivered 10 event(s) in 2 rooms`, with zero `8448` and zero key-refusal lines after. Pinned by
+`TestAuthorityForPortDefaults` (six cases), `TestAdvertiseAuthorityAlwaysNamesAPort`, and
+`TestWellKnownFederationEndpoint` amended to expect `test.server:443` with the measurement above it.
+
 ## Kicking a seat another service signed (measured 2026-12-06)
 
 Video ran for a minute and then went black on both sides, with the app on "waiting for media", and
