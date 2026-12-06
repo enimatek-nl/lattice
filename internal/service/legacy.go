@@ -157,5 +157,29 @@ func LegacyAudit() []LegacyRow {
 				"the homeserver is the one that signs the token",
 			Uses: -1,
 		},
+		{
+			ID:   "L8",
+			Kind: "interop",
+			What: "a batch token this server did not issue (a /sync since, a /messages from, a " +
+				"/relations or /threads from or to, a /keys/changes from or to) answered as if the " +
+				"parameter had not been sent, instead of with M_UNKNOWN_POS",
+			Added: "0.2.47",
+			Code:  "internal/service/carriedpos.go",
+			Why: "an imported account keeps the position its old server gave it, because the person " +
+				"did not log in again - that is the acceptance criterion of the import. The " +
+				"specification's answer is M_UNKNOWN_POS and the specification expects the client to " +
+				"drop the token and sync from the start. matrix-js-sdk's src/sync.ts (develop, " +
+				"2026-12-06) contains no such handling: it counts failures and after three puts the " +
+				"client in SyncState.Error, retrying the same token - measured on the day " +
+				"matrix.enimatek.nl moved here, where Element Web showed the error and never " +
+				"recovered while the sliding-sync path restarted on its own",
+			Exit: "CarriedPositionUses stops growing for thirty days while the accounts are in daily " +
+				"use (GET /_lattice/legacy is the place that says so); then delete PositionOf's rule " +
+				"and the -carried-pos flag and let every endpoint call ParseToken, which is strict",
+			Chase: "matrix-js-sdk: handle M_UNKNOWN_POS on v2 /sync the way sliding-sync and " +
+				"matrix-rust-sdk already do (drop the position, do a full sync) - the same argument " +
+				"applies to any server a person migrates away from",
+			Uses: CarriedPositionUses(),
+		},
 	}
 }

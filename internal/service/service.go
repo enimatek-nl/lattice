@@ -47,6 +47,9 @@ type Service struct {
 	// synapsePepper is the pepper of the Synapse an imported password hash was made with;
 	// internal/service/password.go explains why a hash needs to know that.
 	synapsePepper string
+	// carriedPosRejected is -carried-pos reject: an unreadable client position answers M_UNKNOWN_POS
+	// instead of being treated as absent. internal/service/carriedpos.go carries the whole argument.
+	carriedPosRejected bool
 	// uiaMu guards the in-memory User-Interactive Auth sessions, which remember
 	// the stages a client has already completed.
 	uiaMu       sync.Mutex
@@ -268,7 +271,11 @@ func (s *Service) committedStreamPos() uint64 {
 // Token renders a stream position as a sync token.
 func (s *Service) Token(pos uint64) string { return auth.StreamPos(pos) }
 
-// ParseToken converts a sync token into a stream position.
+// ParseToken converts a sync token into a stream position, strictly.
+//
+// A client that hands over a position of the server this one replaced gets M_UNKNOWN_POS here, which
+// is the letter of the specification. Endpoints that face a person's app want [Service.PositionOf]
+// instead, because the client in this field cannot act on that answer (carriedpos.go).
 func (s *Service) ParseToken(token string) (uint64, error) {
 	pos, err := auth.ParseStreamPos(token)
 	if err != nil {

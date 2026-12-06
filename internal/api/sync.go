@@ -26,7 +26,10 @@ func (a *App) handleSync(w http.ResponseWriter, r *http.Request) {
 	params := service.SyncParams{UserID: userID, DeviceID: auth.GetDeviceID(r)}
 
 	if since := queryValue(r, "since", ""); since != "" {
-		pos, err := a.svc.ParseToken(since)
+		// A position this server did not issue is the one the imported account's app still holds.
+		// PositionOf answers it as a first sync; ParseToken would answer M_UNKNOWN_POS, which
+		// matrix-js-sdk retries forever. internal/service/carriedpos.go holds the argument.
+		pos, err := a.svc.PositionOf(since, 0)
 		if err != nil {
 			a.writeError(w, r, err)
 			return

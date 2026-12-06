@@ -1,10 +1,14 @@
 package compat
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/enimatek-nl/lattice/internal/api"
+	"github.com/enimatek-nl/lattice/internal/service"
 )
 
 // A pagination token names an event, and the two directions of /messages read that name
@@ -266,53 +270,100 @@ func lastOf(ids []string) string {
 	return "the walk ended at " + ids[len(ids)-1]
 }
 
-// TestATokenFromAnotherServerIsAnUnknownPosition is the migration's first request.
+// TestACarriedTokenFromAnotherServerSyncsFromTheStart is the migration's first request.
 //
-// A person who does not log in again keeps their client, and their client keeps the position it
-// synced at on the old homeserver. Synapse writes that as `s1054_110_0_…`, which has nothing to do
-// with how Lattice numbers its stream - so the very first request after a takeover cannot be
-// honoured.
+// A person who does not log in again keeps their client, and their client keeps the position it synced
+// at on the old homeserver. Synapse writes that as `s1054_110_0_…`, which has nothing to do with how
+// Lattice numbers its stream - so the very first request after a takeover names a position this server
+// cannot read.
 //
-// What the server answers decides whether anybody notices. `M_UNKNOWN_POS` is the specification's
-// answer to a `since` it cannot use, and a client acts on it by dropping the token and syncing from
-// the start: one extra full sync, invisible to the person. `M_INVALID_PARAM` is a request error,
-// which a client reports and retries - a migrated account that looks broken the moment it wakes up.
-func TestATokenFromAnotherServerIsAnUnknownPosition(t *testing.T) {
+// What used to be answered here was `M_UNKNOWN_POS`, the specification's answer, on the reasoning that
+// a client acts on it by dropping the token and syncing from the start. That reasoning was checked
+// against the client in the field on 2026-12-06, the day matrix.enimatek.nl moved here, and it does not
+// hold: matrix-js-sdk's src/sync.ts contains no handling of M_UNKNOWN_POS at all. It counts the failure,
+// starts keep-alives, and after three puts the client in SyncState.Error - retrying the same token
+// forever. Element Web showed exactly that while Element X, whose sliding-sync path does restart,
+// worked. A migrated account must not look broken the moment it wakes up, so the answer here is the one
+// the client would have made itself one round trip later: a first sync.
+//
+// internal/service/carriedpos.go holds the rule, counts it as ledger row L8, and names what has to
+// happen before it can go. -carried-pos reject brings the strict answer back, and this file pins both.
+func TestACarriedTokenFromAnotherServerSyncsFromTheStart(t *testing.T) {
 	server := NewServer(t)
 	alice := server.Register("alice", "wonderland")
+	before := service.CarriedPositionUses()
 
 	// Measured on the Synapse this repository imports from, in shape if not in value.
 	const foreign = "s1054_110_0_15975852751_723_110_0_1"
 	page := server.MustDo(http.MethodGet, "/_matrix/client/v3/sync?since="+foreign, alice.Token, nil,
-		http.StatusBadRequest)
-	if !strings.Contains(string(page.Raw), "M_UNKNOWN_POS") {
-		t.Errorf("a sync token from another server answered %s, want M_UNKNOWN_POS", page.Raw)
+		http.StatusOK)
+	if strings.Contains(string(page.Raw), "M_UNKNOWN_POS") {
+		t.Errorf("a carried sync token was refused instead of answered: %s", page.Raw)
 	}
-	if strings.Contains(string(page.Raw), "M_INVALID_PARAM") {
-		t.Errorf("a sync token from another server was called a request error: %s", page.Raw)
+	var body struct {
+		NextBatch string `json:"next_batch"`
+	}
+	if err := json.Unmarshal(page.Raw, &body); err != nil {
+		t.Fatalf("the answer to a carried token is not a sync response: %v (%s)", err, page.Raw)
+	}
+	if body.NextBatch == "" || body.NextBatch == foreign {
+		t.Errorf("the sync after a carried token returned %q", body.NextBatch)
+	}
+	// The position it issued is one this server owns, so the very next request is a normal one.
+	server.MustSync(alice, "?since="+body.NextBatch+"&timeout=0")
+	if got := service.CarriedPositionUses(); got <= before {
+		t.Errorf("a carried position was answered without counting it: %d before, %d after", before, got)
 	}
 
-	// The client's recovery is the other half of the promise: the same request without the token it
-	// just discarded works, and hands back a position this server owns.
-	fresh := server.MustSync(alice, "?timeout=0")
-	if fresh.NextBatch == "" || fresh.NextBatch == foreign {
-		t.Errorf("the sync after an unknown position returned %q", fresh.NextBatch)
+	// The strict reading is a mode, not a loss: with -carried-pos reject the same request answers the
+	// specification's error again. A deployment that has patched its clients turns it on and this test
+	// is the reason it still can.
+	strict := NewServerWith(t, api.Config{}, service.WithCarriedPositions("reject"))
+	carol := strict.Register("carol", "wonderland")
+	refused := strict.MustDo(http.MethodGet, "/_matrix/client/v3/sync?since="+foreign, carol.Token, nil,
+		http.StatusBadRequest)
+	if !strings.Contains(string(refused.Raw), "M_UNKNOWN_POS") {
+		t.Errorf("with -carried-pos reject a foreign token answered %s, want M_UNKNOWN_POS", refused.Raw)
 	}
-	// And the position it issued is one this server will honour.
-	server.MustSync(alice, "?since="+fresh.NextBatch+"&timeout=0")
+	if strings.Contains(string(refused.Raw), "M_INVALID_PARAM") {
+		t.Errorf("a sync token from another server was called a request error: %s", refused.Raw)
+	}
 }
 
-// TestAMessagesWindowFromAnotherServersTokenIsAnUnknownPosition asks the same question of `/messages`,
-// where a carried token is equally unreadable and the client's recovery is equally mechanical.
-func TestAMessagesWindowFromAnotherServersTokenIsAnUnknownPosition(t *testing.T) {
+// TestAMessagesWindowFromACarriedTokenStartsAtTheNewest is the same carried token on the other endpoint
+// where a client keeps a position: `/messages`.
+//
+// The fallback cannot be "position 0" here. A backward page from the beginning of the stream is an
+// empty page, which reads as a room with nothing in it - the opposite of what a client that lost its
+// cursor is asking. So a backward walk starts at the newest event, which is where a client that has
+// never paged the room starts, and the answer is the last few things that happened.
+func TestAMessagesWindowFromACarriedTokenStartsAtTheNewest(t *testing.T) {
 	server := NewServer(t)
 	alice := server.Register("alice", "wonderland")
 	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat"})
+	server.Send(alice, roomID, "txn-1", "one")
+	latest := server.Send(alice, roomID, "txn-2", "two")
 
 	page := server.MustDo(http.MethodGet,
 		"/_matrix/client/v3/rooms/"+roomID+"/messages?dir=b&limit=10&from=s22_9_0_2_1", alice.Token, nil,
+		http.StatusOK)
+	ids := chunkIDs(string(page.Raw))
+	if len(ids) == 0 {
+		t.Fatalf("a backward page from a carried token came back empty: %s", page.Raw)
+	}
+	if ids[0] != latest {
+		t.Errorf("a carried token started the walk at %s instead of the newest event %s: %s",
+			ids[0], latest, page.Raw)
+	}
+
+	strict := NewServerWith(t, api.Config{}, service.WithCarriedPositions("reject"))
+	dave := strict.Register("dave", "wonderland")
+	daveRoom := strict.CreateRoom(dave, map[string]any{"preset": "public_chat"})
+	refused := strict.MustDo(http.MethodGet,
+		"/_matrix/client/v3/rooms/"+daveRoom+"/messages?dir=b&limit=10&from=s22_9_0_2_1", dave.Token, nil,
 		http.StatusBadRequest)
-	if !strings.Contains(string(page.Raw), "M_UNKNOWN_POS") {
-		t.Errorf("a /messages token from another server answered %s, want M_UNKNOWN_POS", page.Raw)
+	if !strings.Contains(string(refused.Raw), "M_UNKNOWN_POS") {
+		t.Errorf("with -carried-pos reject a foreign /messages token answered %s, want M_UNKNOWN_POS",
+			refused.Raw)
 	}
 }

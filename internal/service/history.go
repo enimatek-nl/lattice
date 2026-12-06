@@ -67,15 +67,17 @@ func (s *Service) History(ctx context.Context, params HistoryParams) (*HistoryRe
 	if limit <= 0 || limit > 1000 {
 		limit = 10
 	}
-	from, err := s.ParseToken(params.From)
+	// A carried token reads as no token at all, which is what the walk already means by that: no
+	// bound, so a backward page starts at the newest event and a forward one at the oldest.
+	from, err := s.PositionOf(params.From, 0)
 	if err != nil {
 		return nil, err
 	}
-	to, err := s.ParseToken(params.To)
+	to, err := s.PositionOf(params.To, 0)
 	if err != nil {
 		return nil, err
 	}
-	notBefore, err := s.ParseToken(params.NotBefore)
+	notBefore, err := s.PositionOf(params.NotBefore, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -456,11 +458,11 @@ func (s *Service) Relations(ctx context.Context, roomID, eventID, relType, event
 	if err != nil {
 		return nil, "", err
 	}
-	fromPos, err := s.ParseToken(from)
+	fromPos, err := s.PositionOf(from, 0)
 	if err != nil {
 		return nil, "", err
 	}
-	toPos, err := s.ParseToken(to)
+	toPos, err := s.PositionOf(to, 0)
 	if err != nil {
 		return nil, "", err
 	}
@@ -570,11 +572,11 @@ func (s *Service) Threads(ctx context.Context, params ThreadParams) ([]Thread, s
 	if err != nil {
 		return nil, "", err
 	}
-	from, err := s.ParseToken(params.From)
+	from, err := s.PositionOf(params.From, 0)
 	if err != nil {
 		return nil, "", err
 	}
-	to, err := s.ParseToken(params.To)
+	to, err := s.PositionOf(params.To, 0)
 	if err != nil {
 		return nil, "", err
 	}

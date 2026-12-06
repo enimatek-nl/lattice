@@ -96,6 +96,10 @@ func main() {
 		livekitSecret = flag.String("livekit-secret", "", "the secret of -livekit-key; it signs the tokens the SFU admits, so it is a credential and never logged")
 		synapsePepper = flag.String("synapse-pepper", "",
 			"the pepper the imported Synapse password hashes were made with; needed until every imported account has signed in once")
+		carriedPos = flag.String("carried-pos", "full",
+			"what a batch token this server did not issue does: full answers it as a first sync, which is "+
+				"what a client that carried its position through a migration needs because matrix-js-sdk cannot "+
+				"act on M_UNKNOWN_POS; reject answers M_UNKNOWN_POS as the specification's letter says")
 		keyPerspectives = flag.String("key-perspectives", "matrix.org",
 			"comma separated key servers asked for the signing keys of a peer that cannot publish its own, which is how a room holding events from a homeserver that has since been renamed or deleted can still be verified; empty refuses such rooms")
 		tlsCert = flag.String("tls-cert", "",
@@ -181,6 +185,7 @@ func main() {
 		service.WithPublicBaseURL(*publicBaseURL),
 		service.WithFederation(*federationOn),
 		service.WithSynapsePasswordPepper(*synapsePepper),
+		service.WithCarriedPositions(*carriedPos),
 		service.WithLiveKit(livekit),
 	)
 	if err != nil {

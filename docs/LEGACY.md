@@ -208,6 +208,49 @@ assigns `m.livekit` and the `/v1` paths.
 
 ---
 
+## L8 — a batch token from the server this one replaced, answered as a first sync
+
+**What is accepted.** Any client position this server did not issue — `/sync`'s `since`, `/messages`'
+`from`, `/relations`' and `/threads`' `from` and `to`, `/keys/changes`' `from` and `to` — is treated as
+though the parameter had not been sent, and counted. A `/sync` therefore answers a full sync; a backward
+`/messages` page answers the newest events, because a backward page from position zero would be empty
+and an empty page reads as an empty room. `-carried-pos reject` (env `LATTICE_CARRIED_POS`) restores the
+specification's `M_UNKNOWN_POS` for every one of them.
+
+**Why, measured.** An account carried over by `lattice import-synapse` keeps the position it synced at
+on the old homeserver, because the whole point of the import is that the person does not log in again.
+Synapse writes that position as `s1054_110_0_…`; this server numbers its stream differently, so the
+first request after a takeover cannot be honoured.
+
+The specification's answer to that is `M_UNKNOWN_POS`, and the specification expects a client to act on
+it by throwing the token away and syncing from the start. On 2026-12-06 — the day matrix.enimatek.nl
+moved here — that expectation was checked against the client in the field and did not hold:
+
+- Element Web showed `M_UNKNOWN_POS` for `s83141_1201662_…` and stayed there.
+- `matrix-js-sdk`'s `src/sync.ts` (develop, fetched the same day) does not contain the string
+  `M_UNKNOWN_POS` anywhere. Its error path increments `failedSyncCount`, starts keep-alives and after
+  three failures sets `SyncState.Error` — retrying the same token.
+- The sliding-sync path, which Element X uses, restarts transparently (matrix-rust-sdk pull 1193 says
+  so and the field agreed): those clients recovered on their own.
+
+A server may reasonably insist that clients implement the specification. It may not reasonably insist
+it on the day of a migration the server itself chose, so the leniency lives here, with a counter, rather
+than in every client that would otherwise have to be patched first.
+
+**What it costs, and what it cannot tell.** One full sync per device, once: every response carries a
+position this server issued and clients store it. The rule cannot distinguish "the token of the server
+this one replaced" from "a token mangled in transit" — both are unreadable and a batch token is opaque —
+which is why it is logged once per distinct token and counted in `GET /_lattice/legacy`.
+
+**Exit.** `CarriedPositionUses` stops growing for thirty days while the accounts are in daily use. Then
+delete `PositionOf`'s rule, the `-carried-pos` flag and this row, and let the endpoints call
+`ParseToken`, which is strict.
+
+**Chase.** matrix-js-sdk: handle `M_UNKNOWN_POS` on v2 `/sync` the way sliding-sync and
+matrix-rust-sdk already do. The argument is not specific to this server — it applies to any homeserver
+a person migrates away from.
+
+
 ## Not carried, on purpose
 
 Saying what was refused is as much a part of this ledger as what was accepted — it is what "only the

@@ -151,11 +151,9 @@ func (a *App) tokenParam(r *http.Request, key string) (uint64, error) {
 	if value == "" {
 		return 0, matrix.ErrInvalidParam("the %q query parameter is required", key)
 	}
-	pos, err := a.svc.ParseToken(value)
-	if err != nil {
-		return 0, err
-	}
-	return pos, nil
+	// A carried position reads as "from the beginning", which for these endpoints is the honest
+	// answer: the client wants everything it has not seen, and cannot say where that was.
+	return a.svc.PositionOf(value, 0)
 }
 
 // handleCrossSigningUpload implements
