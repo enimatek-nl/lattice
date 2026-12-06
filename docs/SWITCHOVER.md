@@ -80,45 +80,32 @@ python3 -c 'import sqlite3 as s; \
   b=s.connect("/home/enimatek/switch/homeserver.copy.db"); a.backup(b); b.close(); a.close()'
 ```
 
-**A2 - the second instance, as a quadlet unit.** `~/.config/containers/systemd/lattice-enimatek.container`:
+**A2 - the second instance, as a quadlet unit.** Install the two reviewed files rather than
+retyping an inline unit, so what runs is what was read:
 
-```ini
-[Unit]
-Description=Lattice homeserver for matrix.enimatek.nl
-
-[Container]
-Image=ghcr.io/enimatek-nl/lattice:latest
-ContainerName=lattice-enimatek
-Network=host
-Volume=lattice-enimatek-data:/data
-# read-only, for the import source only; can be removed after the switch
-Volume=/home/enimatek/switch:/import:ro
-Environment=LATTICE_ADDR=:8010
-Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
-Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
-Environment=LATTICE_MEDIA=/data/media
-Environment=LATTICE_FEDERATION=1
-Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl
-# accounts arrive by import; nobody signs themselves up here
-Environment=LATTICE_DISABLEREGISTRATION=1
-Environment=LATTICE_REGISTRATION_SECRET=<a fresh random string, for you only>
-Environment=LATTICE_JWT_SECRET=<fresh random string, per instance>
-Environment=LATTICE_MAXUPLOADSIZE=<match or raise what Synapse allowed>
-# calls: the same SFU Lattice already signs for on lattice.cybertim.net
-Environment=LATTICE_LIVEKIT_URL=wss://livekit.vaulteq.com
-Environment=LATTICE_LIVEKIT_KEY=APIhUoBDhu6YBZ3
-EnvironmentFile=/home/enimatek/.config/lattice.env
-Environment=LATTICE_LIVEKIT_SECRET=<the secret that goes with that key id>
-# only while an account still carries a Synapse-shaped hash; see phase D
-Environment=LATTICE_SYNAPSE_PEPPER=
-
-[Service]
-Restart=always
-TimeoutStopSec=30
-
-[Install]
-WantedBy=default.target
+```bash
+cp deploy/switchover/lattice-enimatek.container ~/.config/containers/systemd/
+cp deploy/switchover/lattice-enimatek.env.example ~/.config/lattice-enimatek.env
+chmod 600 ~/.config/lattice-enimatek.env      # then fill in: two fresh secrets + the LiveKit secret
+systemctl --user daemon-reload
+systemctl --user start lattice-enimatek.service
+curl -s http://127.0.0.1:8010/                # server_name must say matrix.enimatek.nl
 ```
+
+What lives where, so private strings never enter the repository:
+
+| file | keys |
+| --- | --- |
+| `lattice-enimatek.container` | `LATTICE_ADDR=:8010`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, the `lattice-enimatek-data` volume, `/import` read-only |
+| `~/.config/lattice-enimatek.env` (600) | `LATTICE_JWT_SECRET`, `LATTICE_REGISTRATION_SECRET`, `LATTICE_LIVEKIT_URL/KEY/SECRET`, and `LATTICE_SYNAPSE_PEPPER=` for as long as imported hashes stand (phase D) |
+
+Media needs no line: `-media` defaults to on and its store lives beside the database in `/data`;
+`LATTICE_MAX_UPLOAD_SIZE` is only worth setting to change the cap. Flag names as in
+`cmd/server/main.go` (`base-url`, `disable-registration`, `registration-secret`, `max-upload-size`,
+`synapse-pepper`, `livekit-url/key/secret`), read from the environment as `LATTICE_<THAT_WITH_UNDERSCORES>`,
+the spelling `~/.config/lattice.env` already uses.
+
+Two things in the unit are deliberate and should not be "tidied":
 
 Two things in it are deliberate and should not be "tidied":
 
