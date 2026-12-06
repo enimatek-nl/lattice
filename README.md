@@ -24,7 +24,7 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.43` — live on `lattice.cybertim.net` (image revision `5f74164`, `NRestarts=0`) |
+| Version | `Lattice/0.2.44` — live on `lattice.cybertim.net` (image revision `b491c27`, `NRestarts=0`). It carries the late-joiner backfill, the `/backfill` `v` fix, the `/send_join` state/chain fix and the call-transport announcement |
 | Shape | one binary, one SQLite database, **44 flags**, no Redis, no Postgres, no workers |
 | Client API | **130 paths** under `/_matrix/client/` (plus the well-known documents) and **10 media paths** |
 | Server-server API | **44 paths** — federation and server keys, registered only with `-federation`; without it those paths answer `M_UNRECOGNIZED`. Plus three operator routes under `/_lattice/` |

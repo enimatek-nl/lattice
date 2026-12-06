@@ -8,8 +8,8 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
 
 | | |
 | --- | --- |
-| Live | `Lattice/0.2.43` on `lattice.cybertim.net`, `NRestarts=0`, image revision `5f74164`; the previous image stays on the host as the rollback |
-| `main` | ahead of live by the backfill work, the `/backfill` `v` fix and the `/send_join` `state`/`auth_chain` fix |
+| Live | `Lattice/0.2.44` on `lattice.cybertim.net`, `NRestarts=0`, image revision `b491c27`; the previous image (`0.2.43`) stays on the host as the rollback |
+| `main` | equal to live. v0.2.44 = late-joiner backfill + `/backfill` reads `v` + `/send_join` `state`/`auth_chain` from one moment + `org.matrix.msc4143.rtc_foci` in the client well-known |
 | Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
