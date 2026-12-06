@@ -210,6 +210,25 @@ standalone LiveKit JWT service, and here this server is the token issuer. It rid
 `TestTheCallTransportIsInBothPlacesAClientMayLook` pins that all three name one URL and that none of
 them appears without an SFU.
 
+**The same day, a second measurement: the wall was a name, not a door.** With all three places
+answered, Element Web still reported the same sentence — while Smaltino called in the same room on the
+same release, and our `/rtc/transports` answered 200 with the correct body throughout. From the
+client's own source: element-call's LiveKit backend asks today for `transportTypes: ["m.livekit",
+"livekit"]`, and `discoverLocalTransport()` throws `MISSING_MATRIX_RTC_TRANSPORT` when nothing in the
+answer is in that list and no fallback was configured. A build from before MSC4195's rename asks for
+`["livekit"]` alone. So the answer had to name one SFU twice, which is what `Service.RTCFoci` now
+generates for both `/rtc/transports` and the well-known, oldest spelling second, and the transport and
+token endpoints gained twins at their old unstable paths
+(`unstable/org.matrix.msc4143/rtc/transports` answering `rtc_transports`, and
+`unstable/{org.matrix.msc4195,io.element.msc4195}/rtc/livekit/get_token`). Ledger row
+[L7](LEGACY.md#l7--one-sfu-under-both-transport-names-and-at-its-old-paths); no `livekit_service_url`
+and no `/sfu/get` in any of it.
+
+One 404 from that session is **not** ours to chase: Element Web also asks
+`unstable/io.element.msc4195/rtc/livekit/delegate_delayed_leave`. Measured on the operator's own
+Synapse, that path answers 404 there as well — the same Web build calls that deployment happily — so
+the absence is tolerated, and MSC4195's delayed-leave delegation stays the L6 item it was.
+
 What the clients in this field actually speak, read out of our own room state rather than guessed:
 
 ```

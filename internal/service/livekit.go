@@ -39,6 +39,17 @@ import (
 // which "livekit" does not. Lattice answers the question as the specification asks it.
 const LiveKitTransportType = "m.livekit"
 
+// LegacyLiveKitTransportType is the spelling this transport had before the rename: MSC4195's own
+// list of implementation differences records that the reference implementations still say
+// "livekit", and a client built in the middle of that change asks for exactly that.
+//
+// Lattice announces both spellings for one SFU (see RTCFoci) rather than one of them, and the
+// reason is a field report, not a theory: Element Web on a real deployment asked this server for a
+// transport, got the correct answer [{type: "m.livekit", url: wss://…}], matched nothing in it, and
+// told the operator "the server is not configured to work with Element Call". Another client on the
+// same server and the same room, asking for m.livekit, called fine. So the type name was the wall.
+const LegacyLiveKitTransportType = "livekit"
+
 // RTCFociWellKnownKey is the key MSC4143 publishes the call transports under, in the
 // /.well-known/matrix/client document — and in the copy of that document /login and /register
 // return with a session.
@@ -196,14 +207,32 @@ func ValidateLiveKit(rawURL, key, secret string) (*LiveKitConfig, error) {
 // and has no infrastructure of its own", which is a real state for a deployment whose
 // users publish on somebody else's SFU.
 func (s *Service) RTCTransports() matrix.Array {
-	transports := matrix.Array{}
-	if s.livekit != nil {
-		transports = append(transports, matrix.Object{
-			"type": LiveKitTransportType,
-			"url":  s.livekit.URL,
+	return s.RTCFoci()
+}
+
+// RTCFoci is the one sentence this server says about its SFU, in every shape a client may be
+// looking for it: the entries for GET /v1/rtc/transports and for org.matrix.msc4143.rtc_foci in the
+// client well-known are built here and nowhere else, so the two cannot drift.
+//
+// The newest spelling comes first, because a client takes the first entry of its most preferred
+// type, and the older spelling follows it as a copy of the same transport: one SFU, one URL, two
+// names it has been called. Nothing else is duplicated into the copy — in particular no
+// livekit_service_url, because that field names a standalone LiveKit JWT service and this server
+// signs the tokens itself. A client old enough to require that field is a client that needs a JWT
+// service, and docs/LEGACY.md row L7 says so out loud rather than pointing it at one.
+func (s *Service) RTCFoci() matrix.Array {
+	foci := matrix.Array{}
+	if s.livekit == nil {
+		return foci
+	}
+	for _, kind := range []string{LiveKitTransportType, LegacyLiveKitTransportType} {
+		foci = append(foci, matrix.Object{
+			"type":        kind,
+			"url":         s.livekit.URL,
+			"server_name": s.serverName,
 		})
 	}
-	return transports
+	return foci
 }
 
 // LiveKitRoomName derives the LiveKit room name of one MatrixRTC slot.

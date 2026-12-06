@@ -194,18 +194,21 @@ func TestRTCTransportsAreAnnouncedOnlyWithAnSFU(t *testing.T) {
 	server, _ := liveKitServer(t)
 	session := server.Register("announcer", "hunter22")
 
+	// Two entries, and that is still one SFU. The amendment to this test on 2026-12-06 is the point:
+	// it used to pin "one SFU, one announcement", and the second announcement is the older type
+	// spelling - a client built before MSC4195's rename asks for "livekit", found only m.livekit
+	// here, and reported a configuration fault of this server. The assertion was wrong about the
+	// world rather than the world being wrong about the SFU, so it now pins two spellings of one URL
+	// and no third, which is the thing actually being promised.
 	response := server.MustDo(http.MethodGet, "/_matrix/client/v1/rtc/transports", session.As(), nil, http.StatusOK)
-	transports, _ := response.Body["transports"].([]any)
-	if len(transports) != 1 {
-		t.Fatalf("one SFU configured, %d announced: %v", len(transports), transports)
+	announced := announcedTransports(t, response.Body["transports"], "/v1/rtc/transports")
+	if announced[0]["type"] != "m.livekit" {
+		t.Errorf("the first announced type is %v; MSC4195 names m.livekit and a client takes the first",
+			announced[0]["type"])
 	}
-	announced, _ := transports[0].(map[string]any)
-	if announced["type"] != "m.livekit" {
-		t.Errorf("the transport type is %v; MSC4195 names m.livekit", announced["type"])
-	}
-	if announced["url"] != liveKitTestURL {
-		t.Errorf("the announced URL is %v, the operator typed %s: what clients are told is what the tokens were minted for",
-			announced["url"], liveKitTestURL)
+	if announced[0]["url"] != liveKitTestURL || announced[1]["url"] != liveKitTestURL {
+		t.Errorf("the announced URLs are %v and %v, the operator typed %s: what clients are told is what the tokens were minted for",
+			announced[0]["url"], announced[1]["url"], liveKitTestURL)
 	}
 
 	// A deployment without an SFU keeps answering M_UNRECOGNIZED, like every endpoint it has
@@ -1485,82 +1488,133 @@ func TestTheLegacyCallClaimIsCounted(t *testing.T) {
 	}
 }
 
-// TestTheCallTransportIsInBothPlacesAClientMayLook pins the discovery pair, and the reason for it
-// is a field report rather than a reading of the specification.
+// TestTheCallTransportIsInBothPlacesAClientMayLook pins what a client is told about the SFU, in
+// every place and every spelling it may be looking for, and the reason is a field report rather than
+// a reading of the specification.
 //
-// The component that places a call asks the homeserver's /rtc/transports. The shell around it -
-// Element Web's CallStore - falls back to org.matrix.msc4143.rtc_foci in the client well-known,
-// and a client that finds neither says the quiet part out loud: "The server is not configured to
-// work with Element Call" (MISSING_MATRIX_RTC_TRANSPORT). That is what an operator read on
-// 2026-12-06 in a room this server hosted, while this server was minting tokens for the same SFU
-// all day: /rtc/transports was answered, the well-known document carried m.homeserver and nothing
-// else, and the two places are not the same place.
+// Discovery has three places: /versions (a client that does not see the flag never asks), the
+// homeserver's transports endpoint (element-call's first source) and org.matrix.msc4143.rtc_foci in
+// the client well-known (Element Web's fallback). Lattice answered the second and not the first two
+// weeks of it: the well-known carried m.homeserver and nothing else, so a client reading only that
+// said "The server is not configured to work with Element Call" (MISSING_MATRIX_RTC_TRANSPORT) about
+// a room this server hosted while this server minted tokens for the same SFU all day.
+//
+// Then the same client, answered in both places, still refused: it asks for a transport of type
+// "livekit", and the answer said m.livekit. Another client in the same room asked for m.livekit and
+// called without trouble. So the answer had to carry both names for one SFU, and the paths this
+// transport had before MSC4195 got stable names had to answer too - as twins of the same handler,
+// which is what keeps them deletable. docs/LEGACY.md row L7.
 func TestTheCallTransportIsInBothPlacesAClientMayLook(t *testing.T) {
 	server, _ := liveKitServer(t)
 	session := server.Register("discoverer", "hunter22")
 
-	response := server.MustDo(http.MethodGet, "/.well-known/matrix/client", "", nil, http.StatusOK)
-	focus := onlyCallTransport(t, response.Body)
-	if focus["type"] != "m.livekit" {
-		t.Errorf("the well-known transport type is %v; MSC4195 names m.livekit: %s", focus["type"], response.Raw)
+	wellKnown := server.MustDo(http.MethodGet, "/.well-known/matrix/client", "", nil, http.StatusOK)
+	fromWellKnown := announcedTransports(t, wellKnown.Body[service.RTCFociWellKnownKey], "the well-known")
+
+	stable := server.MustDo(http.MethodGet, "/_matrix/client/v1/rtc/transports", session.As(), nil, http.StatusOK)
+	fromStable := announcedTransports(t, stable.Body["transports"], "/v1/rtc/transports")
+
+	// One SFU: every place agrees, entry for entry, or a client's answer depends on where it looked.
+	if len(fromWellKnown) != len(fromStable) {
+		t.Fatalf("the well-known lists %d transports and /v1/rtc/transports %d: %s against %s",
+			len(fromWellKnown), len(fromStable), wellKnown.Raw, stable.Raw)
 	}
-	if focus["url"] != liveKitTestURL {
-		t.Errorf("the well-known transport URL is %v, the operator typed %s", focus["url"], liveKitTestURL)
-	}
-	if focus["server_name"] != session.UserID[strings.Index(session.UserID, ":")+1:] {
-		t.Errorf("the well-known transport names server %v, the accounts here are %s",
-			focus["server_name"], session.UserID)
-	}
-	if _, ok := focus["livekit_service_url"]; ok {
-		t.Errorf("the well-known transport points at a LiveKit JWT service this server is not: %v", focus)
+	for i := range fromWellKnown {
+		if fromWellKnown[i]["type"] != fromStable[i]["type"] || fromWellKnown[i]["url"] != fromStable[i]["url"] {
+			t.Errorf("entry %d differs: well-known %v, /v1/rtc/transports %v", i, fromWellKnown[i], fromStable[i])
+		}
 	}
 
-	// The same document rides along with a session, so a client that never fetched the well-known
-	// endpoint still learns where a call lives. A copy that drifts from the original is worse than
-	// absent: the client trusts whichever it read first.
+	// The unstable path is a twin, not a second dialect: the same list under both field names.
+	unstable := server.MustDo(http.MethodGet,
+		"/_matrix/client/unstable/org.matrix.msc4143/rtc/transports", session.As(), nil, http.StatusOK)
+	fromUnstable := announcedTransports(t, unstable.Body["rtc_transports"], "the unstable rtc_transports")
+	if fromUnstable[0]["url"] != fromStable[0]["url"] {
+		t.Errorf("the unstable path answers %v where /v1 answers %v", fromUnstable[0]["url"], fromStable[0]["url"])
+	}
+	if twin, _ := unstable.Body["transports"].([]any); len(twin) != len(fromStable) {
+		t.Errorf("the unstable path answers transports differently from rtc_transports: %s", unstable.Raw)
+	}
+
+	// The session's copy of the well-known moves with the document: a client trusts whichever it
+	// read first, and two answers about one SFU is worse than none.
 	created := server.Do(http.MethodPost, "/_matrix/client/v3/register", "", map[string]any{
 		"username": "secondcaller",
 		"password": "hunter22",
 		"auth":     map[string]any{"type": "m.login.dummy"},
 	})
-	wellKnown, _ := created.Body["well_known"].(map[string]any)
-	if withSession := onlyCallTransport(t, wellKnown); withSession["url"] != focus["url"] {
-		t.Errorf("the session's copy of the transport differs: %v against %v", withSession["url"], focus["url"])
+	withSession, _ := created.Body["well_known"].(map[string]any)
+	if len(announcedTransports(t, withSession[service.RTCFociWellKnownKey], "the session's well-known")) != len(fromStable) {
+		t.Errorf("the session's copy of the transports differs from /.well-known/matrix/client: %s", created.Raw)
 	}
 
-	// One SFU, one URL, whatever number of ways a client is told about it.
-	transports := server.MustDo(http.MethodGet, "/_matrix/client/v1/rtc/transports", session.As(), nil, http.StatusOK)
-	list, _ := transports.Body["transports"].([]any)
-	if len(list) != 1 {
-		t.Fatalf("/rtc/transports announced %v, want one entry", transports.Body["transports"])
-	}
-	announced, _ := list[0].(map[string]any)
-	if announced["url"] != focus["url"] {
-		t.Errorf("/rtc/transports says %v and the well-known says %v: one SFU, two answers",
-			announced["url"], focus["url"])
-	}
-
-	// No SFU, no entry. An empty list would still be a statement about calls, and a false one.
+	// A server with no SFU keeps its hands off all of it: absent, not empty. An empty list is still
+	// a statement about calls, and a false one.
 	plain := NewServer(t)
 	bare := plain.MustDo(http.MethodGet, "/.well-known/matrix/client", "", nil, http.StatusOK)
 	if _, ok := bare.Body[service.RTCFociWellKnownKey]; ok {
 		t.Errorf("a server with no SFU publishes a call transport: %s", bare.Raw)
 	}
+	for _, path := range []string{
+		"/_matrix/client/v1/rtc/transports",
+		"/_matrix/client/unstable/org.matrix.msc4143/rtc/transports",
+		"/_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token",
+	} {
+		absent := plain.MustDo(http.MethodGet, path, "", nil, http.StatusNotFound)
+		if absent.ErrCode() != "M_UNRECOGNIZED" {
+			t.Errorf("%s answers %s where no SFU is configured; it should say it has no such endpoint", path, absent.ErrCode())
+		}
+	}
 }
 
-// onlyCallTransport reads the single transport a document announces under MSC4143's well-known
-// key. More than one is a failure rather than a choice: a client takes the first and the server
-// would then be choosing on its behalf, in a document an operator can also edit by hand.
-func onlyCallTransport(t *testing.T, document map[string]any) map[string]any {
+// TestTheTokenEndpointExistsUnderEveryNameClientsAskFor proves the twins by the house rule: a
+// registered route answers an unsigned request with M_MISSING_TOKEN, and a route that does not exist
+// answers M_UNRECOGNIZED. The signing itself is the other tests' business; this one only pins that a
+// client built on the older name is not stopped at a 404.
+func TestTheTokenEndpointExistsUnderEveryNameClientsAskFor(t *testing.T) {
+	server, _ := liveKitServer(t)
+	for _, path := range []string{
+		"/_matrix/client/v1/rtc/livekit/get_token",
+		"/_matrix/client/unstable/org.matrix.msc4195/rtc/livekit/get_token",
+		"/_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token",
+	} {
+		response := server.MustDo(http.MethodPost, path, "", map[string]any{}, http.StatusUnauthorized)
+		if response.ErrCode() != "M_MISSING_TOKEN" {
+			t.Errorf("%s answers %s to an unsigned request; a registered route says M_MISSING_TOKEN: %s",
+				path, response.ErrCode(), response.Raw)
+		}
+	}
+}
+
+// announcedTransports reads the transports a document announces and pins what every entry owes: the
+// newest type name first, the older spelling after it, one URL for both, and no livekit_service_url
+// in either - that field names a standalone LiveKit JWT service, and this server signs its own
+// tokens, so pointing at one would turn "no transport" into a 404 at a service nobody deployed.
+func announcedTransports(t *testing.T, announced any, where string) []map[string]any {
 	t.Helper()
-	list, _ := document[service.RTCFociWellKnownKey].([]any)
-	if len(list) != 1 {
-		t.Fatalf("%s = %v, want exactly one entry", service.RTCFociWellKnownKey,
-			document[service.RTCFociWellKnownKey])
+	list, _ := announced.([]any)
+	if len(list) != 2 {
+		t.Fatalf("%s announces %v, want two spellings of one transport", where, announced)
 	}
-	focus, ok := list[0].(map[string]any)
-	if !ok {
-		t.Fatalf("%s[0] is %T, want an object", service.RTCFociWellKnownKey, list[0])
+	entries := make([]map[string]any, 0, len(list))
+	for i, item := range list {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("%s[%d] is %T, want an object", where, i, item)
+		}
+		entries = append(entries, entry)
 	}
-	return focus
+	if entries[0]["type"] != "m.livekit" || entries[1]["type"] != "livekit" {
+		t.Errorf("%s spells the transport %v then %v; the specification's name comes first, the "+
+			"older spelling after it, so a client takes the one it understands", where, entries[0]["type"], entries[1]["type"])
+	}
+	for i, entry := range entries {
+		if entry["url"] != liveKitTestURL {
+			t.Errorf("%s[%d] announces %v, the operator typed %s", where, i, entry["url"], liveKitTestURL)
+		}
+		if _, ok := entry["livekit_service_url"]; ok {
+			t.Errorf("%s[%d] points at a LiveKit JWT service this server is not: %v", where, i, entry)
+		}
+	}
+	return entries
 }

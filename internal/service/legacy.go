@@ -133,5 +133,29 @@ func LegacyAudit() []LegacyRow {
 			Chase: "the clients: MSC4186 is merged, ask the stable path",
 			Uses:  -1,
 		},
+		{
+			ID:   "L7",
+			Kind: "unstable",
+			What: "one LiveKit transport announced under both type spellings - m.livekit first, " +
+				"livekit second - in GET /v1/rtc/transports and in org.matrix.msc4143.rtc_foci; " +
+				"plus the path twins GET /unstable/org.matrix.msc4143/rtc/transports (answering " +
+				"rtc_transports beside transports) and POST " +
+				"/unstable/{org.matrix.msc4195,io.element.msc4195}/rtc/livekit/get_token",
+			Added: "0.2.45",
+			Code:  "internal/service/livekit.go",
+			Why: "a client built in the middle of MSC4195's rename asks for type \"livekit\" and " +
+				"reads rtc_transports at the unstable path; this server answered 200 with " +
+				"[{type: m.livekit}] and Element Web reported \"The server is not configured to " +
+				"work with Element Call\" (MISSING_MATRIX_RTC_TRANSPORT) in a room its own server " +
+				"hosted, while another client in the same room called without trouble. The type " +
+				"name was the wall, not the SFU",
+			Exit: "no client in this deployment asks a name other than m.livekit at /v1/rtc/transports " +
+				"over a period of real calls: then delete LegacyLiveKitTransportType, the twin routes " +
+				"and handleRTCTransportsUnstable, and announce one entry again",
+			Chase: "matrix-js-sdk / element-call builds from before the rename, and any client still " +
+				"pointing at a LiveKit JWT service: MSC4195 assigns m.livekit and the /v1 paths, and " +
+				"the homeserver is the one that signs the token",
+			Uses: -1,
+		},
 	}
 }

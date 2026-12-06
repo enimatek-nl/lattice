@@ -139,17 +139,25 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
 * [ ] **RT-2 — Ledger row L1**: `org.matrix.msc3401.call.member` is still the dialect the
       clients here write. The operator is chasing the SDKs; the row and its counter stay
       until a real period of calls shows it unused.
-* [ ] **RT-3 — MSC4195 `delegate_delayed_leave`**, so keeping a call alive is the server's
-      job rather than the client's timer.
+* [ ] **RT-3 — MSC4195 `delegate_delayed_leave`**, so keeping a call alive is the server's job rather
+      than the client's timer. Measured 2026-12-06: Element Web knocks on
+      `unstable/io.element.msc4195/rtc/livekit/delegate_delayed_leave` and gets 404 here *and* from the
+      operator's Synapse, and calls work on that Synapse — so the absence is tolerated and this is not
+      the field failure. It stays wanted: it is what makes a call survive a closed tab.
 * [ ] **RT-4 — The M1 gate**: two accounts, two browsers, a real call, measured — the
       session-long soak (30 minutes) has never been done since the reconcile fix.
 
-* [ ] **RT-5 — Find out what the operator's Element Web speaks.** It publishes
-      `livekit_service_url` plus the draft field `livekit_alias` where Element X publishes `url`, so it
-      predates MSC4195's `url` form. Discovery now answers in all three places a client may look
-      (`/versions`, `/rtc/transports`, the well-known `rtc_foci`), so the next field test decides: the
-      call connects, or that build needs upgrading — the JWT-service flow is not carried.
-      *Proof:* a Web-placed call in a Lattice room, and the `foci_preferred` it leaves behind.
+* [x] **RT-5 — What the operator's Element Web speaks, answered by measurement.** Publishing the
+      well-known `rtc_foci` did not fix it, and the reason was not the door but the **name**: their
+      build asks for a transport of type `livekit` and our answer said only `m.livekit`, which
+      element-call turns into `MISSING_MATRIX_RTC_TRANSPORT` while `/rtc/transports` answers 200.
+      One SFU is now announced under both spellings and served at MSC4195's old unstable paths
+      (ledger row L7, release v0.2.45). Smaltino, asking `m.livekit`, never noticed either way.
+* [ ] **RT-6 — Confirm v0.2.45 in the field.** *Proof:* the operator places a call from that Element
+      Web in a Lattice room, and the `foci_preferred` it leaves in the room state names
+      `url: wss://livekit.vaulteq.com`. If it still refuses, that build requires
+      `livekit_service_url` — a standalone LiveKit JWT service, which is refused on purpose — and the
+      answer is a client upgrade, not more server surface.
 
 ## Media
 

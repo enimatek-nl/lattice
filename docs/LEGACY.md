@@ -23,6 +23,7 @@ the exit; name who has to change for that exit; and count its use if the reading
 | [L4](#l4--msc4140s-unstable-shape-and-synapses-stored-field-names) | unstable | delayed events on the unstable path, `org.matrix.msc4140.delay`, Synapse's stored field names | 0.2.38 | `internal/api/delayed.go`, `internal/persist/delayed.go` |
 | [L5](#l5--the-receipt-edu-shape-a-synapse-peer-parses) | interop | the receipt EDU shaped for Synapse's `on_receipt_edu` | 0.2.30 | `internal/service/fedsend.go` |
 | [L6](#l6--sliding-syncs-unstable-path) | unstable | sliding sync under `org.matrix.simplified_msc3575` beside `/v4/sync` | 0.2.19 | `internal/api/routes.go`, `internal/api/sliding.go` |
+| [L7](#l7--one-sfu-under-both-transport-names-and-at-its-old-paths) | unstable | one LiveKit transport announced as `m.livekit` **and** `livekit`, and served at MSC4195's old unstable paths | 0.2.45 | `internal/service/livekit.go` (`RTCFoci`), `internal/api/rtc.go` |
 
 ---
 
@@ -160,6 +161,50 @@ the cost is a route registration rather than a second dialect.
 
 **Exit.** No request on the unstable path in the access log over a period of use; then delete the
 route and the unstable `/versions` entry.
+
+---
+
+## L7 — one SFU under both transport names, and at its old paths
+
+**What is served.** One LiveKit SFU, announced twice: `{type: "m.livekit", url, server_name}` first
+and `{type: "livekit", url, server_name}` after it, in `GET /_matrix/client/v1/rtc/transports` and in
+`org.matrix.msc4143.rtc_foci` of the client well-known. Plus the paths this transport had before
+MSC4195 was given stable names: `GET /_matrix/client/unstable/org.matrix.msc4143/rtc/transports`
+(which answers `rtc_transports` beside `transports`) and
+`POST /_matrix/client/unstable/{org.matrix.msc4195,io.element.msc4195}/rtc/livekit/get_token`.
+
+**Why, measured.** Two field reports on 2026-12-06, both from a room this server hosted.
+
+1. Element Web refused every call it tried to start or join: *"The server is not configured to work
+   with Element Call and no other call participant provides a usable transport"*
+   (`MISSING_MATRIX_RTC_TRANSPORT`, `Domain: lattice.cybertim.net`). Another client — Smaltino — made
+   and received calls in the same room on the same release.
+2. The transport endpoint answered 200 the whole time, with `[{type: "m.livekit", url: …}]` in the
+   body. The client's own source closes the gap: element-call's LiveKit backend asks for
+   `transportTypes: ["m.livekit", "livekit"]` *today*, and `discoverLocalTransport()` throws exactly
+   that error when no entry matches its list and no fallback was configured. A build from before the
+   rename asks for `["livekit"]` and finds nothing in an answer that is otherwise correct.
+
+So the wall was a **type name**, not the SFU, not the token, not the room. Naming one thing by both
+of its names is cheaper than telling a person their browser client cannot call, and it is reversible:
+the entries are generated from one function (`Service.RTCFoci`) and the paths are twins of one handler
+each.
+
+**What is *not* carried by this row.** No `livekit_service_url` appears in either entry, and there is
+no `/sfu/get`. Both entries describe an SFU whose token this homeserver signs; a client that requires
+`livekit_service_url` requires a standalone LiveKit JWT service, and this row is not a license to
+invent one. That refusal is in "Not carried", and it stays.
+
+**Exit.** Nothing asks a name other than `m.livekit` at `GET /_matrix/client/v1/rtc/transports`, or at
+the unstable paths at all, across a period of real calls. Then: delete `LegacyLiveKitTransportType`,
+the twin routes and `handleRTCTransportsUnstable`, and let `RTCFoci` return one entry again —
+which is the shape `TestTheCallTransportIsInBothPlacesAClientMayLook` and
+`TestRTCTransportsAreAnnouncedOnlyWithAnSFU` were amended *away from* on 2026-12-06, with the reason
+written above the assertions.
+
+**Chase.** matrix-js-sdk / Element Call builds older than the MSC4195 rename, and Element Web's widget
+flow that still calls `unstable/io.element.msc4195/rtc/livekit/delegate_delayed_leave`: MSC4195
+assigns `m.livekit` and the `/v1` paths.
 
 ---
 

@@ -31,6 +31,21 @@ func (a *App) handleRTCTransports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, matrix.Object{"transports": a.svc.RTCTransports()})
 }
 
+// handleRTCTransportsUnstable implements
+// GET /_matrix/client/unstable/org.matrix.msc4143/rtc/transports, the path a client written before
+// MSC4143 was given stable names asks - and it reads a different field there, rtc_transports.
+//
+// Both names are answered from one call to the same source, so the two fields can never disagree.
+// An older client that finds its field empty concludes there is no transport, and says so as a
+// configuration fault of the *homeserver*; that sentence is what an operator read on 2026-12-06.
+func (a *App) handleRTCTransportsUnstable(w http.ResponseWriter, r *http.Request) {
+	transports := a.svc.RTCTransports()
+	writeJSON(w, http.StatusOK, matrix.Object{
+		"transports":     transports,
+		"rtc_transports": transports,
+	})
+}
+
 // handleRTCLiveKitToken implements POST /_matrix/client/v1/rtc/livekit/get_token.
 //
 // The requester is whoever the access token belongs to, and that is the only identity this
@@ -154,6 +169,12 @@ func (a *App) registerRTCRoutes() {
 	// first time a call starts, a call to the SFU.
 	a.limited("GET /_matrix/client/v1/rtc/transports", limitWrite, a.handleRTCTransports)
 	a.limited("POST /_matrix/client/v1/rtc/livekit/get_token", limitWrite, a.handleRTCLiveKitToken)
+	// The path twins, for clients written before the stable names existed. They are *twins*: one
+	// handler each, no second dialect, no second set of rules - which is what makes them cheap
+	// enough to keep and small enough to delete. docs/LEGACY.md row L7 carries them.
+	a.limited("GET /_matrix/client/unstable/org.matrix.msc4143/rtc/transports", limitWrite, a.handleRTCTransportsUnstable)
+	a.limited("POST /_matrix/client/unstable/org.matrix.msc4195/rtc/livekit/get_token", limitWrite, a.handleRTCLiveKitToken)
+	a.limited("POST /_matrix/client/unstable/io.element.msc4195/rtc/livekit/get_token", limitWrite, a.handleRTCLiveKitToken)
 	a.handle("POST /_lattice/livekit/webhook", a.handleLiveKitWebhook)
 }
 

@@ -168,12 +168,8 @@ func (s *Service) HomeServerConfiguration() matrix.Object {
 	cfg := matrix.Object{
 		"m.homeserver": matrix.Object{"base_url": s.PublicBaseURL()},
 	}
-	if s.livekit != nil {
-		cfg[RTCFociWellKnownKey] = matrix.Array{matrix.Object{
-			"type":        LiveKitTransportType,
-			"url":         s.livekit.URL,
-			"server_name": s.serverName,
-		}}
+	if foci := s.RTCFoci(); len(foci) > 0 {
+		cfg[RTCFociWellKnownKey] = foci
 	}
 	return cfg
 }
