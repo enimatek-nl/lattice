@@ -183,6 +183,17 @@ container that mounts `/data` the media travels with the database and every back
 takes it too). `-media-max 500MB` bounds the run, and files are taken newest first so a cap keeps what a
 person is most likely to open.
 
+**A server that already holds content moves it with one command.** `lattice media-unspool -report` says
+what would move; `lattice media-unspool -sweep` moves it and afterwards removes files no row claims and
+counts rows whose file is gone. Each file's SHA-256 is verified against the bytes it replaced before its
+row is rewritten, and a row whose file does not verify is left exactly as it was and named. Media ids do
+not change, so nothing in a room or a client cache has to. Then `lattice media-unspool -vacuum`, with the
+server stopped, gives the freed pages back: emptying the blob column does not shrink the file, because
+SQLite keeps freed pages for reuse. Measured on the two live instances on 2026-12-07: 50 pieces and
+8.4 MB out of `lattice.cybertim.net` (database 18.3 MB to 9.1 MB, 0.21 s), 8 pieces and 909 kB out of
+`matrix.enimatek.nl` (11.0 MB to 10.1 MB), every sampled download byte-equal against the row's own hash
+before and after.
+
 **The one way to get this wrong quietly** is passing `-media-path` to the import and not to the server,
 or the other way round: the rows arrive, the ids are right, and the bytes sit in a directory nobody
 reads. Both commands derive the same default from `-db`, so the safe move is to pass nothing on either

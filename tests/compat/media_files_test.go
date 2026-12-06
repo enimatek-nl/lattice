@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -394,3 +395,69 @@ func TestARowThatPredatesTheStorageColumnIsStillMoved(t *testing.T) {
 
 // bytesEqual compares a response body with what was stored.
 func bytesEqual(got, want []byte) bool { return string(got) == string(want) }
+
+// TestVacuumGivesTheSpaceBack is the last step of the move, and the one an operator cannot skip by
+// accident: emptying the blob column does not shrink the file, because SQLite keeps freed pages for
+// reuse. The command has to say the difference out loud, and with -vacuum actually close it - which
+// matters on a machine where `sqlite3` is not installed at all, image deployments included.
+func TestVacuumGivesTheSpaceBack(t *testing.T) {
+	dir := t.TempDir()
+	database := filepath.Join(dir, "lattice.db")
+
+	db := openTarget(t, database)
+	body := bytes.Repeat([]byte("a photograph is a lot of bytes to keep in a row. "), 400) // ~17 kB
+	var ids []string
+	for n := 0; n < 40; n++ {
+		id := fmt.Sprintf("bulk%021d", n)
+		ids = append(ids, id)
+		if err := db.MediaRepo.Create(&persist.Media{
+			MediaID: id, Origin: "test.server", UserID: "@alice:test.server", FileName: id,
+			ContentType: "image/jpeg", Size: int64(len(body)), Blob: body,
+		}); err != nil {
+			t.Fatalf("writing bulk row %d: %v", n, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("closing before the move: %v", err)
+	}
+	full, err := os.Stat(database)
+	if err != nil {
+		t.Fatalf("sizing the database: %v", err)
+	}
+
+	// The move empties the column; the file stays the size it was. That is not a bug to hide, it is
+	// what SQLite does, and the run says so.
+	moved := operator(t, cli.MediaUnspool, "-db", database)
+	if !strings.Contains(moved, "moved 40 piece(s)") || !strings.Contains(moved, "VACUUM") {
+		t.Errorf("the run did not both move and tell:\n%s", moved)
+	}
+	afterMove, err := os.Stat(database)
+	if err != nil {
+		t.Fatalf("sizing after the move: %v", err)
+	}
+	if afterMove.Size() < full.Size()/2 {
+		t.Errorf("the file shrank on its own (%d to %d): the test no longer proves what VACUUM is for",
+			full.Size(), afterMove.Size())
+	}
+
+	vacuumed := operator(t, cli.MediaUnspool, "-db", database, "-vacuum")
+	if !strings.Contains(vacuumed, "vacuumed") {
+		t.Errorf("the run did not report a vacuum:\n%s", vacuumed)
+	}
+	small, err := os.Stat(database)
+	if err != nil {
+		t.Fatalf("sizing after the vacuum: %v", err)
+	}
+	if small.Size() >= afterMove.Size() {
+		t.Errorf("the vacuum gave nothing back: %d bytes before, %d after", afterMove.Size(), small.Size())
+	}
+
+	// And the content still resolves afterwards, because the whole point is that the bytes moved
+	// rather than vanished.
+	server := NewServerWithDatabase(t, database, api.Config{}, service.WithMediaDir(filepath.Join(dir, "media")))
+	got := server.MustDo(http.MethodGet, "/_matrix/media/v3/download/test.server/"+ids[0],
+		"", nil, http.StatusOK)
+	if !bytesEqual(got.Raw, body) {
+		t.Errorf("after the vacuum the content serves %d bytes instead of %d", len(got.Raw), len(body))
+	}
+}

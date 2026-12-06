@@ -40,6 +40,8 @@ rewritten. A row whose file does not verify is left exactly as it was and report
   -batch N          rows per step (default 500); the command loops until nothing is left inline
   -report           say what would move and change nothing
   -sweep            afterwards, remove files no row claims and count rows whose file is gone
+  -vacuum           afterwards, give the freed pages back to the filesystem (the server must be
+                    stopped: this is where SQLite actually shrinks the file)
 
 Media ids do not change, so no mxc URI in a room, a profile or a client's cache has to.
 
@@ -59,6 +61,7 @@ func runMediaUnspool(inv Invocation) error {
 	batch := fs.Int("batch", 500, "rows per step")
 	report := fs.Bool("report", false, "say what would move and change nothing")
 	sweep := fs.Bool("sweep", false, "afterwards, remove files no row claims and count rows whose file is gone")
+	doVacuum := fs.Bool("vacuum", false, "afterwards, VACUUM the database so the file actually shrinks (stop the server first)")
 	if err := parse(fs, inv); err != nil {
 		return err
 	}
@@ -122,7 +125,45 @@ func runMediaUnspool(inv Invocation) error {
 			sayLine(inv.out, "which is reclaiming the space this command just emptied out of it.")
 		}
 	}
-	return reportSweep(inv, db, dir, *sweep)
+	if err := reportSweep(inv, db, dir, *sweep); err != nil {
+		return err
+	}
+	return reportVacuum(inv, s.dbPath, db, *doVacuum)
+}
+
+// reportVacuum gives the freed pages back, when the operator asked. It is a flag rather than the
+// command's own doing because it cannot run while a server is writing: VACUUM rebuilds the whole
+// file, and a database with a live writer either fails on the lock or, worse, makes the operator
+// think the space came back when nothing happened.
+//
+// It exists at all because the alternative the command used to print - `sqlite3 /data/lattice.db
+// 'VACUUM'` - names a program that is not in the image, so the last step of the migration was only
+// reachable on a host where someone happened to have SQLite installed.
+func reportVacuum(inv Invocation, database string, db *persist.Database, enabled bool) error {
+	if !enabled {
+		sayLine(inv.out, "(-vacuum gives the freed pages back to the filesystem; stop the server first)")
+		return nil
+	}
+	before, err := os.Stat(database)
+	if err != nil {
+		return err
+	}
+	started := time.Now()
+	// VACUUM rebuilds the file, so this is the one step that cannot share the database with a running
+	// server. Saying so in the error is what turns a lock timeout into an instruction.
+	if err := db.GORM().Exec("VACUUM").Error; err != nil {
+		return fmt.Errorf("VACUUM did not run - stop the server first (its own writes hold the file): %w", err)
+	}
+	if err := db.GORM().Exec("ANALYZE").Error; err != nil {
+		say(inv.out, "ANALYZE after the VACUUM did not run: %v\n", err)
+	}
+	after, err := os.Stat(database)
+	if err != nil {
+		return err
+	}
+	say(inv.out, "vacuumed %s in %s: %s down to %s\n", database, time.Since(started).Round(time.Millisecond),
+		humanBytes(before.Size()), humanBytes(after.Size()))
+	return nil
 }
 
 // unspool moves inline payloads until none is left, verifying every file before its row is rewritten.

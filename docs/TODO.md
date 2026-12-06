@@ -17,10 +17,10 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.50` on both instances**, `NRestarts=0`. **v0.2.51** (`5c687b9`) is cut next and carries the push fixes: `tweaks` as the object a gateway accepts, and no more deleting a pusher over a 400 about our own body |
-| `main` | **v0.2.53**: the NULL fix under `media-unspool` — a `storage` column added to a live table is NULL on its old rows, so the report said "nothing to move" over 9.7 MB of real blobs. `inlinedCondition` in `internal/persist/media.go` spells the three states out, and `TestARowThatPredatesTheStorageColumnIsStillMoved` pins it (seen red with the live symptom) |
+| Live | **`Lattice/0.2.53` on both instances**, `NRestarts=0`. Content moved out of both databases on 2026-12-07: 50 pieces / 8.4 MB on `lattice.cybertim.net` (db 18.3 → 9.1 MB), 8 pieces / 909 kB on `matrix.enimatek.nl` (11.0 → 10.1 MB); sampled downloads byte-equal against the row's `sha256`, `/_lattice/media` clean |
+| `main` | **`media-unspool -vacuum`** on top of v0.2.53: the run used to end by naming `sqlite3`, which is not in the image — the last step of a data move has to be executable where the move happens. `TestVacuumGivesTheSpaceBack` pins that the file shrinks and the content still serves |
 | `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13 |
-| Own tests | **532**, 2 skipped on purpose (the MSC3023 expectations) |
+| Own tests | **534**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
 

@@ -3782,3 +3782,24 @@ The lesson generalises past this table: **run the migration-shaped data through 
 believing the new command.** Both instances had upgraded cleanly, the code was correct against rows it
 wrote itself, and the old rows were invisible - which is the worst arrangement, because the tool
 reported success.
+
+## The last step of a migration must be runnable where the migration runs (2026-12-07)
+
+`lattice media-unspool` ended by telling the operator to run `sqlite3 /data/lattice.db 'VACUUM'`. There
+is no `sqlite3` in the image. The advice was correct and unreachable at the same time, which is how the
+final step of a data move gets skipped: the file keeps 9 MB of free pages, and the operator has no
+reason to believe anything is wrong.
+
+*Rule:* a command's closing instruction has to name something the operator can execute in the place they
+are standing. The flag is now `-vacuum` on the same command, and it says why it is a flag: `VACUUM`
+rebuilds the file and cannot share it with a running server, so the failure message is
+*"stop the server first (its own writes hold the file)"*.
+
+Run that way on both live instances: 50 pieces / 8.4 MB out of `lattice.cybertim.net` (database
+18 268 160 → 9 060 352 bytes, 0.21 s), 8 pieces / 909 kB out of `matrix.enimatek.nl`
+(11 046 912 → 10 149 888), `NRestarts=0` after, four random downloads per instance byte-equal against
+the `sha256` the row carries, and the only `media:` log lines since the restart are the two that say
+where content lives. The volume-backed instance needed its vacuum from a throwaway container
+(`podman run --rm -v lattice-data:/data python:3.12-alpine`) because a rootless volume's files are not
+readable from the host account - the instance whose data is a plain directory in the inventory
+(`~/iac/lattice-enimatek`) vacuums from the host directly.
