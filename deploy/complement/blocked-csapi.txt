@@ -17,7 +17,6 @@
 #   sed -n '/^## What is red/,/^$/p' docs/TODO.md | grep -oE 'Test[A-Za-z0-9_]+' | sort -u
 TestDeviceListUpdates
 TestMembersLocal
-TestMessagesOverFederation
 TestPowerLevels
 TestPresence
 TestPresenceSyncDifferentRooms
@@ -31,3 +30,7 @@ TestSyncTimelineGap
 TestThreadedReceipts
 TestThreadsEndpoint
 TestUrlPreview
+
+# Green again on 2026-12-06 (run 47623677684): TestMessagesOverFederation. Red for as long as
+# docs/COMPLEMENT.md has existed; it needed a peer to be asked, and then it needed the answer this
+# server gives to honour the parameter the asker writes (docs/FINDINGS.md, 2026-12-05/06).

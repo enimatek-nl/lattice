@@ -427,3 +427,26 @@ in-repo test could see: **the backfill this server serves reads a parameter name
 specification — and every peer that asks — calls it `v`**, so every question about a room's past was
 answered with the room's newest hundred events, the point the asker already had included. Our own test
 agreed with the bug because it asked with `since` too; see FINDINGS.
+
+## Run of 2026-12-06: 89 of 106 and 77 of 91, and the block lists are a mirror again
+
+Asked at `b5c5dda` (run 47623677684, suite `e3fcff1`, 219 s): **csapi 89 green, 15 red, 2 skipped of
+106** and **fed 77 green, 14 red of 91**. Two things are worth more than the numbers.
+
+**Nothing is red outside the block lists.** Both packages were diffed name by name against
+`blocked-csapi.txt` and `blocked-fed.txt`: every failure is a name this repository has written down with
+a reason, and the only name blocked and green is `TestMessagesOverFederation`, which leaves the list
+with this run. That is the state a hand-run should end in — the tally is then a statement about the
+server, not about what the list happens to hide.
+
+**Both of the week's federation wins are in it.** `TestMessagesOverFederation` walks a late joiner's
+room on both of its subcases (twenty events and three hundred), which needed the asking rebuilt around
+where this server's knowledge ends *read from the far side*, and the served `/backfill` fixed to honour
+`v`. `TestSendJoinPartialStateResponse` is green because an answer's `state` and `auth_chain` now
+describe the same moment — the room before the join — instead of one before and one after.
+
+What the fifteen client-API reds still cluster on, unchanged since 2026-12-05: presence (three names,
+and this server has no presence), `/threads` and `TestSyncTimelineGap`, the registration and admin cases
+that need a shared-secret setup, media round-trips, and `TestThreadedReceipts`. The fourteen
+server-server names are the auth-chain and rejected-event family, application-service joins (no
+application services here at all), and `TestNetworkPartitionOrdering`.

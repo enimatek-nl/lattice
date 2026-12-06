@@ -43,6 +43,11 @@ this stays readable.
       `authChainForAnswer` doet dat nu ook en beide antwoordvormen beschrijven daarmee één moment.
       **Groen bij Complement: `fed 1 green, 0 red (1 results)`, run 47622895752** — de naam gaat van de
       blocklijst af, en de fed-telling kan bij de volgende volledige run met één rood omlaag.
+- [x] **Derde volledige run, en de blocklijsten zijn weer een eerlijke spiegel** (run 47623677684 op
+      `b5c5dda`): **csapi 89 groen / 15 rood / 2 skip van 106** en **fed 77 groen / 14 rood van 91** —
+      de winst van vandaag is de fed-kant, waar `TestSendJoinPartialStateResponse` groen werd. Er staat
+      géén enkele rode naam buiten een blocklijst, en de enige geblokkeerde naam die intussen groen is
+      (`TestMessagesOverFederation`) gaat van `blocked-csapi.txt` af.
 - [x] **Beide suites opnieuw gedraaid na de `v`-fix en de namen gedifd.** De served-kant
       las `since` waar specificatie en peers `v` zeggen, dus élke vraag om oudere historie kreeg de
       nieuwste honderd events — de eigen test vroeg ook `since=` en was daarmee instemming met de bug
@@ -640,7 +645,7 @@ were labelled "not triaged" were each run **alone** and read on 2026-11-20 (the 
 | `TestRoomImageRoundtrip` | media: URL previews / `POST /_matrix/media/v1/report` and the roundtrip the case asserts |
 | `TestPowerLevels` | power-level corner the case pushes on |
 | `TestLeftRoomFixture` | **answered 2026-12-04** — the one check away was the `/messages` chunk of a departed `joined`-visibility room, and it was the token rule: a backward walk now starts *at* the event its token names, so the page carries the reader's own leave and the two messages before it, while the same token walked forward stays empty. It waits on a hand-run of the suite to leave this table, since CI no longer runs Complement |
-| `TestMessagesOverFederation` | **answered 2026-12-05**: the walk finished and the early history was not on the server, because a backward page that ran out locally never asked a peer for it. `/backfill` is now asked as well as answered (`internal/service/fedbackfill.go`), and a late joiner's page grows into the room's past. It waits on a hand-run of the suite to leave this table, since CI no longer runs Complement |
+| `TestMessagesOverFederation` | **green 2026-12-06, run 47623677684 — leaves this table and the block list.** It needed two things: a backward `/messages` page that ran out locally had to *ask* a peer (`internal/service/fedbackfill.go`), and the `/backfill` this server answers had to read the parameter the asker actually writes (`v`, not `since`) — until that, every question about a room's past got the room's newest hundred events, the one the asker already held (docs/FINDINGS.md) |
 | `TestUrlPreview` | `GET /_matrix/media/v1/preview_url` (and the report endpoint the roundtrip test also wants) |
 | `TestUploadKey` | three corners, measured on a live server 2026-11-20: `/keys/upload` answers **200** to a `device_keys` object without the required `algorithms`/`keys`/`signatures` (want 400 `M_BAD_JSON`) and **200** to one whose `user_id` names a different user (want 400); and `/keys/query` answers `{"device_keys":{}}` where the case wants the queried user present as an empty object. **All three are answered since 2026-12-04, and the upstream suite said so the same day**: `TestUploadKey` passes in Complement's job (run 47337726714), so the name left `deploy/complement/blocked-csapi.txt` and runs in the blocking regression job on every commit. The two refusal cases are blacklisted on Synapse and Dendrite, so it is Lattice's own conformance rather than a shared behaviour |
 | `TestSync`, `TestMembersLocal`, `TestPresenceSyncDifferentRooms` | `TestPresence`'s decision seen from `/sync`: `presence.events` is empty or absent, so a checker that waits to watch someone come online never fires. All three fail **alone** (2026-11-20), which retires the 2026-11-04 note that `TestSync` passes on its own |
