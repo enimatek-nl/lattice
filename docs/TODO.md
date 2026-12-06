@@ -180,6 +180,13 @@ release tag goes in — and none of those are code.
       source had, and today nobody on the host can audit what arrived - each person can only end their
       own sessions inside Element. Proof: an `lattice list-sessions` filled by a test with two accounts
       and an expired token.
+* [ ] **RT-10 - Relay for calls, the modern way.** `livekit-eturnal` only ever served legacy 1:1 ICE
+      (`turns:turn.vaulteq.com` on a port nothing listens on, while eturnal serves 3478) and is retired
+      with Synapse - docs/SWITCHOVER.md 5.4. LiveKit's own TURN sits at `turn: enabled: false`, so the
+      MatrixRTC path has no relay at all today. Measure before configuring: one call from a phone on
+      cellular data (not the Wi-Fi); if Wi-Fi works and cellular does not, enable LiveKit's `turn:`
+      block (domain + ACME certificate) and retest. Enabling it restarts the SFU and drops live calls,
+      so it is a planned action, not a fiddle.
 * [ ] **RT-9 - Say who sits on the SFU.** `live_kit_seats` now records every join token this server
       signs, which is what separates "their claim ended" from "we never seated them". Only the
       reconcile pass reads it; an operator view of the seats per room is the next use.
