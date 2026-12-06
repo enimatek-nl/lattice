@@ -225,12 +225,28 @@ release tag goes in — and none of those are code.
 * [ ] **ME-1 — `TestRoomImageRoundtrip`** and **ME-2 — `TestUrlPreview`** (previews come
       after the outbound-URL policy in FE-7, not before).
 * [ ] **ME-3 — `POST /_matrix/media/v1/report`.**
-* [ ] **ME-4 — The media an imported profile points at.** Every imported account now has its
-      `avatar_url` (measured: `mxc://matrix.enimatek.nl/FVgrKYOVRXxSmTkJrQbKHmsT` for
-      `@enimatek`), and the bytes behind it stayed on Synapse with the other 4.5 GB. The reference is
-      the truth and is kept, so a client falls back to its generated letter-avatar instead of being
-      told a lie; the fix is carrying the store, not deleting the pointer. *Proof:* `GET
-      /_matrix/media/v3/download/matrix.enimatek.nl/<id>` answers the image after a media import.
+* [ ] **ME-4 — Carry the media under its own id** (plan: `docs/IMPORT-PLAN.md` M11). Every imported
+      account has an `avatar_url` (measured: `mxc://matrix.enimatek.nl/FVgrKYOVRXxSmTkJrQbKHmsT` for
+      `@enimatek`) and the bytes stayed on Synapse. The id is a name, not a location: a takeover keeps
+      the domain, so the bytes can be written into Lattice's store **with the same media id** and every
+      `mxc://` already in imported events resolves - nothing is rewritten. Measured on the source:
+      `local_media_repository` claims 3 371 rows / 1 190 MB while the disk holds **383 MB**, so the walk
+      goes file-first and reports the row-without-file as an orphan; and the avatars the imported state
+      references are **8 objects, 1.4 MB**, so the visible half is nearly free. Shape:
+      `-media none|avatars|recent|all` with `-media-since` and `-media-max` caps; remote caches (2.4 GB
+      + 1.6 GB thumbnails) and `quarantined_by` rows stay, thumbnails are generated. The cost is stated:
+      content lives in the database, so backups follow what is imported. *Proof:* a sample download
+      byte-equal to the source file with the row's `Content-Type` and `upload_name`; an avatar rendering
+      in a client; a re-run reporting "already here"; the orphan count matching the gap above.
+* [ ] **ME-5 — A window on the timeline** (`docs/IMPORT-PLAN.md` M12). Rooms arrive with state but no
+      timeline, so they open empty. The source says the ask is cheap: 90 days is 20 152 events / 28.6 MB,
+      everything is 85 633 / 83.3 MB. `-history-since 90d` stores them as ordinary timeline events (not
+      outliers - `hiddenFromTimeline` filters those out of every read), seeds positions from this server's
+      own counter, repairs the graph leaves, and notifies nobody. Honest caveat, same as imported state:
+      they carry the old signing key `ed25519:a_tPNY`, so peers dedupe them by id while a peer that never
+      saw them cannot verify - the report counts them. *Proof:* `/messages` pages back past the import
+      moment in an imported room, `/search` finds a carried message, and a peer still accepts a *new*
+      event sent into that room.
 
 ## Operators and operations
 

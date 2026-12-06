@@ -652,6 +652,84 @@ migration ate their chats.
       "drop-in replacement in its most basic form" and "the whole server", and the runbook says it in
       the section an operator reads before the cutover, not after.
 
+### M11. Media, without re-uploading it (added 2026-12-06, by the operator asking what is left)
+
+**The one idea that makes this possible.** A media reference is `mxc://<server>/<media id>`, and a
+takeover keeps the server part: `matrix.enimatek.nl` is this server now. So the bytes can be written
+into Lattice's media store **under the id Synapse gave them**, and every `mxc://` URI already inside
+imported events, room avatars and account data resolves again. Nothing is rewritten, because nothing was
+renamed. The earlier line in this file — "media: re-uploading changes MXC ids" — was true of
+re-uploading and was never true of importing; it is corrected here rather than quietly deleted.
+
+**Measured on the source on 2026-12-06** (Synapse 1.165, `/opt/storage/enimatek/synapse/media_store`):
+
+| what | rows recorded | bytes recorded | bytes on disk |
+| --- | --- | --- | --- |
+| `local_media_repository` (this server's own content) | 3 371 | 1 190 MB | **383 MB** in `local_content` |
+| `local_media_repository_thumbnails` | 10 139 | 398 MB | 152 MB |
+| `remote_media_cache` + thumbnails (other servers' content) | — | — | 2.4 GB + 1.6 GB |
+| avatars: the distinct local ids referenced by the imported state | **8** | **1.4 MB** | all 8 present |
+
+By type the local store is octet-stream 502 MB, gif 266 MB, png 210 MB, jpeg 129 MB, mp4 55 MB.
+
+Two things fall out of that table and both belong in the design. The recorded bytes are three times the
+bytes on disk, so **the walk goes file-first, not row-first**: every object under
+`local_content/<xx>/<id>`, joined to its row for `media_type`, `upload_name`, `user_id` and
+`created_ts`, with rows that have no file reported as orphans instead of written as empty content. And
+"all avatars" is a 1.4 MB, eight-object problem — the visible thing people notice after a media-less
+migration is nearly free, which changes what a sensible default is.
+
+**Shape of the section** (opt-in, like `sessions`):
+
+- `-media none|avatars|recent|all` — `avatars` writes only the ids referenced by imported state and
+  account data; `recent` adds what `-media-since` covers; `all` takes the whole `local_content` tree.
+- `-media-since 180d` and `-media-max 500M` as caps, applied to the file's `created_ts` and its size.
+  `all` with no cap is allowed and says what the database will become.
+- Written with `origin = <server name>`, `media_id` unchanged, `content_type` from `media_type`,
+  `file_name` from `upload_name`, `user_id` from the row's `user_id` (a Synapse `@user` maps as-is).
+  The `(origin, media_id)` pair is already the upsert key, so a rerun is a no-op rather than a duplicate.
+- **Not imported, each with a count in the report:** `remote_media_cache*` (not this server's content to
+  serve — a client fetches it from its origin, and Lattice proxies), `local_media_repository_url_cache`
+  (URL previews, regenerated), `quarantined_by` rows (an admin said do not serve this), and thumbnails
+  (Lattice generates its own — see `GET /_matrix/federation/v1/media/thumbnail/…`).
+- **The cost, said out loud:** Lattice stores content in the database (`persist.Media.Blob`), so the
+  imported bytes land in `lattice.db` and every backup follows them. 383 MB of content means a database
+  several hundred MB larger, which is a fine trade or a bad one depending on the box — hence the caps.
+
+**Exit criteria.** A file count and byte total in the report equal to what was copied; a sample of
+`GET /_matrix/client/v1/media/download/matrix.enimatek.nl/<id>` byte-equal to the source file with
+`Content-Type` and `Content-Disposition` from the row; an avatar rendering in a client without a
+re-upload; a re-run reporting "already here" for every object; and an orphan list whose count matches
+the row-minus-file gap in the table above.
+
+### M12. A window on the timeline (added 2026-12-06: "everything up to X weeks, including avatars")
+
+The rooms arrive with their state but no timeline, so a room opens empty and scrolling back stops at the
+import. A window fixes exactly that, and the source says it is cheap:
+
+| window | events | JSON |
+| --- | --- | --- |
+| last 7 days | 3 078 | 6.6 MB |
+| last 30 days | 10 053 | 20.6 MB |
+| last 90 days | 20 152 | 28.6 MB |
+| everything | 85 633 | 83.3 MB |
+
+- [ ] `-history-since 90d` (or `-history 0` for all) walks `events` + `event_json` for the rooms the
+      imported members hold, and stores them as ordinary timeline events — **not** outliers, because
+      `hiddenFromTimeline` filters `not_in_timeline` out of every read, which M10 learned while storing
+      state.
+- [ ] Stream positions come from this server's own counter (the rule from M3: never copy a `stream_id`),
+      the forward extremities are re-seeded afterwards (`EventRepo.RepairRoomGraphLeaves`), and the import
+      notifies nobody and queues nothing — history is not an event that just happened.
+- [ ] Redactions, edits and replies come along as themselves; `/messages` pages, `/search` and backfill
+      then have something local to work with, which also answers the "rooms are empty" complaint without
+      waiting on peers.
+- [ ] The caveat is the one M10 already carries, and it grows: these events were signed by the old
+      server's signing key (`ed25519:a_tPNY`). Peers that already hold them dedupe by id, which is every
+      peer in this deployment; a peer that has never seen them cannot verify them, because this server
+      publishes only its own key (`ed25519:3F8d50EQ`). The report says how many events arrive under a key
+      this server does not publish.
+
 ### M9. Stretch: the whole server, twice
 
 - [ ] Batch mode over `-all` with a resumable cursor and a per-account report file — forty accounts is a
@@ -683,9 +761,13 @@ migration ate their chats.
 
 ## Non-goals
 
-- Room history, state, and events. A homeserver's history is not an attribute of a user; rooms arrive
-  over federation once the account exists, which is a deployment story, not an import one.
-- Media. Re-uploading changes MXC ids, which means rewriting events.
+- Room history beyond the window M12 carries. A homeserver's full history is not an attribute of a user,
+  and the state a room needs to authorise sending is imported (M10); the last few months of timeline
+  arrived as M12 because the operator asked what "everything up to X weeks" would cost and the answer was
+  29 MB for ninety days. Anything older stays a question for peers, which is what backfill is for.
+- Media re-uploaded through the client API. Importing the bytes under their existing ids (M11) is what
+  makes this a copy rather than a rewrite: the domain does not change, so the ids keep naming the same
+  content. Remote caches stay with the old server — they were never this server's content to serve.
 - The private halves of anything. An Olm account's identity key and the cross-signing private keys live
   in client storage and in SSSS ciphertext; no database has them and no importer can move them. What
   Lattice can do is carry the SSSS rows and the backup so the client's own recovery flow still works, and

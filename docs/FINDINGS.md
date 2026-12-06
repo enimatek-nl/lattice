@@ -3576,6 +3576,23 @@ Still open in that call, and not ours: the SFU logged `dependencyDescriptorExtID
 {current: 6, negotiated: 12}` on a downtrack. LiveKit rewrites that extension itself; if a client
 still shows no video after this grant, that line is the next thread and it belongs to LiveKit.
 
+## An MXC id is a name, not a location — so media can be imported, not re-uploaded (2026-12-06)
+
+`mxc://<server>/<media id>` names content on a server. When a homeserver takes over a domain it also
+takes the right to answer for that name, so Synapse's local objects can be written into Lattice's media
+store **under the same media id** and every URI in already-imported events, room avatars and account data
+resolves. The plan's old line "media: re-uploading changes MXC ids, which means rewriting events" was
+true of re-uploading only; it cost weeks of leaving avatars behind.
+
+Measured while deciding this, on the source: `local_media_repository` holds 3 371 rows claiming
+**1 190 MB** while the disk holds **383 MB** of `local_content` — Synapse keeps rows for objects that
+left long ago. A migration therefore walks the **files** and joins the rows, and reports the rows without
+files as orphans; walking the rows would write hundreds of empty objects. And the distinct local ids the
+imported state references number **8, totalling 1.4 MB**: the visible half of "the media is missing" is
+nearly free, so a default that takes avatars and caps the rest is worth more than an all-or-nothing flag.
+Remote caches (2.4 GB + 1.6 GB of thumbnails) stay behind — another server's content is not this server's
+to serve, and clients fetch it from its origin.
+
 ## A flip that changes nothing must not look like a flip that worked (2026-12-06)
 
 Measured while switching matrix.enimatek.nl, in the order they were hit.
