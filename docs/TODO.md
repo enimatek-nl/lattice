@@ -242,6 +242,28 @@ release tag goes in — and none of those are code.
       *Proved by:* `TestImportSynapseCarriesTheConversationOfTheWindow` (`/messages` pages back to the
       carried messages and not past them, and a message sent afterwards still lands on a single leaf) and
       `TestImportSynapseLeavesTheTimelineAloneByDefault`.
+* [ ] **ME-6 — Content belongs on the filesystem, the database stays the authority** (raised by the
+      operator on 2026-12-06: *"je wilt niet dat de database groeit met blob data"*). Measured today:
+      `lattice-enimatek` holds 10.5 MB where 0.93 MB (8 files) is media, so it is cheap now; `-media all`
+      would turn that into a 390 MB database, and SQLite never gives the space back to the file (a delete
+      extends a freelist, only `VACUUM` shrinks, and `VACUUM` needs the server down). Add `-media-path`
+      (default `<dir of -db>/media`, so the existing `/data` mount keeps working), write bytes to
+      `xx/yy/<uuid>` with temp-file-plus-rename, and let the row keep the authority: `storage`
+      ("db" | "file"), `storage_key`, `sha256`, `size`. Order fixed: reservation row → file → rename →
+      row updated with size and hash, so a download never sees a promise without bytes. Reads stream
+      (`MediaRepo.Open` returning `io.ReadCloser`) so a 55 MB upload stops needing 55 MB of RAM, which
+      is what `io.ReadAll` does today. A start-time sweep removes files no row names and counts rows
+      whose file vanished - the exact two piles found on the Synapse store (2 288 rows without files, 26
+      previews mixed into the same table). `lattice media-unspool` moves inline blobs out in verified
+      batches and `storage="db"` rows keep serving meanwhile, so it is not a big bang. Consequences to
+      write down with it: a backup that copies only the database now loses content
+      (`docs/SWITCHOVER.md`, `docs/MIGRATE.md`), `-verify` compares hashes instead of blobs, `-media all`
+      becomes a copy of files rather than growth, and a thumbnail cache becomes possible (today every
+      `GET /thumbnail` decodes the original again). *Proof:* an upload round-trips through the new path
+      with `sha256` matching; a file deleted out from under a row answers `M_NOT_FOUND` and is counted
+      rather than served empty; the sweep removes an orphan and leaves a file whose row is younger than
+      the sweep window; `media-unspool` on a database with inline blobs leaves the download byte-equal and
+      the column empty; a 55 MB upload peaks below the file size.
 
 ## Operators and operations
 

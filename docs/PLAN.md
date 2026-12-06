@@ -263,6 +263,11 @@ takeover where **cross-signing verifies in Element from a fresh device** and the
 secret unlocks and the backup restores. Scrollback in a migrated room depends on the same
 week's backfill work, now landed.
 
+**Next, before any large `-media` run.** Content on the filesystem: bytes under
+`-media-path` (`xx/yy/<uuid>`), the row keeping the authority over what exists (TODO ME-6).
+The measured case is not today's 0.93 MB but the day `-media all` is asked of it: 380 MB
+into a SQLite file that never shrinks on its own, and uploads that buffer whole in memory.
+
 **Later.** `-verify` answering questions about content and the window (it compares the
 per-account sections today), third-party IDs, the "whole server, twice" rehearsal that
 proves idempotency at scale.
