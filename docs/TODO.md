@@ -160,6 +160,15 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
       on the data channel. *Proof:* that same call with video in both directions while the SFU still
       logs `encryption: "GCM"` on the published tracks: encrypted *and* visible. If one direction
       still stalls, the next thread is LiveKit's own `dependencyDescriptorExtID mismatch` line.
+* [ ] **RT-8 - An ended MSC4354 claim is not retired when its replacement arrives**, so the sticky
+      read keeps answering with a claim the member ended and the SFU gate keeps seating them (up to
+      the hour the MSC allows; these clients ask ten minutes). Retire the replaced claim where the
+      replacement is appended, for events written here and for events arriving over federation.
+      Proof: `go test ./tests/compat/ -run TestReconcileClearsASeatWhoseClaimHasEnded` (written,
+      skipped with the reason).
+* [ ] **RT-9 - Say who sits on the SFU.** `live_kit_seats` now records every join token this server
+      signs, which is what separates "their claim ended" from "we never seated them". Only the
+      reconcile pass reads it; an operator view of the seats per room is the next use.
 
 ## Media
 

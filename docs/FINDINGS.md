@@ -4,6 +4,36 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## Kicking a seat another service signed (measured 2026-12-06)
+
+Video ran for a minute and then went black on both sides, with the app on "waiting for media", and
+`lattice`'s log held the cause: `livekit: removed VtsiXJJy... from 0Qot...: no live m.rtc.member or
+org.matrix.msc3401.call.member event names that participant`, twice in 75 minutes, with the SFU's
+`SERVICE_REQUEST_REMOVE_PARTICIPANT` beside it. That identity derives from **no** call-membership
+event in the room (`live_kit_rooms` maps `0Qot...` to `!OaAibg6z4NYuZ8bt...`; the claims there hash
+to `t2aCWn8-...`, `vs_hTXYPbP...`, `KPU_6VI1W3...`, `VWEMjcFEpT...`, `KNBGCF_Xl2...`, one per device
+session) - the room holds tokens from two issuers, Lattice's key `APIhUoBDhu6YBZ3 and the standalone
+LiveKit JWT service's `APIjYrYLRg5hMZy`. An identity another service minted is not derivable here, so
+the reconcile pass read a foreign seat as an entitlement that had ended and removed its subscriber.
+
+**Rule: a seat is removed when the room's state ends it *and* this server signed the token carrying
+that identity.** `live_kit_seats` records the second fact wherever a join token is signed - locally
+and for a relayed peer, because a seat this server signs is one this server must be able to take
+out. An identity no token of ours carries is left alone and named in the log: the server that signed
+it is the one that can end it. Two consequences said out loud: **a deployment wants one issuer per
+SFU** (an MSC4143 client that resolves another server's focus sits outside this server's
+enforcement), and the pass reads the room's claims **newest first**, because the claim that stands is
+the last one written while `EventRepo.Sticky` answers oldest first.
+
+**An ended MSC4354 claim is not retired when its replacement arrives** - found while proving the
+above, left unbuilt and written as a skipped test. A sticky claim is a message event whose row
+carries `sticky_expires_ts`; the events table keeps every event, and nothing clears the older row
+when the member writes the claim that ends their call. `GET /rooms/{roomID}/state` shows no
+`m.rtc.member` at all (correct for the MSC) while the sticky read the SFU gate asks still answers
+with the join - so a departed caller keeps a seat for the rest of the lifetime a client asked (the
+clients in this field ask 600 000 ms). See `TestReconcileClearsASeatWhoseClaimHasEnded` and TODO RT-8.
+
+
 
 ---
 

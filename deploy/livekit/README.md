@@ -106,3 +106,16 @@ Point the client's homeserver at Lattice and the SFU comes from there. A test
 (`TestTheCallTransportIsInBothPlacesAClientMayLook`) pins that all three name the one URL the operator
 typed, and that none of them appears while no SFU is configured — an empty promise of a call is worse
 than an absent one.
+
+## One issuer per SFU
+
+Lattice signs LiveKit tokens for its own users, and it only ever removes a participant from an SFU
+room when the room's Matrix state ends their claim **and** the token carrying that identity came from
+this server. A second signing service in front of the same SFU - the standalone `livekit-jwt` beside
+a Synapse, say - mints identities Lattice cannot derive from the room's state, so Lattice leaves those
+seats alone. That is deliberate: a token this server did not sign is not its to revoke.
+
+The consequence for the deployment is that enforcement (a ban, a removal, the reconcile pass that
+empties a finished call) only covers the participants whose tokens Lattice signed. Point every client
+at Lattice through MSC4143 - `/versions`, `GET /v1/rtc/transports`, `rtc_foci` in the well-known -
+and retire the second service when no call depends on it any more.
