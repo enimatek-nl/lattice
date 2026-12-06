@@ -33,6 +33,7 @@ of questions only you can answer, and the answers change the commands.
 | appservices | none declared, so no bridges to lose | `homeserver.yaml` |
 | Lattice today | container `lattice`, quadlet `lattice.container`, host network, `LATTICE_ADDR=:8009`, volume `lattice-data`, `EnvironmentFile=~/.config/lattice.env` | `~/.config/containers/systemd/lattice.container` |
 | free space | `/opt/storage` 3.4 TB free, `/` 191 GB free | `df` |
+| exposure | firewalld is **inactive**, Caddy runs in **host** network mode, and `ss -lntp` shows Synapse on `0.0.0.0:8008` and the lattice.cybertim.net instance on `*:8009` - both reachable beside the proxy. The new instance therefore binds `127.0.0.1:8010`: Caddy reaches it from the host stack, nobody else does | `ss -lntp`, `podman inspect caddy` |
 
 `lattice.cybertim.net` is untouched by all of this: a second Lattice instance means a second
 container, a second port, a second data volume. Both already federate with each other, which is the
@@ -96,7 +97,7 @@ What lives where, so private strings never enter the repository:
 
 | file | keys |
 | --- | --- |
-| `lattice-enimatek.container` | `LATTICE_ADDR=:8010`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, the `lattice-enimatek-data` volume, `/import` read-only |
+| `lattice-enimatek.container` | `LATTICE_ADDR=127.0.0.1:8010`, `LATTICE_SERVER_NAME=matrix.enimatek.nl`, `LATTICE_BASE_URL=https://matrix.enimatek.nl`, `LATTICE_FEDERATION=1`, `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl`, `LATTICE_DISABLEREGISTRATION=1`, the image, the `lattice-enimatek-data` volume, `/import` read-only |
 | `~/.config/lattice-enimatek.env` (600) | `LATTICE_JWT_SECRET`, `LATTICE_REGISTRATION_SECRET`, `LATTICE_LIVEKIT_URL/KEY/SECRET`, and `LATTICE_SYNAPSE_PEPPER=` for as long as imported hashes stand (phase D) |
 
 Media needs no line: `-media` defaults to on and its store lives beside the database in `/data`;
@@ -427,3 +428,37 @@ answer ever changes:
 | `/versions` stops at v1.11 while Synapse answered v1.17 | Lattice implements less | only matters to a client that needs a newer feature; each missing one is a TODO item |
 | no bridges | no application-service support in Lattice | nothing to lose here: `homeserver.yaml` declares none |
 | ignored users still show up in search and `/messages` | `m.ignored_user_list` is honoured in `/sync` only | queue item in docs/TODO.md |
+
+## 9. Phase A as it actually ran (2026-12-06)
+
+Prepared on the host, **without touching the live domain**: Synapse still answers
+`matrix.enimatek.nl`, and nothing points at the new instance yet.
+
+| | value |
+| --- | --- |
+| instance | `lattice-enimatek.service`, container `lattice-enimatek`, `Lattice/0.2.46`, `LATTICE_ADDR=127.0.0.1:8010`, volume `lattice-enimatek-data` |
+| identity | signs federation as `matrix.enimatek.nl` with its **own** key `ed25519:3F8d50EQ`; Synapse still answers the name with `a_tPNY`, and that is fine until the flip - a peer only ever believes the key the name publishes |
+| well-known it serves | `{"m.homeserver":{"base_url":"https://matrix.enimatek.nl"}}` plus `rtc_foci` under both spellings, on loopback |
+| source copy | 271 MB, schema 95, taken with the online backup over `mode=ro`, then `PRAGMA journal_mode=delete` |
+| imported | 5 accounts (`enimatek` admin, `weena`, `max`, `sophie`, `pico`), bcrypt cost 12 hashes kept, 53 devices, 19 device-key objects, 1055 one-time keys, 19 fallback keys, 30 cross-signing rows, 3111 key-backup sessions, 70 account-data rows, 124 room-state events, 51 receipts, 7 pushers/rules sets, 7 filters |
+| SSSS | master, self-signing, user-signing and `m.megolm_backup.v1` secret names carried for the four accounts that hold them |
+| `-verify` | **70 questions, 0 not ok, `ok: true`** |
+| stream seed | positions for imported rows start at **1235**, above the source's published device-list position 1234 - a peer caches a lower one as stale and never asks again |
+| not carried | access tokens: `-sessions` is deliberately a phase B step, so nobody holds a live credential yet |
+| left behind, as reported | device user agents and hidden flags, `deleted_pushers`, `push_rules_stream`, `user_ips` (125 rows), the timeline, the 4.5 GB of media, and every private Olm/cross-signing key (those live in clients and in SSSS ciphertext) |
+
+The run also taught the scripts three things, now in them:
+
+* **the copy has to leave WAL mode.** Synapse's database is WAL, `backup()` copies the header that
+  says so, and a WAL database cannot be opened read-only without its `-shm` - which the read-only
+  mount forbids. The symptom was `unable to open database file` for a file that `head` could read.
+* **SELinux labels are not inherited by new files.** The host is Enforcing; the mount carries `,z` and
+  the scripts `chcon -t container_file_t` the fresh copy, or the container cannot read what the host
+  just wrote.
+* **a leftover `-wal`/`-shm` from a previous copy must go with it**, or SQLite refuses the pair.
+
+What the run printed that the operator should read before the flip: the announce step is still not
+built, so **peers and other devices learn the imported keys only when one of those devices uploads a
+key** (docs/IMPORT-PLAN numbers it), and the imported hashes stay in Synapse's form until each account
+signs in once, which is why `LATTICE_SYNAPSE_PEPPER=` - empty, as this source has no `password_config` -
+stays in the env file until then.

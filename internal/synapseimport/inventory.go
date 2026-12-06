@@ -526,7 +526,11 @@ func (s *Source) drops(inventory *Inventory) []Drop {
 	// The things that are never in the mapping, named once so that nobody reads the
 	// report as an accident of implementation.
 	drops = append(drops,
-		Drop{What: "rooms, events and state", Reason: "a homeserver's history is not an attribute of a user; rooms arrive over federation"},
+		// The narrow thing, said narrowly. M10 carries room membership and each room's current state, so
+		// claiming to leave "rooms and state" behind contradicts the counts column of the same report -
+		// which is what the first live preparation run showed on 2026-12-06: `rooms 32, room_state_events
+		// 244` for @enimatek next to a drop line that said rooms were not coming.
+		Drop{What: "message history (the timeline of events)", Reason: "a room's past is not an attribute of a user; what was written before the join comes from the peers that still hold it, asked for when somebody scrolls back"},
 		Drop{What: "media (local_media_repository and its files)", Reason: "MXC ids belong to the server that issued them"},
 		Drop{What: "private Olm and cross-signing keys", Reason: "they live in client storage and in SSSS ciphertext, not in any database"},
 	)

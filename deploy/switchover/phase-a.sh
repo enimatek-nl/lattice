@@ -25,18 +25,32 @@ echo "== accounts: ${USERS[*]}"
 mkdir -p "$DIR"
 echo "== 1. a consistent copy of $SRC_DB"
 echo "   (online backup over a read-only connection; cp of a live WAL database is not a snapshot)"
-rm -f "$COPY"
+# All three files: a leftover -wal or -shm from an earlier copy does not match the new main file, and
+# SQLite then answers "unable to open database file" for a database that is perfectly readable.
+rm -f "$COPY" "$COPY-wal" "$COPY-shm"
 python3 - "$SRC_DB" "$COPY" <<'PY'
 import sqlite3, sys
 source = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
 target = sqlite3.connect(sys.argv[2])
 source.backup(target)
+# Synapse stores its database in WAL mode, and a backup copies the header that says so. A WAL database
+# cannot be opened read-only without its -shm file, and the -shm cannot be created on the read-only
+# mount the container gets - which is the "unable to open database file" a perfectly readable file
+# produced here. Taking the copy back to the rollback journal makes it one self-contained file.
+target.execute("PRAGMA journal_mode=delete")
+target.commit()
 target.close()
 source.close()
 PY
+rm -f "$COPY-wal" "$COPY-shm"
+
+# SELinux, because this host is Enforcing and a file created afterwards in a directory the container
+# already mounts does not pick up a label the container may read. `z` on the mount sets the directory;
+# this sets it for the file, and it is harmless where SELinux is disabled.
+chcon -t container_file_t "$COPY"* 2>/dev/null || true
 
 echo "== 2. the instance has to answer on :$PORT with its own database"
-if ! curl -fsS "http://127.0.0.1:$PORT/" >/dev/null 2>&1; then
+if ! curl -fsS "http://127.0.0.1:$PORT/_matrix/client/versions" >/dev/null 2>&1; then
 	echo "   lattice-enimatek is not up. Install it once:"
 	echo "     cp $HERE/lattice-enimatek.container ~/.config/containers/systemd/"
 	echo "     cp $HERE/lattice-enimatek.env.example ~/.config/lattice-enimatek.env   # fill it in, chmod 600"
@@ -44,11 +58,18 @@ if ! curl -fsS "http://127.0.0.1:$PORT/" >/dev/null 2>&1; then
 	echo "     systemctl --user start lattice-enimatek.service"
 	exit 1
 fi
-curl -fsS "http://127.0.0.1:$PORT/" | DOMAIN="$DOMAIN" python3 -c '
+# There is no handler at / on this server, so liveness and identity come from the two endpoints that
+# do exist: the well-known names the domain, /_matrix/client/versions names the build.
+curl -fsS "http://127.0.0.1:$PORT/.well-known/matrix/client" | DOMAIN="$DOMAIN" python3 -c '
 import json, os, sys
+known = json.load(sys.stdin)
+want = "https://" + os.environ["DOMAIN"]
+assert known.get("m.homeserver", {}).get("base_url") == want, known
+print("   the well-known says this server is", want)'
+curl -fsS "http://127.0.0.1:$PORT/_matrix/client/versions" | python3 -c '
+import json, sys
 info = json.load(sys.stdin)
-assert info.get("server_name") == os.environ["DOMAIN"], info
-print("   answers as", info["server_name"], info.get("version"))'
+print("   ", info.get("server_version"), "default room version", info.get("default_room_version"))'
 
 run_import() {
 	podman exec "$CONTAINER" lattice import-synapse \
@@ -60,29 +81,50 @@ summarise() {
 	python3 - "$1" <<'PY'
 import json, sys
 
-
-def walk(node, key, found):
-    if isinstance(node, dict):
-        for name, value in node.items():
-            if name == key:
-                found.append(value)
-            walk(value, key, found)
-    elif isinstance(node, list):
-        for item in node:
-            walk(item, key, found)
-
-
 document = json.load(open(sys.argv[1]))
-users, differences, notes = [], [], []
-walk(document, "user_id", users)
-walk(document, "differences", differences)
-walk(document, "notes", notes)
-count = sum(len(x) if isinstance(x, list) else 1 for x in differences)
-print("   accounts seen: %d, differences: %d, notes: %d"
-      % (len({u for u in users if isinstance(u, str)}), count,
-         sum(len(n) for n in notes if isinstance(n, list))))
-for entry in differences[:10]:
-    print("   difference:", entry)
+if not isinstance(document, dict):
+    print("   unexpected report:", type(document).__name__)
+    sys.exit(0)
+
+# Two shapes, one function: the report of what the source holds ("tables", "accounts[].counts",
+# "drops") and the report of -verify ("accounts[].checks[]", each an answer with ok/source/target).
+if any("checks" in account for account in document.get("accounts", [])):
+    failed = 0
+    for account in document.get("accounts", []):
+        checks = account.get("checks", [])
+        bad = [check for check in checks if not check.get("ok")]
+        failed += len(bad)
+        print("   %-32s %d questions, %d not ok%s" % (account.get("mxid"), len(checks), len(bad),
+                                                      "" if account.get("ok") else "  <-- READ THIS"))
+        for check in bad:
+            print("       %s: %s (source %s, here %s)" % (check.get("section"), check.get("question"),
+                                                          check.get("source"), check.get("target")))
+    print("   verdict: %s" % ("clean" if document.get("ok") and failed == 0 else "DIFFERENCES - do not flip"))
+    sys.exit(0 if document.get("ok") and failed == 0 else 1)
+
+source, target = document.get("source", {}), document.get("target", {})
+print("   %s schema %s -> %s (%s)%s" % (source.get("domain"), source.get("schema_version"),
+                                       target.get("name"), target.get("path"),
+                                       "  DRY RUN" if document.get("dry_run") else ""))
+
+for account in document.get("accounts", []):
+    counts = {name: n for name, n in (account.get("counts") or {}).items() if n}
+    flags = []
+    if account.get("admin"):
+        flags.append("admin")
+    if account.get("existing_on_target"):
+        flags.append("already on target")
+    print("   %-32s %-18s %s" % (account.get("mxid"), account.get("password_kind"),
+                                 ", ".join(flags) or "-"))
+    print("       ", ", ".join("%s %d" % (name, n) for name, n in sorted(counts.items())) or "nothing")
+    if account.get("secrets"):
+        print("        SSSS secret names:", ", ".join(sorted(account["secrets"])))
+
+for entry in document.get("drops", []):
+    if isinstance(entry, dict):
+        rows = entry.get("rows")
+        print("   left behind: %s%s - %s" % (entry.get("what"), "" if rows is None else " (%s rows)" % rows,
+                                             entry.get("reason")))
 PY
 }
 
@@ -100,6 +142,11 @@ echo "== 4. the write. Carried sessions (-sessions) belong to phase B, never to 
 run_import -password verbatim -yes
 
 echo "== 5. -verify: twelve questions per account, and the exit code is the answer"
-run_import -verify -json >"$DIR/report.verify.json"
-summarise "$DIR/report.verify.json"
+if run_import -verify -json >"$DIR/report.verify.json"; then
+	summarise "$DIR/report.verify.json"
+else
+	summarise "$DIR/report.verify.json" || true
+	echo "   -verify said no. Read $DIR/report.verify.json before anything else - the flip has to wait."
+	exit 1
+fi
 echo "   reports: $DIR/report.dry.json $DIR/report.verify.json"

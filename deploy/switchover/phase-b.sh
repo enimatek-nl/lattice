@@ -45,6 +45,20 @@ for extra in wal shm; do
 	[[ -f "/opt/storage/enimatek/synapse/db/homeserver.db-$extra" ]] &&
 		cp "/opt/storage/enimatek/synapse/db/homeserver.db-$extra" "$COPY-$extra" || true
 done
+# SELinux again: newly created files do not inherit a label the container may read (phase A hits the
+# same thing and says why).
+chcon -t container_file_t "$COPY"* 2>/dev/null || true
+# Same WAL story as phase A: checkpoint and take the copy off the WAL so it is one file the container
+# can open read-only without wanting to create a -shm it is not allowed to create.
+python3 - "$COPY" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+db.execute("PRAGMA journal_mode=delete")
+db.commit()
+db.close()
+PY
+rm -f "$COPY-wal" "$COPY-shm"
 
 echo "== 3. the delta (-force is what makes this rerunnable, -sessions carries open clients)"
 podman exec "$CONTAINER" lattice import-synapse \
@@ -55,8 +69,10 @@ podman exec "$CONTAINER" lattice import-synapse \
 echo "== 4. restart so the instance picks up everything, and read it back as itself"
 systemctl --user restart "$CONTAINER".service
 sleep 2
-curl -fsS "http://127.0.0.1:$PORT/" | python3 -c 'import json,sys; print("  ", json.load(sys.stdin))'
-curl -fsS "http://127.0.0.1:$PORT/_matrix/client/versions" >/dev/null && echo "    /_matrix/client/versions answers"
+curl -fsS "http://127.0.0.1:$PORT/_matrix/client/versions" | python3 -c '
+import json, sys
+info = json.load(sys.stdin)
+print("   ", info.get("server_version"), "- the instance is up on loopback, the name has not moved yet")'
 
 if [[ "${2:-}" != "--flip" ]]; then
 	cat <<EOF

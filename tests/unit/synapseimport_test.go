@@ -231,8 +231,12 @@ func TestSynapseInventoryCountsWhatEachAccountHolds(t *testing.T) {
 
 	text := report(t, source, accounts)
 	for _, want := range []string{
-		"contact addresses",       // the drop the operator has to be told about
-		"rooms, events and state", // and the ones that never come
+		"contact addresses", // the drop the operator has to be told about
+		// The ones that never come. This line used to read "rooms, events and state", which the
+		// rooms section (M10) had already contradicted: memberships and current state do come, and
+		// the first live preparation run on 2026-12-06 printed `rooms 32, room_state_events 244`
+		// beside a drop row claiming rooms were not. The narrow non-goal is the timeline.
+		"message history",
 		"media",
 		"private Olm",
 		"user_type bot",

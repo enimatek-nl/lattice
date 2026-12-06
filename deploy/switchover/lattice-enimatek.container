@@ -6,9 +6,12 @@ Documentation=https://github.com/enimatek-nl/lattice docs/SWITCHOVER.md
 # network namespace this machine's own public names resolve back to the container, and a
 # federation push to matrix.enimatek.nl would be retired as delivered without leaving.
 #
-# Port 8010 while Synapse still holds 8008. docs/SWITCHOVER.md phase B changes one line in
-# Caddy to make this instance answer the name; until then nothing points at it, which is
-# what makes the preparation phase unable to break the live server.
+# Loopback on port 8010 while Synapse still holds 8008. Caddy runs in host network mode too,
+# so reverse_proxy 127.0.0.1:8010 reaches it - and a homeserver that only the proxy can talk to
+# is the shape you want, because this host has no firewalld running: measured 2026-12-06,
+# Synapse answers on 0.0.0.0:8008 and lattice.cybertim.net's instance on *:8009, which means a
+# client can bypass the proxy, its TLS and its rate limits on those ports today. Do not repeat
+# that here; docs/SWITCHOVER.md phase B changes one line in Caddy and nothing in this file.
 #
 # Secrets are NOT in this file. Everything that must stay private lives in
 # ~/.config/lattice-enimatek.env, mode 600, written by the operator; see
@@ -19,9 +22,12 @@ Image=ghcr.io/enimatek-nl/lattice:latest
 ContainerName=lattice-enimatek
 Network=host
 Volume=lattice-enimatek-data:/data
-# the read-only copy of Synapse's database, for the import; removable after the switch
-Volume=/home/enimatek/switch:/import:ro
-Environment=LATTICE_ADDR=:8010
+# the read-only copy of Synapse's database, for the import; removable after the switch.
+# The ",z" is SELinux: this host is Enforcing, and a plain bind mount of a home directory is a
+# label the container may not read. "z" (shared) rather than "Z" (private) so the host user can
+# still read its own files afterwards.
+Volume=/home/enimatek/switch:/import:ro,z
+Environment=LATTICE_ADDR=127.0.0.1:8010
 Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
 Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
 # Media is on by default and its store lives with the database in /data; set
