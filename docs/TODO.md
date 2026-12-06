@@ -36,8 +36,13 @@ this stays readable.
       in `auth_chain` meegaat, en onze dedupe vergeleek `event["event_id"]` — maar kamers 11 en 12 dragen
       dat veld niet (de id is de hash over de bytes), dus de vergelijking matchte niets, stil, in precies
       die versies waar de keten het grootst is. `TestSendJoinHandsOverEveryAuthEventItCites` meet 8 events
-      die dubpremáár in beide secties stonden, en 0 na de fix; de dekkingstoets blijft groen, en dat is
-      waarom de trim veilig is. Groen bij Complement is nog te bewijzen (run hieronder).
+      die dubbel in beide secties stonden, en 0 na de fix; de dekkingstoets blijft groen, en dat is
+      waarom de trim veilig is. De tweede helft zat in `auth_chain`: die werd gelopen vanaf de staat
+      *ná* het opslaan van de join, dus droeg hij het lidmaatschap van de joiner zelf — precies wat
+      MSC3706 buiten de deur belooft te houden. Synapse berekent de keten vanaf de staat vóór de join;
+      `authChainForAnswer` doet dat nu ook en beide antwoordvormen beschrijven daarmee één moment.
+      **Groen bij Complement: `fed 1 green, 0 red (1 results)`, run 47622895752** — de naam gaat van de
+      blocklijst af, en de fed-telling kan bij de volgende volledige run met één rood omlaag.
 - [x] **Beide suites opnieuw gedraaid na de `v`-fix en de namen gedifd.** De served-kant
       las `since` waar specificatie en peers `v` zeggen, dus élke vraag om oudere historie kreeg de
       nieuwste honderd events — de eigen test vroeg ook `since=` en was daarmee instemming met de bug
