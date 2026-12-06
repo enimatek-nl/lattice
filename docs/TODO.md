@@ -4,12 +4,21 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
 **what will prove it**; anything longer belongs in the plan or in
 [FINDINGS.md](FINDINGS.md). History lives in [ARCHIVE-2026-12.md](ARCHIVE-2026-12.md).
 
+**Switching a live Synapse over** is a runbook, not a queue: [SWITCHOVER.md](SWITCHOVER.md) is the
+measured plan for replacing the Synapse on `vaulteq.com` (and its JWT service) with a second Lattice
+instance answering `matrix.enimatek.nl` — 6 local accounts (`enimatek`, `weena`, `max`, `sophie`,
+`pico`, `tokbot`), 36 rooms, 260 current state events, 59 devices, 264 MB of SQLite, 4.5 GB of media
+that does not come, no `password_config` so the imported hashes carry an empty pepper, no
+appservices so no bridges lost. Its section 6 is the list of decisions for the operator — `@tokbot`
+in or out, `-sessions` yes or no, how long Synapse stays present, what happens to the media, which
+release tag goes in — and none of those are code.
+
 ## State of things (measured 2026-12-06)
 
 | | |
 | --- | --- |
 | Live | `Lattice/0.2.46` on `lattice.cybertim.net`, `NRestarts=0`, image revision `d81694a`; the previous image (`0.2.45`) stays on the host as the rollback |
-| `main` | equal to live. v0.2.44 discovery, v0.2.45 the transport *name* (ledger L7), v0.2.46 the `canPublishData` grant that LiveKit E2EE needs and MSC4195 does not write |
+| `main` | ahead of live by one fix: a LiveKit seat this server did not sign for is no longer removed (docs/FINDINGS.md, the black-video measurement). **v0.2.47 is cut on the operator's word**, and the field check after it is one call with one issuer |
 | Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
