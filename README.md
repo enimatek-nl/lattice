@@ -24,8 +24,8 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.51` — live on `lattice.cybertim.net` **and** on `matrix.enimatek.nl`, which moved from Synapse to Lattice on 2026-12-06 ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. It carries push notifications that a real push gateway accepts (`tweaks` is an object, not an action list) and no longer forgets a pusher when a request is pushed back, the late-joiner backfill, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
-| Shape | one binary, one SQLite database, **44 flags**, no Redis, no Postgres, no workers |
+| Version | `Lattice/0.2.52` — live on `lattice.cybertim.net` **and** on `matrix.enimatek.nl`, which moved from Synapse to Lattice on 2026-12-06 ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. It carries content bytes on the **filesystem** instead of inside the database (`-media-path`, `xx/yy/<key>`, streaming uploads and downloads, `lattice media-unspool`, `GET /_lattice/media`), push notifications that a real push gateway accepts (`tweaks` is an object, not an action list), the late-joiner backfill, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
+| Shape | one binary, one SQLite database, **40 flags**, no Redis, no Postgres, no workers |
 | Client API | **130 paths** under `/_matrix/client/` (plus the well-known documents) and **10 media paths** |
 | Server-server API | **44 paths** — federation and server keys, registered only with `-federation`; without it those paths answer `M_UNRECOGNIZED`. Plus three operator routes under `/_lattice/` |
 | Specification | `/versions` answers **v1.0 → v1.11**, plus unstable: `msc3026` `msc3440` `msc3890` `msc4140` `msc4143.stable` `msc4195.stable` `msc4222` `msc4508.stable` `msc4538.stable` `msc4543.stable` `msc4551.stable` |
@@ -103,7 +103,7 @@ Federation on a laptop needs a name a peer can reach. The cheapest honest setup:
           -federation-advertise example.com:443 -ca-cert /path/to/peer-ca.pem
 ```
 
-Containers, Caddy and systemd units: `deploy/`. What each of the 44 flags does is in
+Containers, Caddy and systemd units: `deploy/`. What each of the 40 flags does is in
 `./lattice -h`, and the flag list is generated from the same table the server reads.
 
 ---
