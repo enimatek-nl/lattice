@@ -175,6 +175,11 @@ release tag goes in — and none of those are code.
       replacement is appended, for events written here and for events arriving over federation.
       Proof: `go test ./tests/compat/ -run TestReconcileClearsASeatWhoseClaimHasEnded` (written,
       skipped with the reason).
+* [ ] **OPS-1 - An operator view of the sessions this server holds**: who, which device, from where,
+      last seen, and an action to end one. A takeover with `-sessions` imports every access token the
+      source had, and today nobody on the host can audit what arrived - each person can only end their
+      own sessions inside Element. Proof: an `lattice list-sessions` filled by a test with two accounts
+      and an expired token.
 * [ ] **RT-9 - Say who sits on the SFU.** `live_kit_seats` now records every join token this server
       signs, which is what separates "their claim ended" from "we never seated them". Only the
       reconcile pass reads it; an operator view of the seats per room is the next use.
