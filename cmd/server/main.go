@@ -61,12 +61,14 @@ func main() {
 		maxUpload         = flag.Int64("max-upload-size", service.DefaultMaxUploadSize, "maximum media upload size in bytes")
 		reservationWindow = flag.Duration("media-reservation-window", service.DefaultMediaReservationWindow,
 			"how long a media id created by POST /_matrix/media/v3/create waits for its bytes")
-		allowGuests       = flag.Bool("allow-guests", true, "allow guest account creation")
-		disableReg        = flag.Bool("disable-registration", false, "disable self-service registration")
-		corsOrigin        = flag.String("cors-origin", "*", "allowed CORS origin, or a comma separated list")
-		supportEmail      = flag.String("support-email", "", "publish a support email address in the well-known document")
-		supportID         = flag.String("support-matrix-id", "", "publish a matrix ID for support in the well-known document")
-		mediaEnabled      = flag.Bool("media", true, "enable the media endpoints")
+		allowGuests  = flag.Bool("allow-guests", true, "allow guest account creation")
+		disableReg   = flag.Bool("disable-registration", false, "disable self-service registration")
+		corsOrigin   = flag.String("cors-origin", "*", "allowed CORS origin, or a comma separated list")
+		supportEmail = flag.String("support-email", "", "publish a support email address in the well-known document")
+		supportID    = flag.String("support-matrix-id", "", "publish a matrix ID for support in the well-known document")
+		mediaEnabled = flag.Bool("media", true, "enable the media endpoints")
+		mediaPath    = flag.String("media-path", "",
+			"where content bytes are kept; empty means a media directory beside -db; use the same value for `lattice import-synapse`")
 		maintenancePeriod = flag.Duration("maintenance-interval", service.MaintenancePeriod,
 			"how often to prune expired to-device messages, transactions and typing rows; 0 disables it")
 		registrationSecrets = flag.String("registration-secret", "",
@@ -180,6 +182,7 @@ func main() {
 	}
 	svc, err := service.New(db, *serverName, tokens,
 		service.WithMaxUploadSize(*maxUpload),
+		service.WithMediaDir(resolveMediaPath(*mediaPath, *dbPath)),
 		service.WithMediaReservationWindow(*reservationWindow),
 		service.WithRegistrationSecrets(splitList(*registrationSecrets)...),
 		service.WithPublicBaseURL(*publicBaseURL),
@@ -190,6 +193,11 @@ func main() {
 	)
 	if err != nil {
 		log.Fatalf("starting service: %v", err)
+	}
+	// Where content lives is the first thing an operator wants to know about a media store, and
+	// the first thing a server that was started with the wrong path hides.
+	if status, statusErr := svc.MediaStatus(); statusErr == nil {
+		log.Printf("media: content bytes are kept in %s", status.Backend)
 	}
 
 	// Outbound federation is TLS first. A deployment behind a private CA names that
@@ -460,4 +468,14 @@ func peerOverrides(list string) map[string]string {
 		overrides[name] = strings.TrimRight(url, "/")
 	}
 	return overrides
+}
+
+// resolveMediaPath answers where this server keeps content bytes: the named directory, or the
+// default beside the database. internal/service.DefaultMediaDir holds the rule so that
+// `lattice media-unspool` arrives at the same directory without being told twice.
+func resolveMediaPath(flagValue, database string) string {
+	if trimmed := strings.TrimSpace(flagValue); trimmed != "" {
+		return trimmed
+	}
+	return service.DefaultMediaDir(database)
 }

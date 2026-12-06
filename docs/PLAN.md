@@ -205,9 +205,18 @@ here, so a blanket grant would be a hole, not a shortcut).
 ## Media
 
 **Built.** Upload, download, thumbnails, remote media proxied through this server with
-size and content-type guards, federated media routes, CORS as configured.
+size and content-type guards, federated media routes, CORS as configured. Content bytes
+live on the filesystem: `-media-path` (default a `media` directory beside `-db`) holds
+`xx/yy/<key>`, and the row keeps the authority over what exists (`storage`, `storage_key`,
+`sha256`, `size`). Rows written before a directory existed carry their own bytes and keep
+serving, and `lattice media-unspool` moves them row by row, verifying each hash before it
+rewrites the row. Uploads and downloads stream, so a server's memory is a buffer and not
+the largest file it was ever sent. `GET /_lattice/media` answers where bytes live, how many
+downloads met a file that is gone, and what the start-time sweep removed.
 
-**Next.** `TestRoomImageRoundtrip` and `TestUrlPreview`.
+**Next.** `TestRoomImageRoundtrip` and `TestUrlPreview`, and a thumbnail cache on disk
+(now that content is a file, a scaled copy can be one too).'
+
 
 **Later.** Server-side virus scanning hooks, a media-retention policy you can set, quarantining.
 
@@ -216,8 +225,8 @@ size and content-type guards, federated media routes, CORS as configured.
 ## Operators and operations
 
 **Built.** One binary and one file. `lattice add-user · remove-user · users · set-admin ·
-import-synapse · help`, all reading `-db`/`-server-name` from the same environment as the
-server. A published image for both architectures, a quadlet/systemd deployment, Caddy in
+import-synapse · media-unspool · help`, all reading `-db`/`-server-name` from the same
+environment as the server. A published image for both architectures, a quadlet/systemd deployment, Caddy in
 front, an environment file (`~/.config/lattice.env`) that carries secrets and is not in
 any repository. Start-time repairs that rebuild what a crash left inconsistent (graph
 positions, forward extremities, delayed events still marked sending). Admin-only routes
@@ -263,10 +272,11 @@ takeover where **cross-signing verifies in Element from a fresh device** and the
 secret unlocks and the backup restores. Scrollback in a migrated room depends on the same
 week's backfill work, now landed.
 
-**Next, before any large `-media` run.** Content on the filesystem: bytes under
-`-media-path` (`xx/yy/<uuid>`), the row keeping the authority over what exists (TODO ME-6).
-The measured case is not today's 0.93 MB but the day `-media all` is asked of it: 380 MB
-into a SQLite file that never shrinks on its own, and uploads that buffer whole in memory.
+**Built since that warning.** Content lands in files, so `-media all` writes 380 MB into a
+directory instead of into a database that will never give the space back. `-media-path` is
+passed to the import with the same value the server runs with - which is the one way this
+migration can go quietly wrong, since bytes written to a directory nobody reads are media
+ids that resolve to nothing.
 
 **Later.** `-verify` answering questions about content and the window (it compares the
 per-account sections today), third-party IDs, the "whole server, twice" rehearsal that

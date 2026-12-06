@@ -177,9 +177,18 @@ one line per reason something stayed behind. Four of those reasons are worth kno
 * **thumbnails and remote caches** (152 MB and 4 GB on that box) stay: this server generates its own
   thumbnails and caches other servers' content on demand.
 
-The cost is Lattice's own: content lives **in the database**, so imported bytes land in `lattice.db` and
-every backup follows them. `-media-max 500MB` bounds the run, and files are taken newest first so a cap
-keeps what a person is most likely to open.
+The cost is Lattice's own, and it is a directory now: `-media` writes the bytes into **this server's
+content store**, which is a file under `-media-path` (default: a `media` directory beside `-db`, so on a
+container that mounts `/data` the media travels with the database and every backup that takes `/data`
+takes it too). `-media-max 500MB` bounds the run, and files are taken newest first so a cap keeps what a
+person is most likely to open.
+
+**The one way to get this wrong quietly** is passing `-media-path` to the import and not to the server,
+or the other way round: the rows arrive, the ids are right, and the bytes sit in a directory nobody
+reads. Both commands derive the same default from `-db`, so the safe move is to pass nothing on either
+side. If a deployment does name a directory, name the same one in both, and check afterwards with
+`GET /_lattice/media` (admin): `backend` says where the server looks, `storage` counts the rows per
+place, and a server reading a row that names a file it cannot find says so in the log and counts it.
 
 **The conversation.**
 

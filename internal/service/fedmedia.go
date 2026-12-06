@@ -57,21 +57,44 @@ func (s *Service) RemoteMedia(ctx context.Context, origin, mediaID string) (*per
 	if err != nil {
 		return nil, matrix.ErrNotFound("%s answered the request for %s in a form this server cannot read", origin, mediaID)
 	}
+	// The copy a peer handed over goes where this server keeps content, not necessarily into the
+	// row: a server that stores content on disk should not hold a cached copy anywhere else.
+	stored, err := s.content.Put(bytes.NewReader(body), s.maxUploadSize)
+	if err != nil {
+		log.Printf("federation: the copy of %s fetched from %s could not be stored: %v", mediaID, origin, err)
+		return mediaAnswer(mediaID, origin, contentType, fileName, body), nil
+	}
 	media := &persist.Media{
 		MediaID:     mediaID,
 		Origin:      origin,
 		ContentType: contentType,
 		FileName:    fileName,
-		Size:        int64(len(body)),
-		Blob:        body,
+		Size:        stored.Size,
+		Storage:     stored.Storage,
+		StorageKey:  stored.StorageKey,
+		SHA256:      stored.SHA256,
+		Blob:        stored.Blob,
 	}
 	if err := s.db.MediaRepo.Create(media); err != nil {
-		// The copy did not make it to disk. The content is still answerable for this one
-		// request, and a peer that asked twice is not owed a second fetch: the next request
-		// will ask again and probably succeed.
+		// The row is the promise and the bytes are the substance: without the row the file is
+		// nobody's, so it is taken back rather than left for a sweep to reason about. The content
+		// stays answerable for this one request from what was fetched, and a peer that asks twice
+		// is not owed a second fetch - the next request asks again and probably succeeds.
+		s.content.Remove(media)
 		log.Printf("federation: the copy of %s fetched from %s could not be stored: %v", mediaID, origin, err)
+		// The content is still answerable for this one request from what was fetched.
+		return mediaAnswer(mediaID, origin, contentType, fileName, body), nil
 	}
 	return media, nil
+}
+
+// mediaAnswer is a row that is answerable for one request but was not stored: it carries its bytes
+// inline and no storage marker, which is exactly what the readers of a row already understand.
+func mediaAnswer(mediaID, origin, contentType, fileName string, body []byte) *persist.Media {
+	return &persist.Media{
+		MediaID: mediaID, Origin: origin, ContentType: contentType, FileName: fileName,
+		Size: int64(len(body)), Blob: body,
+	}
 }
 
 // RemoteThumbnail asks the server that holds a piece of content for a thumbnail of it.

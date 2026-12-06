@@ -37,6 +37,7 @@ const (
 	SetAdmin      = "set-admin"
 	Users         = "users"
 	ImportSynapse = "import-synapse"
+	MediaUnspool  = "media-unspool"
 	Help          = "help"
 )
 
@@ -98,6 +99,7 @@ func commands() []command {
 		{name: SetAdmin, summary: "grant or revoke server administration on an account", usage: usageSetAdmin, run: runSetAdmin},
 		{name: Users, summary: "list the accounts in a database", usage: usageUsers, run: runUsers},
 		{name: ImportSynapse, summary: "read the accounts of a Synapse database (reports only for now)", usage: usageImportSynapse, run: runImportSynapse},
+		{name: MediaUnspool, summary: "move content bytes out of the database into a directory", usage: usageMediaUnspool, run: runMediaUnspool},
 		{name: Help, summary: "list these commands", usage: Usage, run: runHelp},
 	}
 }

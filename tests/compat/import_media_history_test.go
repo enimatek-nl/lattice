@@ -1,6 +1,8 @@
 package compat
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"github.com/enimatek-nl/lattice/internal/api"
 	"github.com/enimatek-nl/lattice/internal/cli"
 	"github.com/enimatek-nl/lattice/internal/persist"
+	"github.com/enimatek-nl/lattice/internal/service"
 	"github.com/enimatek-nl/lattice/tests/fixtures"
 )
 
@@ -100,13 +103,32 @@ func TestImportSynapseCarriesThePicturesTheRoomsPointAt(t *testing.T) {
 		}
 	}
 
+	// The bytes went to the directory beside the database, which is the directory the server itself
+	// looks at, and neither command was told where: the rule is one rule. A takeover that wrote the
+	// pictures somewhere else would produce media ids that resolve to nothing anybody reads.
+	mediaDir := filepath.Join(filepath.Dir(database), "media")
 	db := openTarget(t, database)
 	media, err := db.MediaRepo.Get(synapseDomain, "FVgrKYOVRXxSmTkJrQbKHmsT")
 	if err != nil {
 		t.Fatalf("the room avatar did not arrive: %v", err)
 	}
-	if string(media.Blob) != pngFixture {
-		t.Error("the avatar's bytes were changed on the way in")
+	if media.Storage != persist.MediaStorageFile {
+		t.Errorf("the imported content arrived with storage %q: an import is exactly the moment to write files",
+			media.Storage)
+	}
+	if len(media.Blob) != 0 {
+		t.Error("the imported content also kept a copy inside its row, so the database grew by what the directory holds")
+	}
+	sum := sha256.Sum256([]byte(pngFixture))
+	if media.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("the row's hash is %q, not the hash of the bytes that travelled", media.SHA256)
+	}
+	if len(media.StorageKey) < 4 {
+		t.Fatalf("the row names no file: %q", media.StorageKey)
+	}
+	stored := filepath.Join(mediaDir, media.StorageKey[:2], media.StorageKey[2:4], media.StorageKey[4:])
+	if body, readErr := os.ReadFile(stored); readErr != nil || string(body) != pngFixture {
+		t.Errorf("the avatar is not in %s where the server will look (err %v)", stored, readErr)
 	}
 	if media.ContentType != "image/png" {
 		t.Errorf("the avatar arrived as %q: a picture with the wrong type is a broken image in a client",
@@ -122,7 +144,8 @@ func TestImportSynapseCarriesThePicturesTheRoomsPointAt(t *testing.T) {
 
 	// The visible proof: the URI the imported state carries resolves on this server, with its type
 	// and its bytes.
-	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain},
+		service.WithMediaDir(mediaDir))
 	response := server.MustDo(http.MethodGet,
 		"/_matrix/media/v3/download/"+synapseDomain+"/FVgrKYOVRXxSmTkJrQbKHmsT", "", nil, http.StatusOK)
 	if string(response.Raw) != pngFixture {

@@ -184,6 +184,31 @@ func (a *App) handleFederationQueue(w http.ResponseWriter, r *http.Request) {
 //	@Security	BearerAuth
 //	@Success	200	"the ledger"
 //	@Router		/_lattice/legacy [get]
+//
+// handleMediaStatus implements GET /_lattice/media: where this server keeps content, how much of it
+// lives in each place, and the two numbers that say whether its files and its rows still agree.
+//
+// A content directory is the first place a server loses content quietly: a row that promises a file
+// which is no longer there answers "not found" to a client and looks like a broken link, not like
+// damage. This endpoint is where that number is visible before a room full of grey circles is.
+//
+//	@Summary	Where content lives and whether it is all still here
+//	@Description	Storage totals per place the bytes live, the count of downloads that met a missing
+//	@Description	file, and what the start-time sweep of the content directory removed.
+//	@Tags		admin
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Success	200	"the content store's status"
+//	@Router		/_lattice/media [get]
+func (a *App) handleMediaStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := a.svc.MediaStatus()
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
 func (a *App) handleLegacy(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, matrix.Object{
 		"doc":  "docs/LEGACY.md",

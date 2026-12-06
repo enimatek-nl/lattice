@@ -5,8 +5,10 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +18,7 @@ import (
 	"github.com/enimatek-nl/lattice/internal/auth"
 	"github.com/enimatek-nl/lattice/internal/federation"
 	"github.com/enimatek-nl/lattice/internal/matrix"
+	"github.com/enimatek-nl/lattice/internal/mediastore"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/realtime"
 )
@@ -40,6 +43,16 @@ type Service struct {
 	// reservationWindow is how long a media id minted by POST /_matrix/media/v3/create
 	// waits for its content before maintenance drops it.
 	reservationWindow time.Duration
+	// mediaDir is where content bytes live when this server keeps them outside the database;
+	// empty means the Blob column, which is where every row written before the directory existed
+	// still is. content is the backend that matches the choice.
+	mediaDir string
+	content  MediaStore
+	// mediaMissing counts downloads that named content this server's row promises and its
+	// directory no longer holds - the number an operator should see before a user does.
+	mediaMissing atomic.Int64
+	// mediaSweep is what the start-time pass over the content directory found.
+	mediaSweep atomic.Pointer[MediaSweep]
 	// registrationSecrets are the tokens the m.login.registration_token stage
 	// accepts. An empty list means registration is open to anyone.
 	registrationSecrets []string
@@ -106,6 +119,18 @@ func WithMaxUploadSize(size int64) Option {
 
 // WithMediaReservationWindow sets how long POST /_matrix/media/v3/create keeps a
 // media id that has not received its bytes yet.
+// mediaOrphanGrace is how old an unclaimed file has to be before a sweep removes it. Writing goes
+// file-then-row, so a young file may be an upload in flight; an hour is longer than any upload this
+// server accepts and longer than the reservation window a client is told it has.
+const mediaOrphanGrace = time.Hour
+
+// WithMediaDir keeps content bytes in a directory instead of in the database. The row stays the
+// authority over what exists - internal/service/mediastore.go carries the argument, including the
+// measured store where rows and files disagreed by 2 288 pieces.
+func WithMediaDir(dir string) Option {
+	return func(s *Service) { s.mediaDir = filepath.Clean(dir) }
+}
+
 func WithMediaReservationWindow(window time.Duration) Option {
 	return func(s *Service) {
 		if window > 0 {
@@ -159,6 +184,7 @@ func New(db *persist.Database, serverName string, tokens *auth.TokenService, opt
 		now:               time.Now,
 		maxUploadSize:     DefaultMaxUploadSize,
 		reservationWindow: DefaultMediaReservationWindow,
+		content:           mediastore.Inline(),
 		roomVersions:      append([]string(nil), SupportedRoomVersions...),
 		uiaSessions:       map[string]*authSession{},
 		push: &pushDelivery{
@@ -206,6 +232,25 @@ func New(db *persist.Database, serverName string, tokens *auth.TokenService, opt
 	// branches that stops matching the graph it names.
 	if err := s.RepairGraphLeaves(context.Background()); err != nil {
 		return nil, err
+	}
+	// Content lives outside the database when a directory was named for it. The directory is
+	// created here rather than on the first upload because a server that cannot write to its own
+	// media path should say so while it is starting, not while somebody is mid-upload.
+	if s.mediaDir != "" {
+		store, err := mediastore.FileStore(s.mediaDir)
+		if err != nil {
+			return nil, fmt.Errorf("opening the media directory %s: %w", s.mediaDir, err)
+		}
+		s.content = store
+		// Files no row claims are garbage from a write that died; rows whose file is gone are
+		// content this server has promised and can no longer deliver. Both are found here rather
+		// than at the moment a client notices.
+		if swept, err := s.sweepContent(mediaOrphanGrace); err != nil {
+			log.Printf("media: the sweep of %s did not finish: %v", s.mediaDir, err)
+		} else {
+			value := swept
+			s.mediaSweep.Store(&value)
+		}
 	}
 	return s, nil
 }

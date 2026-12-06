@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -691,11 +692,19 @@ func (a *App) handleFederationMediaDownload(w http.ResponseWriter, r *http.Reque
 		a.writeError(w, r, err)
 		return
 	}
-	a.writeMultipartMedia(w, r, matrix.Object{
+	// The peer gets the same streaming treatment as a client: the description names the row's
+	// length and the bytes are copied out of wherever this server keeps them.
+	handle, err := a.svc.MediaStreamOf(media)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	defer func() { _ = handle.Close() }()
+	a.writeMultipartMediaReader(w, r, matrix.Object{
 		"media_type":   media.ContentType,
-		"media_length": len(media.Blob),
+		"media_length": media.Size,
 		"upload_name":  media.FileName,
-	}, media.ContentType, media.Blob)
+	}, media.ContentType, handle)
 }
 
 // handleFederationMediaThumbnail answers the federation thumbnail endpoint, whose box is given
@@ -753,6 +762,13 @@ func (a *App) handleFederationMediaThumbnail(w http.ResponseWriter, r *http.Requ
 // answer with a third part in it - a second description, an empty trailer - is an answer a peer
 // may throw away rather than parse.
 func (a *App) writeMultipartMedia(w http.ResponseWriter, r *http.Request, description matrix.Object, contentType string, body []byte) {
+	a.writeMultipartMediaReader(w, r, description, contentType, bytes.NewReader(body))
+}
+
+// writeMultipartMediaReader is [App.writeMultipartMedia] with the second part as a reader, so a peer
+// is handed the content without this server holding the whole of it first.
+func (a *App) writeMultipartMediaReader(w http.ResponseWriter, r *http.Request, description matrix.Object,
+	contentType string, body io.Reader) {
 	writer := multipart.NewWriter(w)
 	w.Header().Set("Content-Type", "multipart/mixed; boundary="+writer.Boundary())
 	encoded, err := json.Marshal(description)
@@ -774,7 +790,7 @@ func (a *App) writeMultipartMedia(w http.ResponseWriter, r *http.Request, descri
 	if err != nil {
 		return
 	}
-	if _, err := part.Write(body); err != nil {
+	if _, err := io.Copy(part, body); err != nil {
 		return
 	}
 	_ = writer.Close()

@@ -54,6 +54,11 @@ PodmanArgs=--userns=keep-id:uid=1000,gid=1000
 # the container may not read. "z" (shared) rather than "Z" (private) so the host user can still read
 # its own files afterwards.
 Volume=/home/enimatek/switch:/import:ro,z
+# For a run that carries content (`-media avatars|recent|all`), the old server's store has to be visible
+# inside this container. It is 4.5 GB, so it is mounted read-only rather than copied: uncomment, run
+# `systemctl --user daemon-reload && systemctl --user restart lattice-enimatek`, import with
+# `-media-store /media-store`, comment it out again afterwards.
+#Volume=/opt/storage/enimatek/synapse/media_store:/media-store:ro,z
 Environment=LATTICE_ADDR=:8008
 Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
 Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl

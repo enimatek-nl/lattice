@@ -3683,3 +3683,69 @@ Measured while switching matrix.enimatek.nl, in the order they were hit.
    refused the pushkey with a 400: tweaks is of invalid type`. Lattice forgets such a pusher rather than
    retrying forever, which is the right shape - and the line is the whole evidence trail, so a person
    reporting "no notifications" after a migration starts here.
+
+## Content on the filesystem, and what a blob column was hiding (2026-12-07)
+
+The change: an upload's bytes go to a file under `-media-path` (default a `media` directory beside
+`-db`, layout `xx/yy/<key>`), and the row keeps `storage`, `storage_key`, `sha256`, `size` and stays
+the authority over *what exists*. Measured first, on both running instances, because the argument
+"nobody wants blobs in a database" is worth nothing without the size of the blobs:
+
+| instance | media rows | bytes in the blob column | database file |
+|---|---|---|---|
+| lattice.cybertim.net | 50 | 8 771 162 | 18.3 MB — **48 % content** |
+| lattice-enimatek (matrix.enimatek.nl) | 8 | 930 723 | 10.8 MB |
+
+…so 58 files and 9.7 MB today, and the question was never today: `-media all` from the Synapse store
+would have put **380 MB** into a SQLite file that does not shrink on its own.
+
+**The counter-evidence, kept because it is real.** Synapse keeps content in files and promises in a
+table, and the two disagree on this very server: 3 345 upload rows against 1 057 files, 1 179 MB
+recorded against 383 MB present, plus 26 `url_cache` previews in the same table. A blob column cannot
+disagree with itself. That is why this change kept the row as the authority rather than copying the
+file-store's habits: the row is written last, a row whose file is gone answers `M_NOT_FOUND` **and is
+counted**, and `GET /_lattice/media` shows the number. A file store without those two is how Synapse
+got a thousand rows pointing at nothing.
+
+**The order, unlearnt.** The operator asked whether Lattice must be upgraded *before* importing, and
+the answer is yes in a way that was not obvious: the price of the migration is proportional to what is
+already in the column (58 files now versus 3 345 later, and a `VACUUM` of a 400 MB file cannot run with
+the server writing), while the release that carries the file store is the same release that carries the
+media import. So: build the store, release once, unspool what exists, and only then run `-media`.
+`-media avatars` (1.6 MB) is small enough not to care, which is why it was already run.
+
+Four bugs the new tests found, each of which would have shipped silently:
+
+1. **`limit+1` overflows at `math.MaxInt64`.** The store reads one byte past the ceiling on purpose -
+   it is the only way to tell "exactly the limit" from "one more byte than the limit", and that
+   difference is the answer the client gets. A caller meaning "no ceiling" passes `MaxInt64`, the
+   addition wraps negative, `io.LimitReader` reads that as *nothing*, and the result is an empty file
+   with the hash of nothing. `lattice media-unspool` hit it on its first two rows and reported "the
+   file written hashes differently from the row" - the check did its job, the caller was wrong.
+   *Rule:* guard the arithmetic where a caller is allowed to mean "unbounded", and never let a limit
+   be the only thing standing between "empty" and "everything".
+
+2. **A file store could not read a row that carries its own bytes.** Rows written before a content
+   directory exist keep their payload in the row; the same server has to serve them or the operator's
+   old pictures break the moment the flag is set. *Rule:* the store is chosen by configuration, the
+   row says where *its* bytes are - so the file store falls back to the row's payload for a row that
+   does not name a file, and the mixed state is a tested shape rather than a migration window.
+
+3. **An empty file is not content.** The reservation row (`POST /create`, before the upload) became a
+   zero-length file, and "the file is there" stopped meaning "the content is there": a client racing
+   its own upload got `200` with an empty body instead of `504 M_NOT_YET_UPLOADED`, which is the one
+   answer that makes it retry. The store now writes nothing for a reservation, and `hasContent` asks
+   the row's size before the store. *Rule:* "does this exist" is answered by the row's promise and the
+   store's fact together, never by the fact alone.
+
+4. **A streaming wrapper skipped the checks of the path it wrapped.** `UploadToReservedMediaStream`
+   went straight to the write, so the ownership and `M_CANNOT_OVERWRITE_MEDIA` checks that the
+   byte-taking variant did were gone on the path every Element upload actually uses - a media id could
+   be overwritten by another account. *Rule:* put the checks below the variants, in the one function
+   both call, because a new entry point that forgets them is the hole, not the missing feature.
+
+**Consequence for an operator, and it is the sharp one:** from now on a backup that copies only the
+database loses content. The media directory is part of the server's data, it lives beside the database
+by default (so a deployment that mounts `/data` already has it), and the runbooks say so. A deployment
+that names `-media-path` outside the database directory now has two things to back up and one way to
+lose pictures that did not exist before.

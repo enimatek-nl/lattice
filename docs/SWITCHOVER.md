@@ -554,6 +554,16 @@ Read back afterwards: container `active`, process owner `enimatek`, `/data` writ
 `-verify` again **70 questions, 0 not ok, verdict `true`**. `podman-compose config` still reads the
 inventory file and nothing was restarted to find this out.
 
+
+**From 0.2.48 the directory holds two things, not one.** Content bytes are files under
+`/data/media` (`-media-path` defaults there) rather than rows inside `lattice.db`, so a backup that
+copies only the database now loses pictures it used to keep. Nothing needs configuring - `/data` is
+already the mount - but the backup *check* changes: after a restore, `GET /_lattice/media` must show
+`storage.file` at the number you had, and `missing_now` must be 0. An import is told the same place by
+the same default, so `-media-path` is passed on neither side; if a future unit moves the directory out
+of `/data`, the flag has to name it in the unit **and** in the import command, or the media ids arrive
+pointing at a directory nobody reads.
+
 ## 12. Phase B ran: matrix.enimatek.nl answers from Lattice (2026-12-06, from 15:24 UTC)
 
 The operator gave the word from a terminal on the box, so nothing depended on Matrix for the rollback

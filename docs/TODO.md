@@ -18,9 +18,9 @@ release tag goes in — and none of those are code.
 | | |
 | --- | --- |
 | Live | **`Lattice/0.2.50` on both instances**, `NRestarts=0`. **v0.2.51** (`5c687b9`) is cut next and carries the push fixes: `tweaks` as the object a gateway accepts, and no more deleting a pusher over a 400 about our own body |
-| `main` | nothing unreleased |
+| `main` | **ME-6 built, unreleased**: content bytes on the filesystem (`-media-path`, `xx/yy/<key>`), streaming uploads and downloads, `lattice media-unspool`, `GET /_lattice/media`, and the Synapse import writing through the same store. **Next release carries it** - and it should be the release a `-media recent` or `-media all` run waits for |
 | `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13 |
-| Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
+| Own tests | **532**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
 
@@ -242,28 +242,40 @@ release tag goes in — and none of those are code.
       *Proved by:* `TestImportSynapseCarriesTheConversationOfTheWindow` (`/messages` pages back to the
       carried messages and not past them, and a message sent afterwards still lands on a single leaf) and
       `TestImportSynapseLeavesTheTimelineAloneByDefault`.
-* [ ] **ME-6 — Content belongs on the filesystem, the database stays the authority** (raised by the
-      operator on 2026-12-06: *"je wilt niet dat de database groeit met blob data"*). Measured today:
-      `lattice-enimatek` holds 10.5 MB where 0.93 MB (8 files) is media, so it is cheap now; `-media all`
-      would turn that into a 390 MB database, and SQLite never gives the space back to the file (a delete
-      extends a freelist, only `VACUUM` shrinks, and `VACUUM` needs the server down). Add `-media-path`
-      (default `<dir of -db>/media`, so the existing `/data` mount keeps working), write bytes to
-      `xx/yy/<uuid>` with temp-file-plus-rename, and let the row keep the authority: `storage`
-      ("db" | "file"), `storage_key`, `sha256`, `size`. Order fixed: reservation row → file → rename →
-      row updated with size and hash, so a download never sees a promise without bytes. Reads stream
-      (`MediaRepo.Open` returning `io.ReadCloser`) so a 55 MB upload stops needing 55 MB of RAM, which
-      is what `io.ReadAll` does today. A start-time sweep removes files no row names and counts rows
-      whose file vanished - the exact two piles found on the Synapse store (2 288 rows without files, 26
-      previews mixed into the same table). `lattice media-unspool` moves inline blobs out in verified
-      batches and `storage="db"` rows keep serving meanwhile, so it is not a big bang. Consequences to
-      write down with it: a backup that copies only the database now loses content
-      (`docs/SWITCHOVER.md`, `docs/MIGRATE.md`), `-verify` compares hashes instead of blobs, `-media all`
-      becomes a copy of files rather than growth, and a thumbnail cache becomes possible (today every
-      `GET /thumbnail` decodes the original again). *Proof:* an upload round-trips through the new path
-      with `sha256` matching; a file deleted out from under a row answers `M_NOT_FOUND` and is counted
-      rather than served empty; the sweep removes an orphan and leaves a file whose row is younger than
-      the sweep window; `media-unspool` on a database with inline blobs leaves the download byte-equal and
-      the column empty; a 55 MB upload peaks below the file size.
+* [x] **ME-6 — Content belongs on the filesystem, the database stays the authority** (raised by the
+      operator on 2026-12-06: *"je wilt niet dat de database groeit met blob data"*). Built as designed:
+      `-media-path` (default a `media` directory beside `-db`, so the existing `/data` mount keeps
+      working), bytes in `xx/yy/<key>` through a temp file and a rename, and the row keeping
+      `storage` (`inline` | `file`), `storage_key`, `sha256`, `size` as the authority over what exists.
+      Uploads and downloads stream (`UploadMediaStream`, `MediaStream`, multipart to a peer fed from a
+      reader), so a server's memory is a buffer rather than the largest file it was ever sent; the
+      federation cache writes through the same store. A start-time sweep removes files no row claims
+      once they are older than an hour and counts rows whose file is gone; `lattice media-unspool
+      [-report] [-sweep] [-batch N]` moves what a server already holds, verifying each file's hash
+      before rewriting its row, and ends by saying that SQLite has not shrunk and what `VACUUM` would
+      reclaim. `GET /_lattice/media` (admin) is where an operator sees where bytes live, how many
+      downloads met a missing file, and what the last sweep removed.
+      The store is a package (`internal/mediastore`) rather than service internals because three
+      commands have to agree on one layout rule: the server, `media-unspool`, and
+      `lattice import-synapse -media-path` - whose default is the same rule, so a takeover writes files
+      the running server reads. Measured before the change: 50 rows / 8 771 162 blob bytes in an 18.3 MB
+      database on `lattice.cybertim.net` (48 % content), 8 rows / 930 723 bytes on `lattice-enimatek`;
+      `-media all` would have made that a ~390 MB database that never shrinks on its own.
+      *Proved by:* `TestContentIsStoredInFilesAndServedByteForByte` (row says file, row carries no copy,
+      hash of what was sent, file at `xx/yy/<rest>`, download byte-equal with a matching
+      `Content-Length`); `TestAFileThatIsGoneIsNotFoundAndCounted` (`M_NOT_FOUND`, the counter moves, and
+      an empty reservation keeps its `504` because those are different answers); `TestMixedStorageServes
+      BothShapes` (an old inline row and a new file row served by one server, and the inline row not
+      moved by a restart); `TestSweepRemovesWhatNoRowClaims` (orphan and stale part file gone, claimed
+      file and a one-minute-old file left); `TestMediaUnspoolMovesTheBytesOutOfTheDatabase` (report,
+      hash, empty column, byte-equal download afterwards, second run has nothing to do);
+      `TestFileStoreWritesTheLayoutItReads`, `TestFileStoreRefusesOneBytePastTheCeiling` (including
+      `MaxInt64` meaning "no ceiling"), `TestFileStoreStillReadsRowsThatCarryTheirOwnBytes`,
+      `TestDefaultDirIsBesideTheDatabase`, `TestSweepLeavesAFileItCouldStillBeWaitingFor`; and
+      `TestImportSynapseCarriesThePicturesTheRoomsPointAt` amended to pin that imported avatars arrive
+      as **files** with the row naming them. Gotchas in `docs/FINDINGS.md`.
+      *Still open, deliberately:* `-verify` does not ask questions about content yet (it compares
+      per-account sections), and a thumbnail disk cache is now possible but unbuilt.
 
 ## Operators and operations
 

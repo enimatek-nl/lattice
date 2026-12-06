@@ -3,10 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io"
+	"io/fs"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -46,12 +50,24 @@ func (s *Service) MediaConfig() matrix.Object {
 
 // UploadMedia stores content and returns its media id.
 func (s *Service) UploadMedia(ctx context.Context, userID, filename, contentType string, data []byte) (string, error) {
-	if int64(len(data)) > s.maxUploadSize {
-		return "", matrix.NewError(matrix.ErrCodeLimit, 413,
-			"file too large, maximum "+strconv.FormatInt(s.maxUploadSize, 10)+" bytes")
-	}
+	return s.UploadMediaStream(ctx, userID, filename, contentType, bytes.NewReader(data))
+}
+
+// UploadMediaStream takes the bytes of an upload from a reader rather than as a slice, and that is
+// the whole reason it exists: reading an upload into memory to write it into a database row means a
+// server's peak memory is the largest file somebody chose to send. The reader is copied to wherever
+// this server keeps content - a file, or the row's own column for a server that has no content
+// directory - and the row is written last, so a download never sees a promise without substance.
+func (s *Service) UploadMediaStream(ctx context.Context, userID, filename, contentType string, r io.Reader) (string, error) {
 	if contentType == "" {
 		contentType = "application/octet-stream"
+	}
+	stored, err := s.content.Put(r, s.maxUploadSize)
+	if err != nil {
+		if errors.Is(err, errContentTooLarge) {
+			return "", matrix.ErrTooLarge(s.maxUploadSize)
+		}
+		return "", matrix.ErrInternal(err)
 	}
 	mediaID := matrix.NewMediaID()
 	media := &persist.Media{
@@ -60,10 +76,16 @@ func (s *Service) UploadMedia(ctx context.Context, userID, filename, contentType
 		UserID:      userID,
 		FileName:    filename,
 		ContentType: contentType,
-		Size:        int64(len(data)),
-		Blob:        data,
+		Size:        stored.Size,
+		Storage:     stored.Storage,
+		StorageKey:  stored.StorageKey,
+		SHA256:      stored.SHA256,
+		Blob:        stored.Blob,
 	}
 	if err := s.db.MediaRepo.Create(media); err != nil {
+		// The row is the promise and the file is the substance: taking the substance away leaves
+		// neither, which is what a sweep should not have to reason about.
+		s.content.Remove(media)
 		return "", matrix.ErrInternal(err)
 	}
 	return mediaID, nil
@@ -80,9 +102,19 @@ func (s *Service) ReserveMedia(ctx context.Context, userID, filename, contentTyp
 		return nil, matrix.NewError(matrix.ErrCodeLimit, 413,
 			"file too large, maximum "+strconv.FormatInt(s.maxUploadSize, 10)+" bytes")
 	}
-	mediaID, err := s.UploadMedia(ctx, userID, filename, contentType, nil)
-	if err != nil {
-		return nil, err
+	// The reservation is a row and nothing else. It deliberately does not touch the content store:
+	// writing an empty file per reservation would leave one behind for every client that minted an id
+	// and never came back, and a file no upload filled is indistinguishable from an upload of nothing.
+	mediaID := matrix.NewMediaID()
+	if err := s.db.MediaRepo.Create(&persist.Media{
+		MediaID:     mediaID,
+		Origin:      s.serverName,
+		UserID:      userID,
+		FileName:    filename,
+		ContentType: contentType,
+		Storage:     persist.MediaStorageInline,
+	}); err != nil {
+		return nil, matrix.ErrInternal(err)
 	}
 	expires := s.NowMS() + s.reservationWindow.Milliseconds()
 	return matrix.Object{
@@ -116,7 +148,7 @@ func (s *Service) CommitMedia(ctx context.Context, userID, mediaID string, timeo
 		switch {
 		case err != nil && !persist.IsNotFound(err):
 			return matrix.ErrInternal(err)
-		case err == nil && (media.Size > 0 || len(media.Blob) > 0):
+		case err == nil && s.hasContent(media):
 			if media.UserID != "" && media.UserID != userID {
 				return matrix.ErrForbidden("media %s belongs to another user", mediaID)
 			}
@@ -140,6 +172,19 @@ func (s *Service) UploadToReservedMedia(ctx context.Context, userID, mediaID, fi
 		return matrix.NewError(matrix.ErrCodeLimit, 413,
 			"file too large, maximum "+strconv.FormatInt(s.maxUploadSize, 10)+" bytes")
 	}
+	return s.uploadIntoReserved(mediaID, userID, filename, contentType, bytes.NewReader(data))
+}
+
+// UploadToReservedMediaStream is the streaming form of [Service.UploadToReservedMedia], which is the
+// path every Element upload takes: POST /create mints the id, PUT /upload/{server}/{id} carries the
+// bytes.
+func (s *Service) UploadToReservedMediaStream(ctx context.Context, userID, mediaID, filename, contentType string, r io.Reader) error {
+	return s.uploadIntoReserved(mediaID, userID, filename, contentType, r)
+}
+
+// uploadIntoReserved is the one implementation behind both forms. The bytes are put first and the row
+// written after, for the same reason the fresh-upload path does it in that order.
+func (s *Service) uploadIntoReserved(mediaID, userID, filename, contentType string, r io.Reader) error {
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
@@ -149,22 +194,39 @@ func (s *Service) UploadToReservedMedia(ctx context.Context, userID, mediaID, fi
 		return matrix.ErrInternal(err)
 	case err == nil && existing.UserID != "" && existing.UserID != userID:
 		return matrix.ErrForbidden("media %s belongs to another user", mediaID)
-	case err == nil && (existing.Size > 0 || len(existing.Blob) > 0):
+	case err == nil && s.hasContent(existing):
 		// The id already holds content. M_CANNOT_OVERWRITE_MEDIA is the code the
 		// specification gives this collision: the media repository never replaces a
 		// file, so an id that was used once is permanently taken and a client that
-		// reuses one must mint a new id rather than retry.
+		// reuses one must mint a new id rather than retry. The check belongs here rather
+		// than in the byte-taking wrapper, because both ways of handing over bytes have to
+		// meet it - the one that skipped it would be the hole a client could write through.
 		return matrix.ErrConflict(matrix.ErrCodeCannotOverwrite, "media id %s already has content", mediaID)
 	}
-	return s.db.MediaRepo.Save(&persist.Media{
+	stored, err := s.content.Put(r, s.maxUploadSize)
+	if err != nil {
+		if errors.Is(err, errContentTooLarge) {
+			return matrix.ErrTooLarge(s.maxUploadSize)
+		}
+		return matrix.ErrInternal(err)
+	}
+	media := &persist.Media{
 		MediaID:     mediaID,
 		Origin:      s.serverName,
 		UserID:      userID,
 		FileName:    filename,
 		ContentType: contentType,
-		Size:        int64(len(data)),
-		Blob:        data,
-	})
+		Size:        stored.Size,
+		Storage:     stored.Storage,
+		StorageKey:  stored.StorageKey,
+		SHA256:      stored.SHA256,
+		Blob:        stored.Blob,
+	}
+	if err := s.db.MediaRepo.Save(media); err != nil {
+		s.content.Remove(media)
+		return matrix.ErrInternal(err)
+	}
+	return nil
 }
 
 // Media returns stored content by origin and media id.
@@ -176,7 +238,7 @@ func (s *Service) Media(ctx context.Context, origin, mediaID string) (*persist.M
 		// The content belongs to another server, but this one may already hold a copy of it -
 		// that is the point of caching. The copy is served without a round trip; only the first
 		// ask for a piece of content leaves the building.
-		if media, err := s.db.MediaRepo.Get(origin, mediaID); err == nil && (media.Size > 0 || len(media.Blob) > 0) {
+		if media, err := s.db.MediaRepo.Get(origin, mediaID); err == nil && s.hasContent(media) {
 			return media, nil
 		}
 		// A client is entitled to ask its own server for anybody's mxc URI - that is what the URI
@@ -191,7 +253,15 @@ func (s *Service) Media(ctx context.Context, origin, mediaID string) (*persist.M
 		}
 		return nil, matrix.ErrInternal(err)
 	}
-	if media.Size == 0 && len(media.Blob) == 0 {
+	if !s.hasContent(media) {
+		if media.Storage == persist.MediaStorageFile {
+			// The row names a file and the file is not there. That is not an upload still on its
+			// way: it is content this server has promised and can no longer deliver, either because
+			// the directory lost the file or because this server was started without the content
+			// directory the row was written into. Either way a client retrying changes nothing, so
+			// the answer is "not found" and the reason is in the log the hasContent look wrote.
+			return nil, matrix.ErrNotFound("no such media id")
+		}
 		// A media id minted by POST /create whose bytes have not arrived yet. The
 		// reservation is real, so the honest answer is "not yet" (504) rather than
 		// "does not exist": a client that uploads a room avatar and reads it back is
@@ -204,13 +274,112 @@ func (s *Service) Media(ctx context.Context, origin, mediaID string) (*persist.M
 // Thumbnail scales an image to fit the requested box. method is "scale" or
 // "crop". Non-image content yields a not found error, which is how homeservers
 // report missing thumbnails.
+// hasContent reports whether a row's bytes are here. A row with a size and no substance is either a
+// reservation (an id minted by POST /create whose upload never came) or a promise this server can no
+// longer keep (the file was deleted from under it). Both are answered "not there", and the second is
+// counted, because a content directory that loses files is the failure an operator wants to hear
+// about from a number rather than from a room full of broken images.
+func (s *Service) hasContent(media *persist.Media) bool {
+	// A row claiming no bytes is a reservation: an id minted by POST /create whose upload has not
+	// arrived. A content directory makes that an empty file, which is a file and is not content, so
+	// the size the row claims decides before the store is asked.
+	if media.Size == 0 && len(media.Blob) == 0 {
+		return false
+	}
+	if s.content.Has(media) {
+		return true
+	}
+	seen := s.mediaMissing.Add(1)
+	if seen == 1 || seen%100 == 0 {
+		if s.mediaDir == "" {
+			// The content is very likely sitting on this machine, in a directory this server was
+			// never told about. Without this line the operator's only evidence is a wall of grey
+			// circles in a client.
+			log.Printf("media: row %s/%s names a file, but this server has no content directory; "+
+				"start it with -media-path (or LATTICE_MEDIA_PATH) pointing at it (%d such look since this server started)",
+				media.Origin, media.MediaID, seen)
+		} else {
+			log.Printf("media: row %s/%s names the file %s, which is not in %s (%d such look since this server started)",
+				media.Origin, media.MediaID, media.StorageKey, s.mediaDir, seen)
+		}
+	}
+	return false
+}
+
+// MediaStream returns a reader for content's bytes along with the row that describes them. It is
+// what a download should use: a server that hands out a picture by first loading the whole picture
+// into a slice has made its memory proportional to the largest file it has ever been asked for.
+// MediaStream returns a reader for the content's bytes together with the row that describes them. It
+// is what a download should use: a server that hands out a picture by first loading the whole picture
+// into a slice has made its memory proportional to the largest file it has ever been asked for.
+func (s *Service) MediaStream(ctx context.Context, origin, mediaID string) (io.ReadCloser, *persist.Media, error) {
+	media, err := s.Media(ctx, origin, mediaID)
+	if err != nil {
+		return nil, nil, err
+	}
+	handle, _, err := s.content.Open(media)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, matrix.ErrNotFound("no such media id")
+		}
+		return nil, nil, matrix.ErrInternal(err)
+	}
+	return handle, media, nil
+}
+
+// MediaStreamOf is [Service.MediaStream] for a row this server already looked up, which is what the
+// federation answer does: it has the row, and it must not read it twice just to get its bytes.
+func (s *Service) MediaStreamOf(media *persist.Media) (io.ReadCloser, error) {
+	if !s.hasContent(media) {
+		return nil, matrix.ErrNotFound("no such media id")
+	}
+	handle, _, err := s.content.Open(media)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, matrix.ErrNotFound("no such media id")
+		}
+		return nil, matrix.ErrInternal(err)
+	}
+	return handle, nil
+}
+
+// MediaStatusLine is what an operator is told about the content store: how many pieces live where,
+// how many rows promise a file that is not there, and what the start-time sweep removed.
+type MediaStatusLine struct {
+	Backend    string                 `json:"backend"`
+	Directory  string                 `json:"directory,omitempty"`
+	Storage    []persist.StorageTotal `json:"storage"`
+	MissingNow int64                  `json:"missing_looks_since_start"`
+	LastSweep  *MediaSweep            `json:"last_sweep,omitempty"`
+}
+
+// MediaStatus answers that line. It reads the table rather than a cached number, because an operator
+// asks this question precisely when they do not trust what is remembered.
+func (s *Service) MediaStatus() (MediaStatusLine, error) {
+	status := MediaStatusLine{
+		Backend:    s.content.Name(),
+		Directory:  s.mediaDir,
+		MissingNow: s.mediaMissing.Load(),
+	}
+	if swept := s.mediaSweep.Load(); swept != nil {
+		value := *swept
+		status.LastSweep = &value
+	}
+	totals, err := s.db.MediaRepo.StorageTotals()
+	if err != nil {
+		return status, matrix.ErrInternal(err)
+	}
+	status.Storage = totals
+	return status, nil
+}
+
 func (s *Service) Thumbnail(ctx context.Context, origin, mediaID string, width, height int, method string) ([]byte, string, error) {
 	if origin != s.serverName {
 		// Scaling content this server does not hold would mean pulling the whole original down for
 		// a picture a few kilobytes wide, so the server that has it is asked and its answer is
 		// passed on. A copy already here is scaled here, because the file is on the disk and the
 		// peer is not owed a second look at it.
-		if media, err := s.db.MediaRepo.Get(origin, mediaID); err == nil && len(media.Blob) > 0 {
+		if media, err := s.db.MediaRepo.Get(origin, mediaID); err == nil && s.hasContent(media) {
 			return s.thumbnailOf(media, width, height, method)
 		}
 		return s.RemoteThumbnail(ctx, origin, mediaID, width, height, method)
@@ -229,7 +398,11 @@ func (s *Service) thumbnailOf(media *persist.Media, width, height int, method st
 	if width <= 0 || height <= 0 {
 		return nil, "", matrix.ErrInvalidParam("width and height must be positive")
 	}
-	src, _, err := image.Decode(bytes.NewReader(media.Blob))
+	payload, err := s.content.Bytes(media)
+	if err != nil {
+		return nil, "", matrix.ErrNotFound("no such media id")
+	}
+	src, _, err := image.Decode(bytes.NewReader(payload))
 	if err != nil {
 		return nil, "", matrix.ErrNotFound("media %s has no thumbnail", media.MediaID)
 	}

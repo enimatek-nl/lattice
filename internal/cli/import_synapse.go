@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/enimatek-nl/lattice/internal/mediastore"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/synapseimport"
 )
@@ -60,6 +61,10 @@ func runImportSynapse(inv Invocation) error {
 	mediaSince := fs.String("media-since", "90d", "how far back -media recent reaches, e.g. 30d, 12h, 90m")
 	mediaMax := fs.String("media-max", "0",
 		"the most bytes a run carries, e.g. 500MB or 2GB; 0 means no cap, and what does not fit is named in the report")
+	mediaPath := fs.String("media-path", "",
+		"where THIS server keeps content bytes; empty means a media directory beside -db, which is where the "+
+			"server itself looks. Pass the same value the server runs with, or imported media lands somewhere "+
+			"no request ever reads")
 	historySince := fs.String("history-since", "",
 		"carry the conversation of the imported rooms this far back, e.g. 90d; empty leaves every timeline where it is")
 	yes := fs.Bool("yes", false, "do not ask for confirmation before writing")
@@ -284,6 +289,7 @@ func runImportSynapse(inv Invocation) error {
 		Force:                   *force,
 		ServerNameMatchesSource: takeover,
 		Media:                   media,
+		MediaDir:                resolveImportMediaDir(*mediaPath, s.dbPath),
 		HistorySince:            historyWindow,
 	}
 	results, err := target.Apply(rows)
@@ -869,4 +875,14 @@ func humanBytes(n int64) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
+}
+
+// resolveImportMediaDir answers where this run writes content bytes. The default is the server's own
+// default - a media directory beside the database - because the two only have to agree once, and the
+// way they usually disagree is an operator passing -media-path to one command and not the other.
+func resolveImportMediaDir(flagValue, database string) string {
+	if trimmed := strings.TrimSpace(flagValue); trimmed != "" {
+		return trimmed
+	}
+	return mediastore.DefaultDir(database)
 }

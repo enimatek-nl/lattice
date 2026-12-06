@@ -160,6 +160,11 @@ type Target struct {
 	// Media is the answer about the old server's content store. It belongs to the server rather
 	// than to a person, so it is written by ApplyServerSections, after the accounts.
 	Media MediaSelection
+	// MediaDir is where this server keeps content bytes: a directory writes them there, an empty
+	// value keeps them in the row. It has to be the directory the running server is configured
+	// with, because content written to a path nobody reads is content that was never imported -
+	// which is why the flag defaults to the same place the server's own default points at.
+	MediaDir string
 	// HistorySince is how far back the old server's conversation travels; zero leaves every
 	// timeline where it is, which is what a run did before this section existed.
 	HistorySince time.Duration

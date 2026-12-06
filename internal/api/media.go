@@ -23,19 +23,18 @@ import (
 //	@Router		/_matrix/media/v3/upload [post]
 func (a *App) handleMediaUpload(w http.ResponseWriter, r *http.Request) {
 	userID := auth.GetUserID(r)
-	data, err := a.readUploadBody(r)
-	if err != nil {
-		a.writeError(w, r, err)
-		return
-	}
 	filename := queryValue(r, "filename", "")
 	contentType := r.Header.Get("Content-Type")
 
+	// The body is handed to the service as a reader. An upload used to be read into a slice first,
+	// which made the server's peak memory the size of the largest file a client chose to send and
+	// threw all of it away a moment later; the ceiling is enforced by the copy that stores the bytes.
 	mediaID := r.PathValue("mediaId")
+	var err error
 	if mediaID == "" {
-		mediaID, err = a.svc.UploadMedia(r.Context(), userID, filename, contentType, data)
+		mediaID, err = a.svc.UploadMediaStream(r.Context(), userID, filename, contentType, r.Body)
 	} else {
-		err = a.svc.UploadToReservedMedia(r.Context(), userID, mediaID, filename, contentType, data)
+		err = a.svc.UploadToReservedMediaStream(r.Context(), userID, mediaID, filename, contentType, r.Body)
 	}
 	if err != nil {
 		a.writeError(w, r, err)
@@ -115,11 +114,12 @@ func (a *App) handleMediaCommit(w http.ResponseWriter, r *http.Request) {
 //	@Router		/_matrix/client/v1/media/download/{serverName}/{mediaId} [get]
 //	@Router		/_matrix/media/v3/download/{serverName}/{mediaId} [get]
 func (a *App) handleMediaDownload(w http.ResponseWriter, r *http.Request) {
-	media, err := a.svc.Media(r.Context(), r.PathValue("serverName"), r.PathValue("mediaId"))
+	handle, media, err := a.svc.MediaStream(r.Context(), r.PathValue("serverName"), r.PathValue("mediaId"))
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
+	defer func() { _ = handle.Close() }()
 	if media.ContentType != "" {
 		w.Header().Set("Content-Type", media.ContentType)
 	}
@@ -128,9 +128,11 @@ func (a *App) handleMediaDownload(w http.ResponseWriter, r *http.Request) {
 	if name := downloadName(r.PathValue("fileName"), media.FileName); name != "" {
 		w.Header().Set("Content-Disposition", contentDisposition(name))
 	}
-	w.Header().Set("Content-Length", strconv.FormatInt(int64(len(media.Blob)), 10))
+	w.Header().Set("Content-Length", strconv.FormatInt(media.Size, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(media.Blob)
+	// Streaming rather than writing a loaded slice, so a download of a large file costs a buffer
+	// and not the file.
+	_, _ = io.Copy(w, handle)
 }
 
 // downloadName chooses the name a download is labelled with: the one the requester asked for, or
@@ -192,18 +194,6 @@ func (a *App) handleMediaPreviewURL(w http.ResponseWriter, r *http.Request) {
 }
 
 // readUploadBody reads an upload body, enforcing the configured size limit.
-func (a *App) readUploadBody(r *http.Request) ([]byte, error) {
-	limit := a.svc.MaxUploadSize()
-	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-	if err != nil {
-		return nil, matrix.ErrNotJSON("could not read the upload body")
-	}
-	if int64(len(body)) > limit {
-		return nil, matrix.ErrTooLarge(limit)
-	}
-	return body, nil
-}
-
 // contentDisposition renders a safe Content-Disposition header.
 func contentDisposition(filename string) string {
 	return `inline; filename="` + escapeHeader(filename) + `"`
