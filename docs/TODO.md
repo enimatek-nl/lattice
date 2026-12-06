@@ -8,8 +8,8 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
 
 | | |
 | --- | --- |
-| Live | `Lattice/0.2.45` on `lattice.cybertim.net`, `NRestarts=0`, image revision `3e7a9d4`; the previous image (`0.2.44`) stays on the host as the rollback |
-| `main` | equal to live. v0.2.44 was the discovery fix, v0.2.45 the transport *name*: one SFU announced as `m.livekit` and `livekit`, plus twin routes at MSC4195's old unstable paths (ledger row L7) |
+| Live | `Lattice/0.2.46` on `lattice.cybertim.net`, `NRestarts=0`, image revision `d81694a`; the previous image (`0.2.45`) stays on the host as the rollback |
+| `main` | equal to live. v0.2.44 discovery, v0.2.45 the transport *name* (ledger L7), v0.2.46 the `canPublishData` grant that LiveKit E2EE needs and MSC4195 does not write |
 | Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |

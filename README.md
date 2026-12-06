@@ -24,7 +24,7 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.45` — live on `lattice.cybertim.net` (image revision `3e7a9d4`, `NRestarts=0`). It carries the late-joiner backfill, the `/backfill` `v` fix, the `/send_join` state/chain fix, and a call transport that names its SFU twice so a client from the middle of MSC4195's rename can read it |
+| Version | `Lattice/0.2.46` — live on `lattice.cybertim.net` (image revision `d81694a`, `NRestarts=0`). It carries the late-joiner backfill, the `/backfill` `v` fix, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, and the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot |
 | Shape | one binary, one SQLite database, **44 flags**, no Redis, no Postgres, no workers |
 | Client API | **130 paths** under `/_matrix/client/` (plus the well-known documents) and **10 media paths** |
 | Server-server API | **44 paths** — federation and server keys, registered only with `-federation`; without it those paths answer `M_UNRECOGNIZED`. Plus three operator routes under `/_lattice/` |
