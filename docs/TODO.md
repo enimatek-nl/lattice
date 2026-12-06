@@ -161,6 +161,20 @@ vermoeden laat: de vraag aan een onbereikbare partner kent twee uitgangen (resol
 niets te falen; verzoek mislukt → een `failures`-invoer), en onder belasting lijkt de eerste gekozen.
 Te doen: die twee uitgangen uit elkaar halen en de test de verwachting laten kiezen die hij meet.
 
+**Zelfde familie, nu in CI zelf** (run 47572362950, `tests`-job, commit `d301cdd` — een commit met
+alleen docs): `TestADeviceListChangeTravelsToTheServerThatSharesARoom` verloor regel 337 met
+*“expected a JSON object, got <nil>”*, dus `device_keys` bevatte géén invoer voor `@alice` nadat hs1 was
+afgekoppeld — de peer hield dus **helemaal geen device-list** van haar, terwijl er twee veranderingen
+aangekondigd waren. Lokaal is het niet te reproduceren (5× solo, het hele fed-pakket bij `GOMAXPROCS=2`
+en `=1`, allemaal groen). Wat het verdacht maakt, is onze eigen keuze uit v0.2.35: een weigering kost het
+ephemere deel (`DropEphemeral`) en **er wordt nooit opnieuw aangekondigd** — een peer die tijdens een
+herstart één 400 gaf, houdt een lege cache tot de volgende verandering. De repareer-route die het
+specificatie wel heeft (de ontvanger ziet een gat in `stream_id`s en vraagt `/user/devices/{user}`) kan
+alleen werken als die peer dan bereikbaar is, en die test kapt hem juist af. Te bouwen: een
+*pending-announcement*-set per bestemming — `(bestemming, gebruiker)` die bij een weigering vuil wordt en
+bij de eerstvolgende geslaagde transactie naar die bestemming opnieuw meegaat — zodat “geweigerd” niet
+“vergeten” betekent.
+
 ### Zesde deel, nog een toevoeging — `lattice set-admin`, want het boek had een lezer nodig
 
 `/_lattice/legacy` staat live (v0.2.41, rev `1829e24`): zonder token 401 `M_MISSING_TOKEN`, een
