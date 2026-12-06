@@ -527,3 +527,59 @@ Read back afterwards: container `active`, process owner `enimatek`, `/data` writ
 `/_matrix/client/versions` answering through `127.0.0.1:8010`, no permission errors in the log, and
 `-verify` again **70 questions, 0 not ok, verdict `true`**. `podman-compose config` still reads the
 inventory file and nothing was restarted to find this out.
+
+## 12. Phase B ran: matrix.enimatek.nl answers from Lattice (2026-12-06, from 15:24 UTC)
+
+The operator gave the word from a terminal on the box, so nothing depended on Matrix for the rollback
+path. What happened, in order:
+
+| step | what it did | what was read back |
+| --- | --- | --- |
+| freeze | `podman stop synapse-livekit synapse` | `synapse` Exited(0), `synapse-livekit` Exited(137) |
+| snapshot | database + WAL off the stopped server into `~/switch/homeserver.copy.db`, checkpointed to one file | 272 MB, opened `mode=ro` afterwards |
+| delta | `import-synapse -password verbatim -sessions -force -yes` for @enimatek @weena @max @sophie @pico | per account: identity, password, devices, keys, account data and secrets, push, rooms and state, filters, **live tokens** |
+| check before the flip | carried token against `127.0.0.1:8010` | `whoami` right user; `/sync` joined = Synapse's own count (13 / 5 / 2 / 3 / 5) |
+| flip | `flip-caddy.sh --yes`: port to 8010, the two static `handle /.well-known/matrix/*` blocks out, both paths proxied, Caddy restarted | see below |
+
+**Read back over the public name** — `/_matrix/client/versions` → `Lattice/0.2.46`;
+`/.well-known/matrix/client` → `m.homeserver` + `org.matrix.msc4143.rtc_foci` under both `m.livekit` and
+`livekit`, and **no `livekit_service_url`**; `/.well-known/matrix/server` → `{"m.server":"matrix.enimatek.nl"}`;
+`/_matrix/key/v2/server` → `matrix.enimatek.nl` with `ed25519:3F8d50EQ`. All five accounts authenticate
+with the token their client already had and see the same number of rooms as before.
+
+**Federation, both directions, measured after the flip**
+
+| direction | how it was proved |
+| --- | --- |
+| out | `@enimatek` sent a message and a redaction into `!IVAuQJeyLmmFXHHfUp:cluephone.org` — both returned event ids and the log shows **no** retry, backoff or refusal for that peer |
+| in | a throwaway `@switchprobe1206:lattice.cybertim.net` created a room and invited `@enimatek:matrix.enimatek.nl`; the instance logged `federation: lattice.cybertim.net delivered 1 event(s) in 1 room(s)` and the invite appeared in `@enimatek`'s `/sync` on the new server. The probe account was removed afterwards (`lattice remove-user`); the invite it left can be declined |
+
+**What the flip cost, and what it did not carry**
+
+* Downtime was the window between `podman stop synapse` and Caddy pointing at 8010 — longer than planned
+  because of the two Caddy surprises below, both fixed inside the window.
+* Old media is not carried (4.5 GB): images and files from before the switch do not open.
+* No scrollback before a member's own join in rooms whose history was never on this server; backfill asks
+  peers for the past, so foreign rooms improve as peers answer.
+* `@tokbot` is absent (operator's choice) and comes back on a rollback.
+* One imported pusher was dropped by its own gateway: `push: forgot 1 pusher(s): the push gateway refused
+  the pushkey with a 400: tweaks is of invalid type`.
+
+**Three things that went wrong and are now pinned in the scripts** (docs/FINDINGS.md has the rules)
+
+1. My own substitution used the literal line as a sed pattern, where `*` is a quantifier: it matched
+   nothing, exited 0, and the flip "succeeded" while Caddy still dialled `127.0.0.1:8008` (502 for every
+   client). `flip-caddy.sh` now escapes the star **and asserts afterwards that the wanted line is in the
+   file** — a flip that changed nothing must not look like a flip that worked.
+2. `caddy reload` on this box answers the admin API and does **not** apply the file: the running config
+   kept the old upstream until `podman restart`. So the reload is attempted and the restart is trusted,
+   with `-t 3` because this container ignores SIGTERM for its full ten-second grace period.
+3. `reverse_proxy /_matrix/* /.well-known/matrix/* upstream` is read as one matcher plus **two upstreams**
+   (`dial .well-known: unknown network .well-known`), and with the static `handle` blocks gone the site's
+   own `file_server` answered the well-known with 404. Correct shape: one rule per path, both to 8010.
+
+**Rollback state**: `~/switch/` holds `Caddyfile.bak.20261206T152502Z` (the whole original file: 8008
+**and** the two handle blocks) plus the later partial ones, `homeserver.copy.db`, the phase reports and
+`lattice-enimatek-data-20261206-1605.tar.gz`. `rollback.sh` now picks the newest backup that still
+contains both halves, so it cannot restore Synapse without a well-known. The rule stands: rollback after
+Lattice has written is a repair, and the operator accepts the holes that leaves.
