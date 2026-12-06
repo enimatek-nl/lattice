@@ -32,6 +32,9 @@ type Service struct {
 	// committed is the highest position a sync has been allowed to answer from:
 	// the highest one the database holds rows at. See [Service.committedStreamPos].
 	committed atomic.Uint64
+	// presenceSeen remembers, per account, the last activity this server wrote to storage. It
+	// is the throttle in front of the presence write - see [Service.RecordActivity].
+	presenceSeen sync.Map
 	// maxUploadSize limits media uploads in bytes.
 	maxUploadSize int64
 	// reservationWindow is how long a media id minted by POST /_matrix/media/v3/create

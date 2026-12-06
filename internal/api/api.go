@@ -270,7 +270,18 @@ func (a *App) handle(pattern string, handler http.HandlerFunc) {
 
 // authenticated registers a pattern behind the authentication middleware.
 func (a *App) authenticated(pattern string, handler http.HandlerFunc) {
-	a.handle(pattern, a.auth.Require(handler).ServeHTTP)
+	a.handle(pattern, a.auth.Require(a.noticed(handler)).ServeHTTP)
+}
+
+// noticed records that the account behind a successful token was just there, which is what
+// presence is made of. It runs after authentication - the token is what proves who to mark
+// present - and before the handler, because a client that starts a `/sync` long poll is a client
+// that is there right now.
+func (a *App) noticed(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		a.svc.RecordActivity(auth.GetUserID(r))
+		next(w, r)
+	}
 }
 
 // optionallyAuthenticated registers a pattern that works with or without a

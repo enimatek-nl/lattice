@@ -282,8 +282,20 @@ func (s *Source) counts(account Account) (AccountCounts, error) {
 		*into = count
 		return nil
 	}
-	// profiles is keyed by user_id; an older Synapse may not have the table at all.
-	if err := ask("profiles", "user_id = ?", &counts.Profile); err != nil {
+	// askByUser counts through [Source.countByUser], which reads whichever user column the table
+	// carries and does not assume it holds the MXID.
+	askByUser := func(table string, into *int64) error {
+		count, err := s.countByUser(table, mxid)
+		if err != nil {
+			return err
+		}
+		*into = count
+		return nil
+	}
+	// profiles, keyed by localpart on the schema measured here and by MXID on others - see
+	// [Source.UserPredicate]. Counting it by MXID reported 0 for accounts that had a name,
+	// which is the report agreeing with the importer's own mistake.
+	if err := askByUser("profiles", &counts.Profile); err != nil {
 		return counts, err
 	}
 	if err := ask("user_threepids", "user_id = ?", &counts.Threepids); err != nil {

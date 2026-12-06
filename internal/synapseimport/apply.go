@@ -115,10 +115,12 @@ func (s *Source) AccountRow(mxid string) (AccountRow, error) {
 	row.Admin, row.Deactivated, row.Guest = admin.Int64 != 0, deactivated.Int64 != 0, guest.Int64 != 0
 	row.CreatedMS = created.Int64 * 1000 // users.creation_ts counts seconds, everything else here counts milliseconds
 
-	if err := s.db.QueryRow(`select displayname, avatar_url from profiles where user_id = ?`, mxid).
-		Scan(&row.DisplayName, &row.AvatarURL); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return row, fmt.Errorf("reading the profile of %s: %w", mxid, explainOpen(err))
+	// The name and the avatar, from whichever column this source names the account with.
+	displayname, avatar, err := s.profileOf(mxid)
+	if err != nil {
+		return row, err
 	}
+	row.DisplayName, row.AvatarURL = displayname, avatar
 
 	if ok, err := s.TableExists("erased_users"); err != nil {
 		return row, err
@@ -458,4 +460,67 @@ func (t *Target) PositionNote() string {
 	}
 	return fmt.Sprintf("stream positions for the imported rows start at %d, above the %d this database had: the source published device-list positions up to %d under this same domain, and a peer that cached one of those files a lower number as stale and never asks again. Let this server start after the import, so its own counter begins above them.",
 		t.raisedTo+1, t.raisedFrom, t.raisedTo)
+}
+
+// profileOf reads an account's display name and avatar from a source's `profiles` table,
+// whichever way that table names the account.
+//
+// The table is the reason this is a function and not one query. Schema 95, measured on a live
+// source on 2026-12-06, keys `user_id` by the **localpart** and carries the MXID in
+// `full_user_id`:
+//
+//	user_id='enimatek'  full_user_id='@enimatek:matrix.enimatek.nl'  displayname='cybertim'
+//
+// A single `where user_id = <mxid>` matched no row and reported no error, so every imported
+// account arrived nameless and the operator's Element showed nothing where a name belongs -
+// while a bot in a federated room, asking over `/_matrix/federation/v1/query/profile`, got an
+// empty display name and could not resolve the user it was addressing at all.
+//
+// The fullest spelling is tried first, and a row found by localpart alone is accepted only when
+// it does not name a different account: one Synapse can serve several domains, and a localpart
+// identifies a person only within one of them.
+func (s *Source) profileOf(mxid string) (displayname, avatar string, err error) {
+	ok, err := s.TableExists("profiles")
+	if err != nil || !ok {
+		return "", "", err
+	}
+	columns, err := s.Columns("profiles")
+	if err != nil || len(columns) == 0 {
+		return "", "", err
+	}
+	const selected = `displayname, avatar_url, `
+	scans := func(clause string, args ...any) (bool, error) {
+		var name, pic, keyedBy sql.NullString
+		q := `select ` + selected + `coalesce(full_user_id, '') from profiles where ` + clause
+		if !hasString(columns, "full_user_id") {
+			q = `select ` + selected + `'' from profiles where ` + clause
+		}
+		if err := s.db.QueryRow(q, args...).Scan(&name, &pic, &keyedBy); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			return false, fmt.Errorf("reading the profile of %s from %s: %w", mxid, s.path, explainOpen(err))
+		}
+		if keyedBy.String != "" && keyedBy.String != mxid {
+			// Another domain's account with the same local part.
+			return false, nil
+		}
+		displayname, avatar = name.String, pic.String
+		return true, nil
+	}
+	localpart := LocalpartOf(mxid)
+	if hasString(columns, "full_user_id") {
+		if found, err := scans(`"full_user_id" = ? or "user_id" = ?`, mxid, mxid); err != nil || found {
+			return displayname, avatar, err
+		}
+	}
+	for _, column := range []string{"user_id", "user_name"} {
+		if hasString(columns, column) {
+			if _, err := scans(`"`+column+`" = ?`, localpart); err != nil {
+				return "", "", err
+			}
+			return displayname, avatar, nil
+		}
+	}
+	return "", "", nil
 }

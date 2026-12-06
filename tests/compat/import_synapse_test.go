@@ -2074,3 +2074,54 @@ func gjsonBytes(raw json.RawMessage, field string) json.RawMessage {
 	}
 	return object[field]
 }
+
+// TestImportSynapseCarriesTheProfileUnderEitherSpelling is about the name a room shows.
+//
+// A real Synapse (schema 95, measured on the source this feature was built against) keys its
+// `profiles` table by the **localpart** and keeps the MXID in `full_user_id`. The importer read
+// `where user_id = <mxid>`, which matches no row and raises no error: accounts arrived without a
+// name, and `GET /profile` answered `{}`. The consequence was not cosmetic - a bot in a federated
+// room resolving a mention over `/_matrix/federation/v1/query/profile` received an empty string
+// and could not identify the person it was talking to. The fixture now writes the measured shape,
+// so this test fails on the old reading instead of agreeing with it.
+func TestImportSynapseCarriesTheProfileUnderEitherSpelling(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "lattice.db")
+	server := NewServerWithDatabase(t, database, api.Config{ServerName: synapseDomain})
+	legacy := fixtures.SynapseUser{
+		Localpart: "carol", PasswordHash: synapseHash(t, "carol-password", ""),
+		DisplayName: "Carol", AvatarURL: "mxc://matrix.test/carol",
+		ProfileSpelling: fixtures.ProfileSpellingKeyedByMXID,
+	}
+	source := takenOverFixture(t, synapseHash(t, takenOverPassword, ""),
+		legacy,
+		fixtures.SynapseUser{Localpart: "dave", PasswordHash: synapseHash(t, "dave-password", "")},
+	)
+
+	out := operator(t, cli.ImportSynapse, "-source", source, "-user", "alice", "-user", "carol", "-user", "dave",
+		"-yes", "-only", "identity", "-db", database, "-server-name", synapseDomain)
+	if !strings.Contains(out, "created") {
+		t.Fatalf("the run did not create the accounts:\n%s", out)
+	}
+
+	// alice: localpart in user_id, MXID in full_user_id. carol: the older shape, MXID in user_id.
+	for _, want := range []struct{ localpart, name, avatar string }{
+		{"alice", "Alice Ajoulade", "mxc://matrix.test/avatar"},
+		{"carol", "Carol", "mxc://matrix.test/carol"},
+	} {
+		profile := server.MustDo(http.MethodGet, "/_matrix/client/v3/profile/@"+want.localpart+":"+synapseDomain,
+			"", nil, http.StatusOK)
+		if got := profile.Body["displayname"]; got != want.name {
+			t.Errorf("%s: displayname = %v, want %q (%s)", want.localpart, got, want.name, profile.Raw)
+		}
+		if got := profile.Body["avatar_url"]; got != want.avatar {
+			t.Errorf("%s: avatar_url = %v, want %q (%s)", want.localpart, got, want.avatar, profile.Raw)
+		}
+	}
+
+	// An account with no profile row stays without one: the importer invents nothing, and a name
+	// it made up would be shown to everyone in every room the account speaks in.
+	quiet := server.MustDo(http.MethodGet, "/_matrix/client/v3/profile/@dave:"+synapseDomain, "", nil, http.StatusOK)
+	if _, found := quiet.Body["displayname"]; found {
+		t.Errorf("dave got a display name out of nothing: %s", quiet.Raw)
+	}
+}

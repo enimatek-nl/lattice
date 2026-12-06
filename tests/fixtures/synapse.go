@@ -47,6 +47,10 @@ type Synapse struct {
 }
 
 // SynapseUser is one account, described by the rows around it.
+// ProfileSpellingKeyedByMXID is the older profiles spelling: user_id holds the MXID and there
+// is no full_user_id value. Set SynapseUser.ProfileSpelling to it.
+const ProfileSpellingKeyedByMXID = "keyed-by-mxid"
+
 type SynapseUser struct {
 	Localpart    string
 	PasswordHash string
@@ -70,6 +74,9 @@ type SynapseUser struct {
 	// over it, which is how a mangled import looks: an object that parses, and that no client
 	// will accept.
 	TamperDeviceKey bool
+	// ProfileSpelling chooses how `profiles` names this account, because Synapse has disagreed
+	// with itself about that. Empty is the shape a current server holds.
+	ProfileSpelling string
 
 	Devices        int
 	DeviceKeys     int
@@ -265,9 +272,23 @@ func buildUser(db *sql.DB, skip map[string]bool, domain string, user SynapseUser
 		values (?, ?, ?, ?, ?, ?, ?)`, mxid, user.PasswordHash, user.CreatedMS, admin, deactivated, guest, userType); err != nil {
 		return err
 	}
-	if err := insert("profiles", `insert into profiles (user_id, displayname, avatar_url) values (?, ?, ?)`,
-		mxid, user.DisplayName, user.AvatarURL); err != nil {
-		return err
+	switch user.ProfileSpelling {
+	case ProfileSpellingKeyedByMXID:
+		// The older installation: no full_user_id, and the MXID in user_id.
+		if err := insert("profiles",
+			`insert into profiles (user_id, displayname, avatar_url) values (?, ?, ?)`,
+			mxid, user.DisplayName, user.AvatarURL); err != nil {
+			return err
+		}
+	default:
+		// The shape measured on a live schema-95 source: localpart in user_id, MXID in
+		// full_user_id. Writing the MXID into user_id here would let an importer that only
+		// reads user_id pass every test while finding nothing on a real server.
+		if err := insert("profiles",
+			`insert into profiles (user_id, displayname, avatar_url, full_user_id) values (?, ?, ?, ?)`,
+			user.Localpart, user.DisplayName, user.AvatarURL, mxid); err != nil {
+			return err
+		}
 	}
 
 	// The account's devices, from the key ring when the test gave it real key material and from
@@ -605,7 +626,12 @@ var synapseSchema = []statement{
 		consent_version text, shadow_banned boolean)`},
 	{"schema_version", `create table schema_version (version bigint, upgraded boolean)`},
 	{"stream_positions", `create table stream_positions (stream_name text, instance_name text, %COLUMN% bigint)`},
-	{"profiles", `create table profiles (user_id text primary key, displayname text, avatar_url text)`},
+	// `profiles` is the table that changed shape when Synapse moved from localpart keys to MXIDs:
+	// a current installation keeps the localpart in user_id and the MXID in full_user_id, an
+	// upgraded one may have left full_user_id empty for rows it never rewrote. The importer has
+	// to read all three, so the fixture writes all three (see SynapseUser.ProfileSpelling).
+	{"profiles", `create table profiles (user_id text primary key, displayname text, avatar_url text,
+		full_user_id text)`},
 	{"devices", `create table devices (
 		user_id text, device_id text, display_name text, last_seen bigint, ip text, user_agent text,
 		hidden boolean default false, primary key (user_id, device_id))`},

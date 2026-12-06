@@ -238,16 +238,63 @@ func (s *Source) CountWhere(table, predicate string, args ...any) (int64, error)
 // tables take user_id while pushers and the push tables take user_name, and a source that
 // words it differently is not a reason to report nothing to the operator.
 func (s *Source) countByUser(table, mxid string) (int64, error) {
+	clause, args, err := s.UserPredicate(table, mxid)
+	if err != nil || clause == "" {
+		return 0, err
+	}
+	return s.CountWhere(table, clause, args...)
+}
+
+// UserPredicate builds the WHERE clause that names one account in a table, under whichever
+// of Synapse's spellings that table actually carries. It answers an empty clause when the
+// table holds no user column at all, which is a caller's "there is nothing here", not an error.
+//
+// The order is deliberate, and a silent data loss is the reason for it. `profiles` on schema 95
+// keys `user_id` by the **localpart** and keeps the MXID in `full_user_id`:
+//
+//	user_id='enimatek'  full_user_id='@enimatek:matrix.enimatek.nl'  displayname='cybertim'
+//
+// Reading it by MXID alone matched nothing and reported nothing - which is how every imported
+// account arrived nameless, a bot in a federated room read the mention as an empty string, and
+// the report the importer printed agreed with the bug because it counted the same way. So:
+//
+//   - a table with `full_user_id` is read by that, with `user_id = <mxid>` beside it for the
+//     rows an upgraded installation left behind;
+//   - only a table that has no full column at all is read by the localpart too, because a
+//     localpart identifies an account within one domain and a single Synapse can serve several.
+func (s *Source) UserPredicate(table, mxid string) (string, []any, error) {
 	columns, err := s.Columns(table)
 	if err != nil || len(columns) == 0 {
-		return 0, err
+		return "", nil, err
+	}
+	localpart := mxid
+	if at := strings.Index(localpart, ":"); at > 0 {
+		localpart = strings.TrimPrefix(localpart[:at], "@")
+	}
+	if hasString(columns, "full_user_id") {
+		if hasString(columns, "user_id") {
+			// The full spelling, the MXID in the old column, and the localpart an upgraded
+			// installation never rewrote. Reading profiles with the first two matched nothing on
+			// the schema measured here, which is how accounts arrived without a name.
+			return `("full_user_id" = ? or "user_id" = ? or "user_id" = ?)`, []any{mxid, mxid, localpart}, nil
+		}
+		return `("full_user_id" = ? or "full_user_id" = ?)`, []any{mxid, localpart}, nil
 	}
 	for _, column := range []string{"user_id", "user_name"} {
 		if hasString(columns, column) {
-			return s.CountWhere(table, `"`+column+`" = ?`, mxid)
+			return `("` + column + `" = ? or "` + column + `" = ?)`, []any{mxid, localpart}, nil
 		}
 	}
-	return 0, nil
+	return "", nil, nil
+}
+
+// LocalpartOf returns the local part of a Matrix user ID, the way a table keyed by localpart
+// would hold it.
+func LocalpartOf(mxid string) string {
+	if at := strings.Index(mxid, ":"); at > 0 {
+		return strings.TrimPrefix(mxid[:at], "@")
+	}
+	return strings.TrimPrefix(mxid, "@")
 }
 
 // MaxInt64 returns the highest value of a numeric column, and whether the table and the

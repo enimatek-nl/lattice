@@ -327,23 +327,14 @@ func (s *Service) Presence(ctx context.Context, targetUserID, requester string) 
 	record, err := s.db.PresenceRepo.Get(targetUserID)
 	if err != nil {
 		if persist.IsNotFound(err) {
-			return matrix.Object{
-				"presence":         "offline",
-				"last_active_ago":  0,
-				"currently_active": false,
-			}, nil
+			// An account that has never been seen and never said anything. [PresenceAnswer]
+			// decides what that means, rather than this branch inventing a second answer.
+			record = nil
+		} else {
+			return nil, matrix.ErrInternal(err)
 		}
-		return nil, matrix.ErrInternal(err)
 	}
-	out := matrix.Object{
-		"presence":         record.Presence,
-		"last_active_ago":  s.NowMS() - record.SentTS,
-		"currently_active": record.CurrentlyActive,
-	}
-	if record.StatusMsg != "" {
-		out["status_msg"] = record.StatusMsg
-	}
-	return out, nil
+	return PresenceAnswer(record, s.NowMS()), nil
 }
 
 // NotificationEntry is one row of the /notifications list.
