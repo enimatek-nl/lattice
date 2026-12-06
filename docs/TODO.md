@@ -157,6 +157,12 @@ release tag goes in — and none of those are code.
 * [ ] **RT-4 — The M1 gate**: two accounts, two browsers, a real call, measured — the
       session-long soak (30 minutes) has never been done since the reconcile fix.
 
+* [ ] **RT-11 — Restart pi-courier on the box that runs it** (it is not on vaulteq.com: no unit, no
+      container, nothing in `~/iac`). It synced as @pico with a Synapse position and met the refusal
+      v0.2.47 removed; a client that exits on that error stays exited until somebody starts it again.
+      *Proof:* a message sent to it is answered, and `podman logs lattice-enimatek` shows no further
+      `a batch token from another server arrived` line naming that device.
+
 * [x] **RT-5 — What the operator's Element Web speaks, answered by measurement.** Publishing the
       well-known `rtc_foci` did not fix it, and the reason was not the door but the **name**: their
       build asks for a transport of type `livekit` and our answer said only `m.livekit`, which
