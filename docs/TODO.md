@@ -17,7 +17,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.50` on both instances**, `NRestarts=0`, image revision `2069d688`. The previous image (`0.2.49`) stays on the host as the rollback. Carried since: names and avatars of imported accounts, presence from activity, a room that predates slot events can call again (ledger L9) |
+| Live | **`Lattice/0.2.50` on both instances**, `NRestarts=0`. **v0.2.51** (`5c687b9`) is cut next and carries the push fixes: `tweaks` as the object a gateway accepts, and no more deleting a pusher over a 400 about our own body |
 | `main` | nothing unreleased |
 | `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13 |
 | Own tests | **506**, 2 skipped on purpose (the MSC3023 expectations) |
@@ -102,6 +102,15 @@ release tag goes in — and none of those are code.
 
 ## Receipts, reads and notifications
 
+* [ ] **PU-1 - Push notifications arrive after the switch.** Proof: `@enimatek` and `@weena` each get
+      one on a DM. Two defects stood in the way and both are fixed on main (`5c687b9`): the notify body
+      sent `tweaks` as the push-rule action list, which the real gateway answers with
+      `400 tweaks is of invalid type` (measured against `https://matrix.org/_matrix/push/v1/notify`), and
+      a 400 was read as "this pushkey is dead", so attempts deleted the registrations they depended on.
+      Their pushers are therefore gone from this server and must be brought back:
+      `lattice import-synapse … -only push -force`, or let the app register again. Then read the
+      gateway's answer in the log — every path that forgets a pusher now names itself.
+
 * [ ] **NT-1 — `TestThreadedReceipts`** — the one threaded-receipt name Complement holds
       red; the MSC4102 in-sync name is green.
 * [ ] **NT-2 — MSC4306/4308 thread subscriptions**, with the `postcontent` push-rule kind.
@@ -142,6 +151,14 @@ release tag goes in — and none of those are code.
       our own two-server cluster.
 
 ## Calls (MatrixRTC)
+
+* [ ] **RT-13 - Calls are unstable: "livekit InternalError", both sides on "waiting for media" after a
+      while.** Measured 2026-12-06, and the findings point away from Lattice: zero removals by us in the
+      log, the standalone JWT service is no longer running (so it stopped fighting us for the same SFU
+      room), and every participant connects `udp` directly — a phone on Wi-Fi or a NAT that breaks later
+      has no relay (RT-10). Also `webhook.urls` is still unset, so a token is never revoked early and a
+      stale participant can hold a seat. Proof wanted: LiveKit's own SFU log lines during a failing call,
+      plus the same call with TURN enabled.
 
 * [ ] **RT-1 — Read MSC4354 stickiness on `/state` too** (Synapse reads it there; Element
       writes `m.call.member` on `/state`). *Proof:* a compat test that sets stickiness via
