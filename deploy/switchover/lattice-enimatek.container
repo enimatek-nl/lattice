@@ -1,0 +1,39 @@
+[Unit]
+Description=Lattice homeserver for matrix.enimatek.nl
+Documentation=https://github.com/enimatek-nl/lattice docs/SWITCHOVER.md
+
+# Host networking on purpose, for the reason written in lattice.container: in a container
+# network namespace this machine's own public names resolve back to the container, and a
+# federation push to matrix.enimatek.nl would be retired as delivered without leaving.
+#
+# Port 8010 while Synapse still holds 8008. docs/SWITCHOVER.md phase B changes one line in
+# Caddy to make this instance answer the name; until then nothing points at it, which is
+# what makes the preparation phase unable to break the live server.
+#
+# Secrets are NOT in this file. Everything that must stay private lives in
+# ~/.config/lattice-enimatek.env, mode 600, written by the operator; see
+# lattice-enimatek.env.example next to this file.
+
+[Container]
+Image=ghcr.io/enimatek-nl/lattice:latest
+ContainerName=lattice-enimatek
+Network=host
+Volume=lattice-enimatek-data:/data
+# the read-only copy of Synapse's database, for the import; removable after the switch
+Volume=/home/enimatek/switch:/import:ro
+Environment=LATTICE_ADDR=:8010
+Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
+Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
+Environment=LATTICE_MEDIA=/data/media
+Environment=LATTICE_FEDERATION=1
+Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl
+# accounts arrive by import; nobody signs themselves up here
+Environment=LATTICE_DISABLEREGISTRATION=1
+EnvironmentFile=/home/enimatek/.config/lattice-enimatek.env
+
+[Service]
+Restart=always
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

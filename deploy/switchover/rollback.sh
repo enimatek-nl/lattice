@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Rollback of docs/SWITCHOVER.md phase B: put the name back on Synapse.
+#
+#   ./rollback.sh
+#
+# Inside the switch window this is three commands and the downtime is the only cost:
+# nothing was written by Lattice, Synapse's database and volumes are untouched, and its
+# signing key never left the box.
+#
+# After Lattice has written, the same commands still bring Synapse back, and the holes that
+# follows from are accepted by the operator (2026-12-06): events Lattice sent live with the
+# peers and never reach Synapse's own view of those rooms. Rooms keep working because peers
+# keep sending new events. What is not recovered is the scrollback of that window, so keep
+# the lattice-enimatek container, its volume and $DIR until you are done deciding.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DIR=${DIR:-"$HOME/switch"}
+CADDYFILE=${CADDYFILE:-"$HOME/iac/caddy/Caddyfile"}
+WELLKNOWN=${WELLKNOWN:-"$HOME/iac/caddy/well-known-client.json"}
+CONTAINER=${CONTAINER:-lattice-enimatek}
+DOMAIN=${DOMAIN:-matrix.enimatek.nl}
+PORT=${PORT:-8010}
+
+echo "== 1. stop the instance that answers for the domain"
+systemctl --user stop "$CONTAINER".service || true
+
+echo "== 2. put the two Caddy files back - newest backup first, otherwise edit the port"
+if CADDY_BAK=$(ls -1t "$DIR"/Caddyfile.bak.* 2>/dev/null | head -1) && [[ -n "$CADDY_BAK" ]]; then
+	cp "$CADDY_BAK" "$CADDYFILE"
+	echo "   restored $CADDYFILE from $CADDY_BAK"
+else
+	sed -i 's#reverse_proxy /_matrix/\* 127.0.0.1:'"$PORT"'#reverse_proxy /_matrix/* 127.0.0.1:8008#' "$CADDYFILE"
+	echo "   no Caddyfile backup found; set the port back to 8008 in place"
+fi
+if KN_BAK=$(ls -1t "$DIR"/well-known-client.json.bak.* 2>/dev/null | head -1) && [[ -n "$KN_BAK" ]]; then
+	cp "$KN_BAK" "$WELLKNOWN"
+	echo "   restored $WELLKNOWN from $KN_BAK"
+fi
+
+echo "== 3. reload and start Synapse again"
+podman exec caddy caddy reload --config /etc/caddy/Caddyfile
+podman start synapse synapse-livekit
+sleep 3
+
+echo "== 4. read it back"
+curl -fsS "https://$DOMAIN/_matrix/client/versions" >/dev/null &&
+	echo "   $DOMAIN answers again (from Synapse on :8008)"
+echo
+echo "The lattice-enimatek volume still holds the imported accounts: to try again, run"
+echo "phase-a.sh --write against it (or delete the volume once you are sure you will not)."

@@ -5,6 +5,10 @@ A runbook for replacing the Synapse (and the `jwt.matrix.enimatek.nl` JWT servic
 `@enimatek`, `@weena`, `@max`, `@sophie`, `@pico` - same user ids, same passwords, same devices,
 same keys, same rooms - and rolling back with one line of Caddy if anything is wrong.
 
+The same steps exist as files - quadlet unit, env shape, the new well-known, the account list and the
+three scripts - in [`deploy/switchover/`](../deploy/switchover/README.md); this document is why they
+run in that order.
+
 It is written against measurements taken on the host on 2026-12-06, so the numbers below are the
 thing you are switching, not an idea of it. Read section 1 and 6 before anything else: 6 is the list
 of questions only you can answer, and the answers change the commands.
@@ -139,7 +143,7 @@ podman exec lattice-enimatek lattice import-synapse \
 ```
 
 Read the drop report before writing: it names every field it will leave behind and why. `-user`
-takes a bare localpart, so the five named accounts only; add `-user tokbot` if Q1 says so.
+takes a bare localpart, so the five named accounts only - `@tokbot` is out per Q1.
 
 **A4 - the write, into the shadow database.**
 
@@ -214,11 +218,11 @@ podman exec lattice-enimatek chown -R 1000:1000 /import 2>/dev/null || true
 # 3. the delta, idempotent: existing accounts are updated with -force
 podman exec lattice-enimatek lattice import-synapse \
   -source /import/homeserver.copy.db -db /data/lattice.db \
-  -user enimatek -user weena -user max -user sophie -user pico -user tokbot \
+  -user enimatek -user weena -user max -user sophie -user pico \
   -server-name matrix.enimatek.nl -password verbatim -sessions -force -yes
 ```
 
-(`-user tokbot` only if Q1 says so.)
+`@tokbot` is not in the list (Q1: it does not move); `-sessions` is (Q2: open clients stay signed in).
 
 ```bash
 # 4. same server still running the old signing keys - never start two servers with the same name.
@@ -308,7 +312,37 @@ the ones Lattice published. Expect unreadable messages in the affected rooms. So
 (three services Lattice does not replace), Synapse's `/data` volumes, and `lattice` (the
 lattice.cybertim.net instance).
 
-## 6. Questions to answer before doing it
+## 6. Questions - three answered on 2026-12-06, three left
+
+* **Q1 - ANSWERED: `@tokbot` does not move.** `deploy/switchover/accounts.txt` holds the five. The
+  consequence, said once rather than discovered later: while Synapse is stopped `@tokbot` simply is
+  not there, and it returns on a rollback because its account never left the source database. Rooms
+  imported for the five still carry its `m.room.member` row as part of the room's state - that is what
+  was true at import time - but nothing can speak as it here, so a room that depends on it should have
+  it re-invited elsewhere or run somewhere that holds the account.
+* **Q2 - ANSWERED: `-sessions` yes.** Every access token in the source becomes a live session on
+  Lattice, so a client open when the name flips stays signed in. That is what makes the switch quiet,
+  and the price is a set of credentials now valid here. Each person can see and end their own sessions
+  in Element (Settings &rarr; Security &rarr; Sessions); an operator-side view of the sessions this
+  server holds is not built yet, so do not assume you can audit the carried tokens from the host -
+  TODO carries it as "an operator view of sessions", worth building before a takeover like this.
+* **Rollback holes - ANSWERED: accepted.** The operator decided (2026-12-06) that the holes described
+  in 5.2 are an acceptable price for rolling back late. That is a judgement about the window, not a
+  licence in it: the flip still happens with Synapse frozen, and the advice still stands that nothing
+  you would hate to lose goes out in the first thirty minutes.
+
+Still open; both change commands, neither changes the shape of the plan:
+
+* **Q3 - how long Synapse stays stopped-but-present.** Suggested seven days: long enough for "did
+  something break in a room I only visit on Mondays?", short enough that nobody forgets it is there.
+* **Q4 - the 4.5 GB of media.** Suggested: leave `media_store` where it is, accept that old `mxc://`
+  links stop loading, and queue the feature that would read a Synapse media store through - Lattice
+  has no media importer because the ids inside those URLs would have to be re-issued.
+* **Q5 - which Lattice tag goes in.** v0.2.46 is live for `lattice.cybertim.net`; the seat fix needs
+  **v0.2.47**. Do the switch on a released tag and write the number here when it is picked.
+
+The original wording of the answered ones stays, because the reasoning is what a reader needs if an
+answer ever changes:
 
 * **Q1 - `@tokbot`: in or out?** It is an ordinary account (`appservice_id` null), so it imports like
   the rest - but if something drives it with an access token, it only works after the switch with
