@@ -4,6 +4,61 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## An mxc id is a name, not a location, and the old server\u2019s media table disagrees with its own disk (measured 2026-12-06)
+
+The importer used to leave content behind on the reasoning that "re-uploading changes MXC ids". That is
+true of re-uploading and was never true of importing: a reference is `mxc://<server>/<media id>`, a
+takeover keeps the server part, so writing the bytes into Lattice **under the id Synapse gave them**
+makes every `mxc://` inside the imported state resolve again. Nothing is rewritten because nothing was
+renamed. What the source measured once the walk existed:
+
+* **The layout is a split of the id, not a random tree.** `media_store/local_content/<id[0:2]>/<id[2:4]>/<id[4:]>`:
+  `…/ki/eK/cyYWlTAiOoGbwCGSGUnO`, and the avatar `FVgrKYOVRXxSmTkJrQbKHmsT` sits at
+  `FV/gr/KYOVRXxSmTkJrQbKHmsT`. So a media id is the path relative to `local_content` with its
+  separators taken out - which is how the reader derives names rather than guessing a scheme per version.
+* **The table mixes two kinds of content.** Of 3 371 rows, 3 345 are this server\u2019s own uploads and
+  26 have `url_cache` set: previews Synapse fetched for somebody else\u2019s link, stored dated by the day
+  they were fetched (`url_cache/2026-12-06/WKqfHPVeVQkeKDWb`) and belonging to the site the link names.
+  Reporting those as lost content tells an operator that pictures are missing when nothing of theirs is,
+  so they get their own reason line.
+* **Rows do not imply bytes.** 1 057 files exist where the table lists 3 345 uploads; the recorded
+  `media_length` totals 1 179 MB and the disk holds 383 MB. So the walk goes **file-first**, joins the
+  row for type and name, and reports a row without a file instead of writing empty content - a media row
+  whose `Size` and `Blob` are both zero is read by the download path as an upload that has not arrived
+  yet, which is a wrong answer about content that was deleted years ago.
+* **Thumbnails are not carried**: 152 MB of them, all derived, and Lattice generates its own.
+  `remote_content` (2.4 GB) and `remote_thumbnail` (1.6 GB) are other servers\u2019 content, which this
+  server may cache on demand but was never entitled to serve as its own.
+* **A stopped Synapse is copied with `cp -a`, not `podman exec`** - the latter answers
+  `can only create exec sessions on running containers`. Copy `homeserver.db`, `-wal` and `-shm`
+  together (`pragma integrity_check` = ok after a clean stop, where the WAL is empty). A *running*
+  Synapse still needs the online-backup API over a `mode=ro` connection; `cp` of a live WAL database is
+  not a snapshot.
+* **The cost of Lattice\u2019s choice is now visible**: content lives in the database, so imported bytes
+  land in `lattice.db` and every backup follows them. `-media-max` exists for that reason, and a dry run
+  prints the byte total before anything moves.
+
+**Measured on the real source with the built sections**: `avatars` picks **43 files / 1.6 MB** (the
+earlier count of "8 objects" asked one account\u2019s state; the build scans the state *and* the account data
+of all five, and 40 of the 43 are PNGs), `recent 90d` picks 608 / 248 MB, `all` picks 1 057 / 380 MB -
+with 2 288 rows saying "its file is gone from the store" and 26 saying "a url_cache preview". One avatar
+the imported state points at has no bytes at all (`YGAVhVETPkNcAkColOkEbpZF`), which the report names
+individually: a grey circle an operator can be told about is better than one discovered in a room.
+
+**The same lesson in timeline form.** A 90-day window on the source is 19 277 events / 26.5 MB across
+the 16 rooms those accounts are in; a year is 62 393 / 61.7 MB, and the entire server history is 83 MB.
+So the reason rooms open empty was never size. The write carried 19 146 events, found 131 already here
+(the state events of the window) and applied 37 redactions. Three rules came out of it:
+
+* History is stored as **ordinary events**, not outliers - `hiddenFromTimeline` filters
+  `not_in_timeline` out of every read, so an event stored the way state is stored can never be shown.
+* After a window is written, `RepairRoomGraphLeaves` runs per room: a leaf is retired only by the write
+  that cites it, so a fill that ends beside the join event leaves a phantom leaf and the next message
+  sent there forks the room.
+* A redaction whose target predates the window destroys nothing here, and the message stays readable.
+  That is counted ("redaction(s) whose event stayed behind") rather than left for somebody to notice in
+  a room.
+
 ## A nameless account is an untraceable one, and presence is not a stored fact (measured 2026-12-06)
 
 Reported from the field after the takeover: `@enimatek:matrix.enimatek.nl` shows **offline** in

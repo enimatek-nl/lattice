@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -156,6 +157,12 @@ type Target struct {
 	// the identity of an account is its MXID and a takeover is the only case where the
 	// source's rows are the same identity as this server's.
 	ServerNameMatchesSource bool
+	// Media is the answer about the old server's content store. It belongs to the server rather
+	// than to a person, so it is written by ApplyServerSections, after the accounts.
+	Media MediaSelection
+	// HistorySince is how far back the old server's conversation travels; zero leaves every
+	// timeline where it is, which is what a run did before this section existed.
+	HistorySince time.Duration
 
 	// streamPos is where this run's positions start and then climb from. Positions are
 	// allocated here rather than through a running service because an import writes to a
@@ -387,7 +394,81 @@ func (t *Target) writes(section string) bool {
 var builtSections = map[string]bool{
 	"identity": true, "password": true, "devices": true, "keys": true,
 	"account": true, "backup": true, "push": true, "filters": true, "sessions": true,
-	"rooms": true,
+	"rooms": true, "media": true, "history": true,
+}
+
+// ImportedRooms lists the rooms the given accounts are members of on this server, which is the
+// scope a timeline window reads: the rooms this run carried a person into, and nothing else. A
+// server-wide window would pull in rooms nobody here is part of.
+func (t *Target) ImportedRooms(mxids []string) ([]string, error) {
+	seen := map[string]bool{}
+	var rooms []string
+	for _, mxid := range mxids {
+		if !strings.HasPrefix(mxid, "@") {
+			continue
+		}
+		list, err := t.DB.MembershipRepo.RoomsFor(mxid, matrix.MembershipJoin)
+		if err != nil {
+			return nil, fmt.Errorf("listing the rooms of %s: %w", mxid, err)
+		}
+		for _, roomID := range list {
+			if !seen[roomID] {
+				seen[roomID] = true
+				rooms = append(rooms, roomID)
+			}
+		}
+	}
+	sort.Strings(rooms)
+	return rooms, nil
+}
+
+// ApplyServerSections writes the two sections that belong to a server rather than to a person:
+// the content store and the conversation of the window. Both run after Apply because both read
+// what the accounts left behind - the state that names the avatars, the membership rows that say
+// which rooms' history is worth carrying.
+//
+// It returns the lines the operator should read: one per section, then every reason something
+// stayed behind. An error is only the whole section failing, never one file or one event.
+func (t *Target) ApplyServerSections(mxids []string) ([]string, error) {
+	var notes []string
+	if t.writes("media") {
+		tally, err := t.ApplyMedia(t.Media)
+		if err != nil {
+			return notes, err
+		}
+		notes = append(notes, tally.describe())
+		for _, note := range tally.Skipped {
+			notes = append(notes, "note: "+note)
+		}
+		for _, problem := range tally.Errors {
+			notes = append(notes, "problem: "+problem)
+		}
+	}
+	if t.writes("history") {
+		if t.HistorySince <= 0 {
+			return notes, fmt.Errorf("the timeline section needs a window: -history-since 90d")
+		}
+		rooms, err := t.ImportedRooms(mxids)
+		if err != nil {
+			return notes, err
+		}
+		if len(rooms) == 0 {
+			notes = append(notes, "timeline: nothing written, no imported account is a member of a room here")
+			return notes, nil
+		}
+		tally, err := t.ApplyHistory(rooms, t.HistorySince)
+		if err != nil {
+			return notes, err
+		}
+		notes = append(notes, tally.describe())
+		for _, note := range tally.Skipped {
+			notes = append(notes, "note: "+note)
+		}
+		for _, problem := range tally.Errors {
+			notes = append(notes, "problem: "+problem)
+		}
+	}
+	return notes, nil
 }
 
 // PendingSections lists the selected sections this build cannot write yet, in the order the

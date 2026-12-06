@@ -225,28 +225,23 @@ release tag goes in — and none of those are code.
 * [ ] **ME-1 — `TestRoomImageRoundtrip`** and **ME-2 — `TestUrlPreview`** (previews come
       after the outbound-URL policy in FE-7, not before).
 * [ ] **ME-3 — `POST /_matrix/media/v1/report`.**
-* [ ] **ME-4 — Carry the media under its own id** (plan: `docs/IMPORT-PLAN.md` M11). Every imported
-      account has an `avatar_url` (measured: `mxc://matrix.enimatek.nl/FVgrKYOVRXxSmTkJrQbKHmsT` for
-      `@enimatek`) and the bytes stayed on Synapse. The id is a name, not a location: a takeover keeps
-      the domain, so the bytes can be written into Lattice's store **with the same media id** and every
-      `mxc://` already in imported events resolves - nothing is rewritten. Measured on the source:
-      `local_media_repository` claims 3 371 rows / 1 190 MB while the disk holds **383 MB**, so the walk
-      goes file-first and reports the row-without-file as an orphan; and the avatars the imported state
-      references are **8 objects, 1.4 MB**, so the visible half is nearly free. Shape:
-      `-media none|avatars|recent|all` with `-media-since` and `-media-max` caps; remote caches (2.4 GB
-      + 1.6 GB thumbnails) and `quarantined_by` rows stay, thumbnails are generated. The cost is stated:
-      content lives in the database, so backups follow what is imported. *Proof:* a sample download
-      byte-equal to the source file with the row's `Content-Type` and `upload_name`; an avatar rendering
-      in a client; a re-run reporting "already here"; the orphan count matching the gap above.
-* [ ] **ME-5 — A window on the timeline** (`docs/IMPORT-PLAN.md` M12). Rooms arrive with state but no
-      timeline, so they open empty. The source says the ask is cheap: 90 days is 20 152 events / 28.6 MB,
-      everything is 85 633 / 83.3 MB. `-history-since 90d` stores them as ordinary timeline events (not
-      outliers - `hiddenFromTimeline` filters those out of every read), seeds positions from this server's
-      own counter, repairs the graph leaves, and notifies nobody. Honest caveat, same as imported state:
-      they carry the old signing key `ed25519:a_tPNY`, so peers dedupe them by id while a peer that never
-      saw them cannot verify - the report counts them. *Proof:* `/messages` pages back past the import
-      moment in an imported room, `/search` finds a carried message, and a peer still accepts a *new*
-      event sent into that room.
+* [x] **ME-4 — Carry the media under its own id** (plan: `docs/IMPORT-PLAN.md` M11; built 2026-12-06).
+      `-media none|avatars|recent|all` with `-media-store`, `-media-since 90d` and `-media-max 500MB`.
+      Bytes are written under the id the old server gave them, so every `mxc://` inside imported state
+      resolves without a rewrite. Measured on the real source: avatars **43 files / 1.6 MB**, `recent 90d`
+      608 / 248 MB, `all` 1 057 / 380 MB, with 2 288 rows whose bytes are gone and 26 `url_cache` previews
+      reported under their own reasons; one referenced avatar has no file and is named individually.
+      *Proved by:* `TestImportSynapseCarriesThePicturesTheRoomsPointAt` (bytes, `Content-Type` and the
+      `mxc://` from the room state all agreeing, and the download endpoint serving them),
+      `TestImportSynapseContentWindowAndCap` (window, cap, dry-run sizing, a wrong store path named).
+* [x] **ME-5 — A window on the timeline** (`docs/IMPORT-PLAN.md` M12; built 2026-12-06).
+      `-history-since 90d` carries the conversation of the rooms this run imports into, as ordinary
+      timeline events, with positions from this server\u2019s own counter, the relation columns filled in,
+      redactions applied and the graph leaves repaired. Measured: 19 146 events into 16 rooms, 131 already
+      here, 37 redacted, 26.5 MB of JSON; a dry run says the same numbers before anything moves.
+      *Proved by:* `TestImportSynapseCarriesTheConversationOfTheWindow` (`/messages` pages back to the
+      carried messages and not past them, and a message sent afterwards still lands on a single leaf) and
+      `TestImportSynapseLeavesTheTimelineAloneByDefault`.
 
 ## Operators and operations
 

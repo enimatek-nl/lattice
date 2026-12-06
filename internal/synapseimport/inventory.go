@@ -48,6 +48,13 @@ var Sections = []Section{
 	// runs because somebody typed -sessions.
 	{Name: "sessions", Summary: "access tokens: live sessions, only with -sessions",
 		Ready: true, OptIn: true},
+	// OptIn like sessions, for a different reason: content is bytes rather than rows, and a run
+	// should not carry a gigabyte because a flag was forgotten. -media says which files, and the
+	// section only names the work.
+	{Name: "media", Summary: "the content the old server holds, under the ids the state already names",
+		Ready: true, OptIn: true},
+	{Name: "history", Summary: "the conversation of the window, as far back as -history-since reaches",
+		Ready: true, OptIn: true},
 	{Name: "receipts", Summary: "read markers and receipts, for rooms this server has"},
 }
 
@@ -148,6 +155,12 @@ type Inventory struct {
 	// DryRun marks a run that reported and wrote nothing, which is what -dry-run promises
 	// and what an operator rerunning a command needs to see before anything else.
 	DryRun bool `json:"dry_run"`
+	// MediaMode and HistoryWindow say what this run carries of the two sections that belong to the
+	// server rather than to a person. They are here because the drop list is printed from this
+	// report, and a line saying "media stays behind" next to `-media all` is a report that cannot
+	// be read. Empty means the run carries neither.
+	MediaMode     string `json:"media_mode,omitempty"`
+	HistoryWindow string `json:"history_window,omitempty"`
 
 	Tables      []TableState     `json:"tables"`
 	Accounts    []AccountDetails `json:"accounts"`
@@ -537,13 +550,26 @@ func (s *Source) drops(inventory *Inventory) []Drop {
 	}
 	// The things that are never in the mapping, named once so that nobody reads the
 	// report as an accident of implementation.
-	drops = append(drops,
-		// The narrow thing, said narrowly. M10 carries room membership and each room's current state, so
-		// claiming to leave "rooms and state" behind contradicts the counts column of the same report -
-		// which is what the first live preparation run showed on 2026-12-06: `rooms 32, room_state_events
-		// 244` for @enimatek next to a drop line that said rooms were not coming.
-		Drop{What: "message history (the timeline of events)", Reason: "a room's past is not an attribute of a user; what was written before the join comes from the peers that still hold it, asked for when somebody scrolls back"},
-		Drop{What: "media (local_media_repository and its files)", Reason: "MXC ids belong to the server that issued them"},
+	// The narrow thing, said narrowly. M10 carries room membership and each room's current state, so
+	// claiming to leave "rooms and state" behind contradicts the counts column of the same report -
+	// which is what the first live preparation run showed on 2026-12-06: `rooms 32, room_state_events
+	// 244` for @enimatek next to a drop line that said rooms were not coming. M11 and M12 taught the
+	// same lesson a second time: these two lines have to describe the run that prints them, because a
+	// report that says media stays behind next to a `-media all` run is the report an operator cannot
+	// use to decide anything.
+	history := Drop{What: "message history (the timeline of events)",
+		Reason: "a room's past is not an attribute of a user; what was written before the join comes from the peers that still hold it, asked for when somebody scrolls back"}
+	if inventory.HistoryWindow != "" {
+		history.What = "message history older than the window this run carries"
+		history.Reason = "the window ends somewhere; what lies before it stays with the old server, and a late joiner's scroll back still ends at what this server holds"
+	}
+	media := Drop{What: "media (local_media_repository and its files)",
+		Reason: "MXC ids belong to the server that issued them"}
+	if mode := inventory.MediaMode; mode != "" && mode != string(MediaNone) {
+		media.What = fmt.Sprintf("media outside the %s selection", mode)
+		media.Reason = "content is picked by the selection, and an mxc URI outside it keeps naming the old server - which is why an empty selection is not a safe default for a takeover"
+	}
+	drops = append(drops, history, media,
 		Drop{What: "private Olm and cross-signing keys", Reason: "they live in client storage and in SSSS ciphertext, not in any database"},
 	)
 	return drops

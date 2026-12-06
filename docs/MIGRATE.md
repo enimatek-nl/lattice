@@ -131,14 +131,79 @@ The sections so far write the person's own data. Which channels they are in is a
   `@peer:other.example` is in the room has nobody to push to, and a channel where nothing arrives is
   worse than an empty one.
 
-What does not come is the room's history, and the person will find it by scrolling up: a migrated room
-shows its new messages and stops there. Say it before the cutover (section 9), because that discovery
-is otherwise blamed on the move rather than on the open item it is.
+What does not come by default is the room's **history**: without `-history-since` a migrated room shows
+its new messages and stops where the import began. That is a flag away (section 4b), and the window's size
+is knowable in advance — `-dry-run` says how many events and how many megabytes. Say what you chose before
+the cutover (section 9), because a person discovering an empty scroll-back blames the move, not the flag
+you did not pass.
 
 The first request a carried client makes is worth understanding too, because it looks like a failure and
 is not. A client that was never logged out sends the position it synced at on the old server, which this
 server cannot read. The answer is `M_UNKNOWN_POS`, and the client reacts by throwing the token away and
 syncing from the start: one extra full sync, after which the positions are this server's own.
+
+## 4b. Content and the conversation
+
+Two sections belong to the server rather than to a person, so they run after the accounts and are chosen
+by their own flags. Both are opt-in because each can carry a great deal more than a migration of rows.
+
+**Content.** A media reference is `mxc://<server>/<media id>`, and a takeover keeps the server part, so
+the bytes can be written **under the id Synapse gave them**. Nothing is rewritten and nothing is renamed:
+every `mxc://` inside the imported state, in room avatars and in account data resolves on this server
+afterwards.
+
+```sh
+lattice import-synapse -source /tmp/homeserver-copy.db -db /var/lib/lattice/lattice.db \
+  -server-name matrix.example.org -user alice -yes \
+  -media avatars -media-store /opt/storage/synapse/media_store
+```
+
+| `-media` | what it takes | measured on a real source (3 345 own uploads, 1 057 files, 383 MB on disk) |
+| --- | --- | --- |
+| `avatars` | only what the imported state and account data point at | **43 files, 1.6 MB** |
+| `recent` | the `-media-since` window, plus every avatar whatever its age | 90 days: 608 files, 248 MB |
+| `all` | the whole `local_content` tree | 1 057 files, 380 MB |
+| `none` | nothing (the default) | — |
+
+Read the dry run before the write: it prints how many of how many files would travel, the byte total, and
+one line per reason something stayed behind. Four of those reasons are worth knowing in advance:
+
+* **`its file is gone from the store`** — Synapse's table claimed 3 345 uploads where its disk held 1 057
+  files (1 179 MB recorded, 383 MB present). The walk goes file-first and reports a row with no file
+  rather than writing empty content. If an avatar the state points at is among them, the run names it.
+* **`a url_cache preview, which belongs to the site the link names`** — 26 rows are previews Synapse
+  fetched for somebody else's link. Not your content, not carried.
+* **quarantined content** never travels; an admin said do not serve it.
+* **thumbnails and remote caches** (152 MB and 4 GB on that box) stay: this server generates its own
+  thumbnails and caches other servers' content on demand.
+
+The cost is Lattice's own: content lives **in the database**, so imported bytes land in `lattice.db` and
+every backup follows them. `-media-max 500MB` bounds the run, and files are taken newest first so a cap
+keeps what a person is most likely to open.
+
+**The conversation.**
+
+```sh
+lattice import-synapse … -history-since 90d
+```
+
+This carries the messages of the rooms the run imported into, as ordinary timeline events, from the
+source's `events` and `event_json`. Positions come from this server's own counter, redactions in the window
+are applied, edits and thread relations keep what they point at, and the graph ends are repaired so that
+the next message sent there attaches to one place instead of forking the room. Nothing is notified: history
+is not an event that just happened.
+
+Sizes on the same source, over the 16 rooms five accounts share: 30 days is 9 215 events / 18.5 MB, 90 days
+19 277 / 26.5 MB, a year 62 393 / 61.7 MB, everything 85 633 / 83 MB. So the reason rooms open empty was
+never size.
+
+Two honest limits. A redaction whose target predates the window destroys nothing here, and the run counts
+those (`redaction(s) whose event stayed behind`): the older copy stays readable on this server, and the cure
+is a wider window. And imported events keep the **old server's signing key** — see section 9.
+
+`-verify` does not yet answer questions about content or the window: it compares the sections that are per
+account. The report lines of the run itself, and the counts in the database afterwards
+(`select count(*), sum(size) from media`), are what to check for now.
 
 ## 5. Check both sides with `-verify`
 
@@ -245,19 +310,20 @@ Nothing in the import re-signs anything, so there is no half-written signature t
 
 Say these before the migration, not after:
 
-* **Room history — but not the rooms.** The channels come with the person, and so does talking in
-  them; what is absent is what happened before the move. Scrolling up in a migrated room reaches an
-  empty room until this server can ask a peer for a room's past (queued in [TODO.md](TODO.md)). New
-  messages arrive and go out, because the membership and the state — including the power levels this
-  server authorises against — are here.
+* **Room history, unless `-history-since` carried a window of it** (section 4b). The channels come with
+  the person, and so does talking in them; what is absent is whatever the window did not reach. Beyond the
+  window there is still the peer route — this server asks another server for a room's past when somebody
+  scrolls into it — but a room's past on the *old* server is only here if the window said so.
 * **The old server's signing key.** The imported state events carry signatures from the key in the
   Synapse's `signing.key`, which does not travel and should not. Peers that already hold those events —
   which is every current member's server — know them by id and do not re-verify, so existing rooms
   carry on. A peer that never saw them will reject them, which is one more reason the old server is
   stopped rather than deleted, and its `signing.key` kept somewhere findable.
-* **Media.** Images, files and avatars live in the Synapse's `media_store`, and their MXC IDs name
-  that server. Re-uploading changes the IDs, which means rewriting events, so the old media stays
-  where it is and old messages reference a server that may go away.
+* **Media, unless `-media` carried it** (section 4b). An MXC id is a name, not a location, and a takeover
+  keeps the domain, so importing the bytes under their existing ids is what makes the old messages resolve
+  here — re-uploading through the client API would change the ids and require rewriting events. What no
+  flag can bring are the bytes the old server no longer has: on the measured source 2 288 of 3 345 uploads
+  had no file on disk.
 * **The private halves of anything.** An Olm account's identity key, the cross-signing private keys
   and the to-device message sessions live in client storage and inside SSSS ciphertext. No database
   holds them. What comes is what a client needs to recover them itself: the SSSS rows, the backup,

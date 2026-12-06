@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -44,6 +45,35 @@ type Synapse struct {
 	// the importer is tested against both spellings rather than against the one that is in
 	// fashion today. Empty means stream_id.
 	StreamPositionColumn string
+	// Media is the content the old server holds: the rows of local_media_repository and the files
+	// under media_store, which Build writes in Synapse's own layout beside the database. Either
+	// half can be left out on purpose - a row whose file is gone and a file no row names are both
+	// things a real store contains, and an operator has to be told about each.
+	Media []SynapseMedia
+}
+
+// SynapseMedia is one piece of content in the old server's store.
+type SynapseMedia struct {
+	MediaID string
+	// Body is the file's bytes. An empty Body writes no file, which is how an avatar whose upload
+	// outlived its content reads.
+	Body string
+	// ContentType is what the row claims; empty means the row says nothing and the importer has
+	// to name the file from its own shape.
+	ContentType string
+	FileName    string
+	// AgeDays is how long ago the upload happened, which is what -media recent decides on.
+	AgeDays int
+	// Quarantined writes the row a moderation action left behind. Such content never travels.
+	Quarantined bool
+	// NoRow leaves the table entry out: a file on disk that nothing describes.
+	NoRow bool
+	// URLCache marks the row as a preview the old server fetched for a link rather than something
+	// one of its people uploaded; such content is not carried and says so under its own reason.
+	URLCache bool
+	// RefRoom, when set, adds an m.room.avatar to the room named whose URL points at this media,
+	// which is what makes -media avatars pick it.
+	RefRoom string
 }
 
 // SynapseUser is one account, described by the rows around it.
@@ -200,6 +230,73 @@ func (s Synapse) Build(path string) error {
 				return err
 			}
 			position++
+		}
+	}
+	return buildMedia(db, absolute, skip, domain, s.Media)
+}
+
+// urlCache renders the url_cache column: an integer for a preview, NULL for an upload.
+func urlCache(item SynapseMedia) any {
+	if item.URLCache {
+		return int64(1)
+	}
+	return nil
+}
+
+// MediaStorePath is the directory Build writes a fixture's content into, so that a test names one
+// path and gets both halves of a content store: the rows and the files.
+func MediaStorePath(dbPath string) string {
+	absolute, err := filepath.Abs(dbPath)
+	if err != nil {
+		return filepath.Join(filepath.Dir(dbPath), "media_store")
+	}
+	return filepath.Join(filepath.Dir(absolute), "media_store")
+}
+
+// buildMedia writes the content store: one row per piece in local_media_repository and the bytes
+// under media_store/local_content, in the layout a Synapse uses - the id split into
+// id[0:2]/id[2:4]/id[4:] - because an importer that reads a tidier tree than the one it will meet
+// has proven nothing.
+func buildMedia(db *sql.DB, dbPath string, skip map[string]bool, domain string, media []SynapseMedia) error {
+	if len(media) == 0 {
+		return nil
+	}
+	store := filepath.Join(MediaStorePath(dbPath), "local_content")
+	for index, item := range media {
+		if item.MediaID == "" {
+			return fmt.Errorf("fixture media %d has no media id", index)
+		}
+		if !item.NoRow {
+			quarantine := any(nil)
+			if item.Quarantined {
+				quarantine = "@moderator:" + domain
+			}
+			created := time.Now().Add(-time.Duration(item.AgeDays) * 24 * time.Hour).UnixMilli()
+			if err := execIf(db, skip, "local_media_repository", `insert into local_media_repository (media_id, media_type, media_length,
+				created_ts, upload_name, user_id, quarantined_by, url_cache, safe_from_quarantine)
+				values (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+				item.MediaID, item.ContentType, int64(len(item.Body)), created, item.FileName,
+				fmt.Sprintf("@owner:%s", domain), quarantine, urlCache(item)); err != nil {
+				return err
+			}
+		}
+		if item.Body == "" {
+			continue // the row outlived its bytes, which is a case of its own
+		}
+		id := item.MediaID
+		parts := []string{id}
+		switch {
+		case len(id) > 4:
+			parts = []string{id[:2], id[2:4], id[4:]}
+		case len(id) > 2:
+			parts = []string{id[:2], id[2:]}
+		}
+		directory := filepath.Join(append([]string{store}, parts[:len(parts)-1]...)...)
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(directory, parts[len(parts)-1]), []byte(item.Body), 0o644); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -719,7 +816,25 @@ var synapseSchema = []statement{
 		membership text, event_id text)`},
 	{"room_memberships", `create table room_memberships (event_id text primary key, user_id text,
 		sender text, room_id text, membership text, local_membership text, stream_id bigint,
-		sent_ts bigint)`},
+		sent_ts bigint)`,
+	},
+	// The timeline. `events` is the ordered list of everything a server has seen and `event_json`
+	// the bytes: the two tables a conversation lives in, where the state tables above only say what
+	// a room looks like now. A fixture without this table cannot show what a windowed history
+	// import does, nor what it leaves alone.
+	{"events", `create table events (event_id text primary key, type text, room_id text,
+		sender text, origin_server_ts bigint, state_key text, topological_ordering bigint,
+		stream_ordering bigint, depth bigint, outlier boolean, contains_url boolean,
+		instance_name text, rejection_reason text, unsigned text, edited boolean,
+		processed boolean, unrecognized_keys text)`,
+	},
+	// The database half of the content store: what was uploaded, of what type, and whether it was
+	// quarantined. The bytes are files, which Build writes into a media_store directory beside the
+	// database so that a test can name one path and get both halves.
+	{"local_media_repository", `create table local_media_repository (media_id text primary key,
+		media_type text, media_length bigint, created_ts bigint, upload_name text, user_id text,
+		quarantined_by text, url_cache bigint, safe_from_quarantine boolean)`,
+	},
 }
 
 // deviceID names a fixture device the way the counts do: DEV00, DEV01, ...
@@ -873,6 +988,15 @@ type SynapseRoom struct {
 	// Forgotten is the person having asked the old server to forget the room, which a migration
 	// should honour rather than undo.
 	Forgotten bool
+	// Avatar names a media id this room's m.room.avatar points at, which is what a content import
+	// looks for when it is told to carry the pictures a person would notice.
+	Avatar string
+	// Messages writes that many m.room.message events into the room's timeline, dated within the
+	// last hour: the conversation a windowed import is meant to carry.
+	Messages int
+	// OldMessages writes that many messages dated two years back, so that a window has something
+	// to exclude and the test can tell a filter from a copy.
+	OldMessages int
 }
 
 // writeRooms writes one account's rooms: the room row, the current state as both an event and a
@@ -957,6 +1081,19 @@ func writeRooms(db *sql.DB, skip map[string]bool, domain, mxid string, user Syna
 				"algorithm": "m.megolm.v1.aes-sha2", "rotation_period_ms": 604800000, "rotation_msgs_before_abort": 100},
 				creator, ""})
 		}
+		if room.Avatar != "" {
+			// The URL is what a content import reads: an avatar whose bytes live on the old server
+			// under a name the room's state already carries.
+			state = append(state, struct {
+				typ      string
+				key      string
+				content  map[string]any
+				sender   string
+				memberOf string
+			}{"m.room.avatar", "", map[string]any{
+				"url": fmt.Sprintf("mxc://%s/%s", domain, room.Avatar), "info": map[string]any{
+					"w": 96, "h": 96, "mimetype": "image/png", "size": 68}}, creator, ""})
+		}
 		createID := fmt.Sprintf("$create%02d", index)
 		depth := int64(1)
 		for position, entry := range state {
@@ -986,8 +1123,67 @@ func writeRooms(db *sql.DB, skip map[string]bool, domain, mxid string, user Syna
 				}
 			}
 		}
+		// The conversation. A state event describes what a room is; these are the things people
+		// said in it, which is the half a takeover leaves behind unless it is carried on purpose.
+		now := time.Now().UnixMilli()
+		for message := 0; message < room.Messages; message++ {
+			stream := int64(900000 + message)
+			if err := writeTimelineEvent(db, skip, roomID, version,
+				fmt.Sprintf("$msg%02d%02d", index, message), "m.room.message", nil, mxid,
+				map[string]any{"msgtype": "m.text", "body": fmt.Sprintf("carried message %d", message)},
+				now-int64(60000-message*100), int64(20+message), stream, int64(20+message), false); err != nil {
+				return err
+			}
+		}
+		for message := 0; message < room.OldMessages; message++ {
+			stream := int64(800000 + message)
+			if err := writeTimelineEvent(db, skip, roomID, version,
+				fmt.Sprintf("$old%02d%02d", index, message), "m.room.message", nil, mxid,
+				map[string]any{"msgtype": "m.text", "body": fmt.Sprintf("two years ago %d", message)},
+				now-int64(730*24*60*60*1000)-int64(message), int64(10+message), stream, int64(10+message), false); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// writeTimelineEvent writes one event the way Synapse keeps a timeline event: the bytes in
+// event_json and the row that puts it in the room's order in `events`. A message has a NULL
+// state_key, which is how a reader tells it from m.room.name - whose key is the empty string.
+func writeTimelineEvent(db *sql.DB, skip map[string]bool, roomID, version, eventID, typ string,
+	stateKey *string, sender string, content map[string]any, ts, topo, stream, depth int64, outlier bool) error {
+	object := map[string]any{
+		"type": typ, "sender": sender, "room_id": roomID,
+		"content": content, "origin_server_ts": ts, "depth": depth,
+		"prev_events": []string{}, "auth_events": []string{},
+		"signatures": map[string]any{}, "hashes": map[string]any{"sha256": "AAAA"},
+		"unsigned": map[string]any{"age_ts": ts},
+	}
+	if stateKey != nil {
+		object["state_key"] = *stateKey
+	}
+	if number, err := strconv.Atoi(version); err == nil && number <= 10 {
+		object["event_id"] = eventID
+	}
+	encoded, err := marshalUnescaped(object)
+	if err != nil {
+		return fmt.Errorf("encoding the fixture timeline event %s: %w", eventID, err)
+	}
+	if err := execIf(db, skip, "event_json",
+		`insert into event_json (event_id, room_id, internalized, type, json) values (?, ?, 0, ?, ?)`,
+		eventID, roomID, typ, string(encoded)); err != nil {
+		return err
+	}
+	outlierFlag := 0
+	if outlier {
+		outlierFlag = 1
+	}
+	return execIf(db, skip, "events",
+		`insert into events (event_id, type, room_id, sender, origin_server_ts, state_key,
+			topological_ordering, stream_ordering, depth, outlier, processed)
+			values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+		eventID, typ, roomID, sender, ts, stateKey, topo, stream, depth, outlierFlag)
 }
 
 // SynapseRoomOwner is the part of a fixture account the room writer needs, so the writer does not
@@ -1054,9 +1250,18 @@ func writeStateEvent(db *sql.DB, skip map[string]bool, roomID, version, eventID,
 	if typ == "m.room.member" {
 		membership, _ = content["membership"].(string)
 	}
-	return execIf(db, skip, "current_state_events",
+	if err := execIf(db, skip, "current_state_events",
 		`insert into current_state_events (room_id, type, state_key, event_id, membership) values (?, ?, ?, ?, ?)`,
-		roomID, typ, stateKey, eventID, membership)
+		roomID, typ, stateKey, eventID, membership); err != nil {
+		return err
+	}
+	// A real Synapse keeps its state events in the timeline table as well, which is why a history
+	// window finds them and reports them as already held rather than writing them twice.
+	return execIf(db, skip, "events",
+		`insert into events (event_id, type, room_id, sender, origin_server_ts, state_key,
+			topological_ordering, stream_ordering, depth, outlier, processed)
+			values (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1)`,
+		eventID, typ, roomID, sender, ts, stateKey, depth, 500000+depth, depth)
 }
 
 // writeMembershipRows writes the two rows that say this account is in this room: the source's own

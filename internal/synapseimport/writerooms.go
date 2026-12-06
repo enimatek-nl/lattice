@@ -46,6 +46,9 @@ type roomsTally struct {
 	stateless  int // rooms the source has no state for
 	noversion  int // rooms whose version neither the source nor its state names
 	skippedSrc int // state rows whose JSON the source no longer holds
+	// history says this run also carries a window of the conversation, which changes what the
+	// section has to say about what a room opens with.
+	history bool
 }
 
 func (r *roomsTally) describe() string {
@@ -87,7 +90,12 @@ func (r *roomsTally) notes() []string {
 			r.skippedSrc))
 	}
 	if r.rooms > 0 {
-		notes = append(notes, "no message history comes with a room: the state is what this server knows, so a room opens empty and scrolling back stops there until past-events retrieval exists (docs/TODO.md)")
+		if r.history {
+			notes = append(notes,
+				"-history-since carries the conversation as well, as far as its window reaches: what lies before that, and anything this server never held, still stops a scroll back")
+		} else {
+			notes = append(notes, "no message history comes with a room: the state is what this server knows, so a room opens empty and scrolling back stops there (-history-since carries a window of it, docs/IMPORT-PLAN.md)")
+		}
 	}
 	return notes
 }
@@ -105,7 +113,7 @@ func (t *Target) applyRooms(userID string, result *AccountResult) error {
 			"rooms: the source has no local_current_membership table, so this build cannot tell which rooms the person was in")
 		return nil
 	}
-	tally := &roomsTally{}
+	tally := &roomsTally{history: t.HistorySince > 0}
 	wanted := make([]MembershipRow, 0, len(memberships))
 	roomIDs := make([]string, 0, len(memberships))
 	seen := map[string]bool{}

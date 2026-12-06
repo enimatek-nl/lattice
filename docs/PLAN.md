@@ -244,9 +244,16 @@ identity and profile, passwords (verbatim with Synapse's pepper and NFKC spellin
 reset, or locked), devices, device keys, the current cross-signing keys, the one-time and
 fallback pools, account data, SSSS secrets, server-side key backup, push rules and
 pushers, saved filters under the ids clients already hold, live sessions so a signed-in
-client stays signed in, and room membership with the room's current state. `-verify`
-answers twelve questions per account in one JSON document and exits non-zero when a
-difference is real. The takeover of a same-domain server is the acceptance criterion:
+client stays signed in, and room membership with the room's current state. Two sections
+belong to the server rather than to a person and are chosen by their own flags:
+`-media none|avatars|recent|all` writes the old server's content **under the ids the state
+already names** - an MXC id is a name, not a location, and a takeover keeps the domain, so
+nothing is rewritten - and `-history-since 90d` carries the conversation into the timelines
+as ordinary events, with redactions applied and the graph ends repaired. `-dry-run` sizes
+both before anything moves (on the measured source: 43 avatars and 1.6 MB, or 380 MB for
+everything; 90 days of conversation is 19 277 events and 26.5 MB across 16 rooms).
+`-verify` answers twelve questions per account in one JSON document and exits non-zero when
+a difference is real. The takeover of a same-domain server is the acceptance criterion:
 **the person does not log in again, and is still in their channels.**
 
 **Next.** The trust layer, which is the part that is not a copy: announce the imported
@@ -256,8 +263,9 @@ takeover where **cross-signing verifies in Element from a fresh device** and the
 secret unlocks and the backup restores. Scrollback in a migrated room depends on the same
 week's backfill work, now landed.
 
-**Later.** Media and message history (out of scope by decision, restated in the plan),
-third-party IDs, the "whole server, twice" rehearsal that proves idempotency at scale.
+**Later.** `-verify` answering questions about content and the window (it compares the
+per-account sections today), third-party IDs, the "whole server, twice" rehearsal that
+proves idempotency at scale.
 
 **Not carried.** Private key material that the source never published; `deleted_pushers`
 gravestones; `user_ips`, `user_directory`, `profile_updates`, `push_rules_stream` —

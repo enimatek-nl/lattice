@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/synapseimport"
@@ -50,6 +52,16 @@ func runImportSynapse(inv Invocation) error {
 			"holds the string, with no password, which is what keeps an open client signed in")
 	verify := fs.Bool("verify", false,
 		"compare this server with the source, account by account, and exit non-zero on any difference; writes nothing")
+	mediaMode := fs.String("media", "none",
+		"carry content out of the old server: avatars (what the imported state points at), recent (the "+
+			"-media-since window plus every avatar), all, or none")
+	mediaStore := fs.String("media-store", "",
+		"the old server's media_store directory (the one with local_content in it); needed by any -media but none")
+	mediaSince := fs.String("media-since", "90d", "how far back -media recent reaches, e.g. 30d, 12h, 90m")
+	mediaMax := fs.String("media-max", "0",
+		"the most bytes a run carries, e.g. 500MB or 2GB; 0 means no cap, and what does not fit is named in the report")
+	historySince := fs.String("history-since", "",
+		"carry the conversation of the imported rooms this far back, e.g. 90d; empty leaves every timeline where it is")
 	yes := fs.Bool("yes", false, "do not ask for confirmation before writing")
 	var accounts stringList
 	fs.Var(&accounts, "user", "an account to look at, MXID or localpart; repeatable")
@@ -62,6 +74,29 @@ func runImportSynapse(inv Invocation) error {
 	sections, err := selectedSections(*only, *skip, *sessions)
 	if err != nil {
 		return err
+	}
+	// The two server-wide sections are named by their own flag, the way -sessions names its own:
+	// they add to the choice rather than replacing it, and a -skip naming the same section is a
+	// contradiction said out loud rather than a precedence to guess at.
+	media, err := mediaSelection(*mediaMode, *mediaStore, *mediaSince, *mediaMax)
+	if err != nil {
+		return err
+	}
+	if media.Active() {
+		sections, err = addSection(sections, *skip, "media")
+		if err != nil {
+			return err
+		}
+	}
+	historyWindow, err := parseWindow(*historySince)
+	if err != nil {
+		return err
+	}
+	if historyWindow > 0 {
+		sections, err = addSection(sections, *skip, "history")
+		if err != nil {
+			return err
+		}
 	}
 	if len(accounts) == 0 && !*all {
 		return errors.New("say which accounts: -user @alice:example.org (repeatable) or -all")
@@ -111,6 +146,12 @@ func runImportSynapse(inv Invocation) error {
 	}
 	inventory.BuildWrites = true
 	inventory.DryRun = *dryRun
+	// The two server-wide selections belong in the report because the report is where the run says
+	// what stays behind, and a `-media all` run must not print that media stays behind.
+	inventory.MediaMode = string(media.Mode)
+	if historyWindow > 0 {
+		inventory.HistoryWindow = strings.TrimSpace(*historySince)
+	}
 	inventory.Target.Path = s.dbPath
 	inventory.Target.Name = s.serverName
 	inventory.Target.Exists = fileExists(s.dbPath)
@@ -159,6 +200,38 @@ func runImportSynapse(inv Invocation) error {
 		}
 	}
 	if *dryRun {
+		// A content run is the one part of an import whose size an operator cannot read off a row
+		// count, so a dry run answers the question they will otherwise ask afterwards: how many
+		// files and how many bytes would this carry, and what stayed behind.
+		if media.Active() {
+			if plan, err := source.MediaPlan(media, s.serverName); err == nil {
+				sayLine(inv.out, "")
+				sayLine(inv.out, mediaPlanLine(plan))
+				for _, reason := range plan.SortedRefusals() {
+					say(inv.out, "      %5d  %s\n", plan.Refused[reason], reason)
+				}
+				for _, note := range plan.Notes {
+					sayLine(inv.out, "note: "+note)
+				}
+			} else {
+				sayLine(inv.out, "note: the content store could not be read yet: "+err.Error())
+			}
+		}
+		// The window is sized from the source for the same reason: a dry run has written no
+		// membership rows, so the rooms have to come from the database that still holds them.
+		if historyWindow > 0 {
+			mxids := make([]string, 0, len(inventory.Accounts))
+			for _, account := range inventory.Accounts {
+				mxids = append(mxids, fmt.Sprintf("@%s:%s", account.Localpart, inventory.Target.Name))
+			}
+			rooms, count, size, err := source.HistoryScopePreview(mxids, historyWindow)
+			if err != nil {
+				sayLine(inv.out, "note: the timeline window could not be sized yet: "+err.Error())
+			} else {
+				say(inv.out, "timeline: %d event(s) in %d room(s) (%s of event JSON) would travel\n",
+					count, rooms, humanBytes(size))
+			}
+		}
 		return nil
 	}
 	if *verify {
@@ -210,12 +283,31 @@ func runImportSynapse(inv Invocation) error {
 		ResetPassword:           resetPassword,
 		Force:                   *force,
 		ServerNameMatchesSource: takeover,
+		Media:                   media,
+		HistorySince:            historyWindow,
 	}
 	results, err := target.Apply(rows)
 	if err != nil {
 		return err
 	}
 	sayResults(inv, results)
+	// The two sections that belong to the server rather than to a person run after the accounts:
+	// the content is chosen by what the imported state points at, and the timeline window by the
+	// rooms those accounts were carried into.
+	mxids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		mxids = append(mxids, row.MXID)
+	}
+	serverNotes, err := target.ApplyServerSections(mxids)
+	if err != nil {
+		return err
+	}
+	if len(serverNotes) > 0 {
+		sayLine(inv.out, "")
+		for _, note := range serverNotes {
+			sayLine(inv.out, note)
+		}
+	}
 	// The number an import had to start above is the one thing about a takeover that a peer
 	// notices and an operator cannot see, so it is said while it still means something.
 	if note := target.PositionNote(); note != "" {
@@ -652,5 +744,129 @@ func describeAccounts(total, failed int) string {
 		return "this account"
 	default:
 		return fmt.Sprintf("%d of %d accounts", failed, total)
+	}
+}
+
+// mediaSelection turns the four content flags into the answer the importer works from. The
+// parsing is here rather than in the flag definitions because the error has to say which flag to
+// fix and what it accepts, in one sentence, before anything is opened.
+func mediaSelection(mode, store, since, max string) (synapseimport.MediaSelection, error) {
+	parsed, err := synapseimport.ParseMediaMode(mode)
+	if err != nil {
+		return synapseimport.MediaSelection{}, err
+	}
+	selection := synapseimport.MediaSelection{Mode: parsed, Store: store}
+	if !selection.Active() {
+		return selection, nil
+	}
+	if selection.Since, err = parseWindow(since); err != nil {
+		return selection, fmt.Errorf("-media-since: %w", err)
+	}
+	if parsed == synapseimport.MediaRecent && selection.Since <= 0 {
+		return selection, errors.New("-media recent needs a window: -media-since 90d")
+	}
+	if selection.MaxBytes, err = parseByteSize(max); err != nil {
+		return selection, fmt.Errorf("-media-max: %w", err)
+	}
+	return selection, nil
+}
+
+// parseWindow reads a span of time in the spelling an operator reaches for when they mean
+// months: 90d and 2w, next to everything time.ParseDuration already accepts.
+func parseWindow(text string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return 0, nil
+	}
+	if value, err := time.ParseDuration(trimmed); err == nil {
+		return value, nil
+	}
+	lower := strings.ToLower(trimmed)
+	multiplier := time.Duration(0)
+	switch {
+	case strings.HasSuffix(lower, "w"):
+		multiplier = 7 * 24 * time.Hour
+	case strings.HasSuffix(lower, "d"):
+		multiplier = 24 * time.Hour
+	default:
+		return 0, fmt.Errorf("%q is not a length of time (try 30m, 12h, 90d, 2w)", text)
+	}
+	number, err := strconv.ParseFloat(strings.TrimSpace(lower[:len(lower)-1]), 64)
+	if err != nil || number < 0 {
+		return 0, fmt.Errorf("%q is not a length of time (try 30m, 12h, 90d, 2w)", text)
+	}
+	return time.Duration(number * float64(multiplier)), nil
+}
+
+// parseByteSize reads a cap in the spelling a disk offers: 500MB, 2GB, 1.5G, or a plain number of
+// bytes. An unparsable cap is refused rather than read as no cap, because the difference between
+// the two is measured in gigabytes.
+func parseByteSize(text string) (int64, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return 0, nil
+	}
+	lower := strings.ToLower(trimmed)
+	multiplier := float64(1)
+	for _, suffix := range []struct {
+		name  string
+		value float64
+	}{
+		{"kb", 1 << 10}, {"k", 1 << 10},
+		{"mb", 1 << 20}, {"m", 1 << 20},
+		{"gb", 1 << 30}, {"g", 1 << 30},
+		{"tb", 1 << 40}, {"t", 1 << 40},
+		{"b", 1},
+	} {
+		if strings.HasSuffix(lower, suffix.name) {
+			multiplier = suffix.value
+			lower = strings.TrimSpace(strings.TrimSuffix(lower, suffix.name))
+			break
+		}
+	}
+	number, err := strconv.ParseFloat(lower, 64)
+	if err != nil || number < 0 {
+		return 0, fmt.Errorf("%q is not a size (try 0, 500MB, 2GB)", text)
+	}
+	return int64(number * multiplier), nil
+}
+
+// addSection adds an opt-in section that its own flag named. A -skip that names the same section
+// is refused: two flags saying opposite things is a question for the operator, not a precedence
+// this tool should invent.
+func addSection(sections []string, skip, name string) ([]string, error) {
+	for part := range strings.SplitSeq(skip, ",") {
+		if strings.TrimSpace(part) == name {
+			return nil, fmt.Errorf("-skip %s contradicts the flag that asks for it; drop one of the two", name)
+		}
+	}
+	if containsString(sections, name) {
+		return sections, nil
+	}
+	return append(sections, name), nil
+}
+
+// mediaPlanLine words what a content selection would carry, for the dry run that answers the
+// question before the bytes move.
+func mediaPlanLine(plan *synapseimport.MediaPlan) string {
+	line := fmt.Sprintf("content: %d of %d file(s) in the store would travel (%s)",
+		len(plan.Objects), plan.Considered, humanBytes(plan.Bytes))
+	if plan.MaxBytes > 0 {
+		line += fmt.Sprintf(", under a cap of %s", humanBytes(plan.MaxBytes))
+	}
+	return line
+}
+
+// humanBytes renders a byte count the way a report reads rather than the way a program does.
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.0f kB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
 	}
 }

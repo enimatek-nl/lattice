@@ -668,7 +668,10 @@ re-uploading and was never true of importing; it is corrected here rather than q
 | `local_media_repository` (this server's own content) | 3 371 | 1 190 MB | **383 MB** in `local_content` |
 | `local_media_repository_thumbnails` | 10 139 | 398 MB | 152 MB |
 | `remote_media_cache` + thumbnails (other servers' content) | — | — | 2.4 GB + 1.6 GB |
-| avatars: the distinct local ids referenced by the imported state | **8** | **1.4 MB** | all 8 present |
+| avatars: the local ids referenced by imported state **and account data** | **43** | **1.6 MB** | 42 present, 1 gone |
+
+*(The first count here said 8 objects / 1.4 MB; it had asked one account's room state. The built
+selection reads the state and the account data of all five and finds 43, of which 40 are PNGs.)*
 
 By type the local store is octet-stream 502 MB, gif 266 MB, png 210 MB, jpeg 129 MB, mp4 55 MB.
 
@@ -681,26 +684,42 @@ migration is nearly free, which changes what a sensible default is.
 
 **Shape of the section** (opt-in, like `sessions`):
 
-- `-media none|avatars|recent|all` — `avatars` writes only the ids referenced by imported state and
-  account data; `recent` adds what `-media-since` covers; `all` takes the whole `local_content` tree.
-- `-media-since 180d` and `-media-max 500M` as caps, applied to the file's `created_ts` and its size.
-  `all` with no cap is allowed and says what the database will become.
-- Written with `origin = <server name>`, `media_id` unchanged, `content_type` from `media_type`,
-  `file_name` from `upload_name`, `user_id` from the row's `user_id` (a Synapse `@user` maps as-is).
-  The `(origin, media_id)` pair is already the upsert key, so a rerun is a no-op rather than a duplicate.
-- **Not imported, each with a count in the report:** `remote_media_cache*` (not this server's content to
-  serve — a client fetches it from its origin, and Lattice proxies), `local_media_repository_url_cache`
-  (URL previews, regenerated), `quarantined_by` rows (an admin said do not serve this), and thumbnails
-  (Lattice generates its own — see `GET /_matrix/federation/v1/media/thumbnail/…`).
-- **The cost, said out loud:** Lattice stores content in the database (`persist.Media.Blob`), so the
-  imported bytes land in `lattice.db` and every backup follows them. 383 MB of content means a database
-  several hundred MB larger, which is a fine trade or a bad one depending on the box — hence the caps.
+- [x] `-media none|avatars|recent|all`, with `-media-store <dir>`: `avatars` writes only the ids the
+      imported state and account data point at; `recent` adds what `-media-since` covers and keeps every
+      referenced file whatever its age (a picture a person sees on every room list does not age out);
+      `all` takes the whole `local_content` tree.
+- [x] `-media-since 90d` and `-media-max 500MB` as caps, applied to the row's `created_ts` (the file's
+      mtime when no row names it). Files are taken newest first, so a cap keeps what a person is most
+      likely to open. `-dry-run` prints the plan - how many of how many, how many bytes, and a line per
+      reason something stayed behind - before anything moves.
+- [x] Written with `origin = <server name>`, `media_id` unchanged, `content_type` from `media_type`,
+      `file_name` from `upload_name`, `user_id` from the row. `Size` always equals the bytes written,
+      because the download path reads a row with no size and no blob as an upload still on its way.
+      The `(origin, media_id)` pair is already the upsert key, so a rerun reports "already here"; a row
+      whose length differs from the source's is left alone unless `-force`, because two servers holding
+      different bytes under one name is a disagreement an operator should decide, not a tool.
+- [x] **Not imported, each with its own reason line:** `remote_media_cache*` (2.4 GB and 1.6 GB of
+      thumbnails: other servers' content, which this server may cache on demand but never serves as its
+      own), the 26 rows with `url_cache` set (previews, dated by fetch day, belonging to the site the link
+      names), `quarantined_by` rows (an admin said do not serve this), and thumbnails (152 MB, all derived
+      — Lattice generates its own).
+- [x] **The cost, said out loud:** Lattice stores content in the database (`persist.Media.Blob`), so the
+      imported bytes land in `lattice.db` and every backup follows them. 383 MB of content means a database
+      several hundred MB larger, which is a fine trade or a bad one depending on the box — hence the caps,
+      and hence the dry-run byte total.
 
 **Exit criteria.** A file count and byte total in the report equal to what was copied; a sample of
-`GET /_matrix/client/v1/media/download/matrix.enimatek.nl/<id>` byte-equal to the source file with
-`Content-Type` and `Content-Disposition` from the row; an avatar rendering in a client without a
-re-upload; a re-run reporting "already here" for every object; and an orphan list whose count matches
-the row-minus-file gap in the table above.
+`GET /_matrix/media/v3/download/<domain>/<id>` byte-equal to the source file with `Content-Type` from the
+row; an avatar rendering in a client without a re-upload; a re-run reporting "already here" for every
+object; and a list of rows without files whose count matches the row-minus-file gap in the table above.
+
+**Status (2026-12-06).** Built and rehearsed on the real source into a throwaway database: 43 pieces,
+1 665 785 bytes, `size` equal to `length(blob)` on every row, 40 PNGs and 3 JPEGs, the orphan and reason
+counts matching the table above line for line. Covered by `TestImportSynapseCarriesThePicturesTheRooms
+PointAt` (which reads the `mxc://` out of the imported room state and asks the running server for exactly
+that) and `TestImportSynapseContentWindowAndCap`. Still open: an avatar rendering in a real Element
+(that is the operator's eyes), and applying it to the live `matrix.enimatek.nl` database, which is a
+write to a running server and therefore an operator action.
 
 ### M12. A window on the timeline (added 2026-12-06: "everything up to X weeks, including avatars")
 
@@ -714,21 +733,37 @@ import. A window fixes exactly that, and the source says it is cheap:
 | last 90 days | 20 152 | 28.6 MB |
 | everything | 85 633 | 83.3 MB |
 
-- [ ] `-history-since 90d` (or `-history 0` for all) walks `events` + `event_json` for the rooms the
-      imported members hold, and stores them as ordinary timeline events — **not** outliers, because
-      `hiddenFromTimeline` filters `not_in_timeline` out of every read, which M10 learned while storing
-      state.
-- [ ] Stream positions come from this server's own counter (the rule from M3: never copy a `stream_id`),
-      the forward extremities are re-seeded afterwards (`EventRepo.RepairRoomGraphLeaves`), and the import
-      notifies nobody and queues nothing — history is not an event that just happened.
-- [ ] Redactions, edits and replies come along as themselves; `/messages` pages, `/search` and backfill
-      then have something local to work with, which also answers the "rooms are empty" complaint without
-      waiting on peers.
+- [x] `-history-since 90d` walks `events` + `event_json` for the rooms the imported members hold (the
+      rooms as this run wrote them, so a server-wide window cannot drag in rooms nobody here is in) and
+      stores them as ordinary timeline events — **not** outliers, because `hiddenFromTimeline` filters
+      `not_in_timeline` out of every read, which M10 learned while storing state. Synapse's `outlier`
+      events are left out: they are an event a server heard about and never verified.
+- [x] Stream positions come from this server's own counter (the rule from M3: never copy a `stream_id`);
+      the graph ends are repaired per room afterwards (`EventRepo.RepairRoomGraphLeaves`), because a leaf
+      is retired only by the write that cites it and a fill written oldest-first leaves the join event
+      beside the carried events; and the import notifies nobody and queues nothing — history is not an
+      event that just happened.
+- [x] Redactions, edits and replies come along as themselves: the relation columns are filled in (so
+      `/threads` and `/relations` see what they point at, which the direct write would otherwise lose)
+      and an `m.room.redaction` in the window marks its target. `/messages` pages, `/search` and backfill
+      then have something local to work with.
+- [x] `-dry-run` sizes the window before anything moves: 30 days is 9 215 events / 18.5 MB, 90 days
+      19 277 / 26.5 MB, a year 62 393 / 61.7 MB, across the 16 rooms these accounts share.
 - [ ] The caveat is the one M10 already carries, and it grows: these events were signed by the old
       server's signing key (`ed25519:a_tPNY`). Peers that already hold them dedupe by id, which is every
       peer in this deployment; a peer that has never seen them cannot verify them, because this server
       publishes only its own key (`ed25519:3F8d50EQ`). The report says how many events arrive under a key
       this server does not publish.
+- [ ] A redaction whose target predates the window destroys nothing here: the message stays readable on
+      this server although the old one hid it. The count is reported ("redaction(s) whose event stayed
+      behind"); the cure is a wider window, and the honest limit is that "everything" is 83 MB.
+
+**Status (2026-12-06).** Built and rehearsed on the real source: 19 146 events into 16 rooms, 131 already
+here (the state events of the window, which the rooms section carried), 37 redactions applied. Covered by
+`TestImportSynapseCarriesTheConversationOfTheWindow` — which pages `/messages` back to the carried
+messages, refuses to accept the ones outside the window, and then sends a new message to prove the room
+did not fork — and by `TestImportSynapseLeavesTheTimelineAloneByDefault` for the default of carrying
+nothing.
 
 ### M9. Stretch: the whole server, twice
 
