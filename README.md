@@ -24,11 +24,11 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.55` — live on `matrix.enimatek.nl`, the only homeserver this box serves: it moved from
+| Version | `Lattice/0.2.56` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
   Synapse to Lattice on 2026-12-06, and the project's own instance was decommissioned the next day, test data and all
   ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. It takes a typing indicator **down** when its own timeout
   passes - writes it as stopped with a position of its own, wakes the open long polls and tells the peers, because a
-  client that synced while the indicator was up had no way to learn otherwise (reads already filtered expired rows, so
+  client that synced while the indicator was up had no way to learn otherwise; it also writes both unread counts on every sync, so a room that was read is told their number fell to zero instead of being left to wonder (reads already filtered expired rows, so
   only the watching client was stuck). Earlier releases in this line carry the self-healing stream counter,
   `lattice media-unspool -vacuum`, content bytes on the **filesystem** instead of inside the database
   (`-media-path`, `xx/yy/<key>`, streaming uploads and downloads, `GET /_lattice/media`), push notifications that a real

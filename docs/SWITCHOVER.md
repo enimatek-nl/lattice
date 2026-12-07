@@ -359,7 +359,7 @@ asked why it was still up - so it was measured again before stopping: **0 TURN a
 container's entire log**, and Synapse has been inactive since the flip, which is the only thing that
 ever handed out those credentials. `podman stop livekit-eturnal`, and the service block in
 `~/iac/docker-compose.yaml` now says STOPPED with this reasoning and the one command to bring it back
-(`podman start -a livekit-eturnal`). Nothing to delete was deleted: the `turn.vaulteq.com` site in
+(`podman start -a livekit-eturnal`). Nothing to delete was deleted: the `turn.example.org` site in
 Caddy stays until the Synapse directory goes, because deleting it costs a proxy restart and buys a
 hostname that already answers nothing.
 

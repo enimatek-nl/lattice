@@ -18,7 +18,7 @@ release tag goes in — and none of those are code.
   `m.typing` met `typing: false` en een lege lijst moet krijgen (rood gezien: "the expiry sweep took down 0"), en
   `tests/federation/outbox_test.go` dat een peer het hoort én dat een vreemd account niet namens zijn server wordt
   aangekondigd (rood gezien bij het weghalen van het domeinbewaken: "queued 1 federation item(s) for a foreign
-  user's expired typing, want 0"). Veldbewijs op `matrix.enimatek.nl`: twee wegwerp-accounts in een privé-kamer, a
+  user's expired typing, want 0"). Veldbewijs op `matrix.example.org`: twee wegwerp-accounts in een privé-kamer, a
   typt met `timeout: 3000`, b synct en ziet het bord (token opgeschoven), daarna 4,5 s wachten zonder dat de client
   iets stuurt, en de volgende `/sync` van b bevat een `m.typing` met `typing: false` en geen `user_ids`. De
   accounts zijn daarna gedeactiveerd; hun naam blijft bezet, zoals hoort.
@@ -26,7 +26,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.55` on `matrix.enimatek.nl`**, `NRestarts=0` - one homeserver, since the project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter, `media-unspool -vacuum` and the typing sweep |
+| Live | **`Lattice/0.2.55` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since the project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter, `media-unspool -vacuum` and the typing sweep |
  decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter and
  `media-unspool -vacuum`. Content left the database on 2026-12-07 and the file was vacuumed twice since (11 046 912 →
  10 149 888, then 80 310 272 → 79 503 360 bytes after the content and history import), `freelist_count` 0; sampled
