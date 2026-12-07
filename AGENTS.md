@@ -6,7 +6,11 @@ people in a chat room, from a process that is confined to it.
 Write the instructions for that room here. Anything in a parent directory
 would apply to every project on this machine, and this file applies here only.
 
-Lattice runs in podman on operator@host.example.org (see `/home/operator/projects/lattice` on that server for details).
+Lattice runs in podman on the deployment host (`operator@host.example.org`). This repository is public, so
+its documents name things by role and use the reserved `example.org` domains - the map, and what deliberately
+stays unredacted, is `docs/REDACTION.md`. The real host, paths, unit names and secrets live outside this repo,
+on that machine: `~/iac/` (inventory), `~/.config/*.env` (secrets, mode 600), `~/switch/` (scripts and back-ups,
+incl. a full copy of the last state before the redaction).
 
 One homeserver runs there: **`matrix.example.org`**, which took over from Synapse on 2026-12-06 and carries
 the household's accounts, rooms, content and history. Read `docs/SWITCHOVER.md` before touching it, and never
