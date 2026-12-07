@@ -3862,7 +3862,7 @@ content" -, en de server probeert hem dan bij die origin op te halen, wat netjes
 proef zegt niets over verlies: neem de `origin` uit de rij mee. Met die regel serveerden beide instanties
 byte-gelijk (ook een bestand van 46 MB).
 
-**De laylaout van de content-map is `xx/yy/<key zonder de eerste vier tekens>`** (`internal/mediastore`,
+**De lay-out van de content-map is `xx/yy/<key zonder de eerste vier tekens>`** (`internal/mediastore`,
 `path()`). Wie met de hand nakijkt of "alle bestanden er staan" met `xx/yy/<key>` ziet vijftig ontbrekende
 bestanden en vijftig wezenloze. De regel staat nu hier omdat het verschil tussen "data is weg" en "mijn
 controle was fout" anders elke keer opnieuw betaald wordt.
