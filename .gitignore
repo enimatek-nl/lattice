@@ -68,3 +68,6 @@ ENDPOINTS.md
 # Assistant session logs (pi): a transcript of one conversation, not part of the
 # server, and different on every machine that works on it
 /.pi-session/
+
+# Workspace instructions - private to this machine, never published
+AGENTS.md
