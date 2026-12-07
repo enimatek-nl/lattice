@@ -13,8 +13,15 @@ appservices so no bridges lost. Its section 6 is the list of decisions for the o
 in or out, `-sessions` yes or no, how long Synapse stays present, what happens to the media, which
 release tag goes in — and none of those are code.
 
-- **TY-1** A typing indicator that timed out was never taken back - *gebouwd 2026-12-07, niet uitgebracht*. Bewijs: `tests/compat/history_test.go` dwingt af dat een client die iemand zag typen daarna een `m.typing` met `typing: false` moet krijgen (rood gezien: "the expiry sweep took down 0"), en `tests/federation/outbox_test.go` dat de peer het hoort én dat een vreemd account niet namens hen wordt aangekondigd (rood gezien bij beide). Veldbewijs na de release: een account typt, legt de telefoon neer, en het 'is typing'-bord verdwijnt in Element Web zonder verversen.
-
+- **TY-1** A typing indicator that timed out was never taken back - **gedaan, live in v0.2.55** (2026-12-07).
+  Bewijs in de pijp: `tests/compat/history_test.go` dwingt af dat een client die iemand zag typen daarna een
+  `m.typing` met `typing: false` en een lege lijst moet krijgen (rood gezien: "the expiry sweep took down 0"), en
+  `tests/federation/outbox_test.go` dat een peer het hoort én dat een vreemd account niet namens zijn server wordt
+  aangekondigd (rood gezien bij het weghalen van het domeinbewaken: "queued 1 federation item(s) for a foreign
+  user's expired typing, want 0"). Veldbewijs op `matrix.enimatek.nl`: twee wegwerp-accounts in een privé-kamer, a
+  typt met `timeout: 3000`, b synct en ziet het bord (token opgeschoven), daarna 4,5 s wachten zonder dat de client
+  iets stuurt, en de volgende `/sync` van b bevat een `m.typing` met `typing: false` en geen `user_ids`. De
+  accounts zijn daarna gedeactiveerd; hun naam blijft bezet, zoals hoort.
 ## State of things (measured 2026-12-06)
 
 | | |
