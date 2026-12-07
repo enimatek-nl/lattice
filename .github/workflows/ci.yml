@@ -5,22 +5,25 @@ name: ci
 # is a release pipeline that happens to build on a pull request — so the gate on a commit was a
 # developer's habit, which is the kind of gate that gets skipped on a Friday.
 #
-# What a commit deliberately does not get: Complement. The upstream Matrix suite was run here for a
-# day and the arithmetic was not close. Own suites: 83 seconds, no containers. Complement: about a
-# minute to build the image, three minutes for the client-API suite and five for the server-server one,
-# and every one of their ~200 cases stands up its own homeserver — six minutes of runner and a hundred
-# and ten containers per push, forever, to re-ask questions whose answers are already written down in
-# docs/TODO.md and docs/COMPLEMENT.md. Our tests fail with a sentence that names the function; a
-# Complement failure says a case in the upstream suite is unhappy and expects the reader to know which
-# of our endpoints it means. The own tests cover the same claims at a twentieth of the price, so the
-# suite goes back to being what it was: an instrument for a decision, run by hand when the answer is
-# worth the wait (`make complement`, `make complement-fast`, docs/COMPLEMENT.md).
+# Complement runs here too, in two modes, and the difference between them is what a red means.
 #
-# It did earn its day. The two runs confirmed `TestUploadKey`, `TestRoomSummary` and
-# `TestThreadReceiptsInSyncMSC4102` — three names promoted out of `deploy/complement/blocked-csapi.txt`
-# into nothing, since nothing runs them automatically now — turned up `TestNetworkPartitionOrdering`
-# red in a suite we had not measured in two weeks, and showed that `TestThreadedReceipts` is still red
-# after its subject was answered.
+# **On every push to `main` it is advisory.** Both suites, the names on the block lists skipped, and
+# `continue-on-error: true`: a case that used to pass and no longer does shows up in the job log and in
+# the run summary, and it does not turn the pipeline red. That is deliberate. The compliance runs of
+# 2026-12-06 left 15 client-API names and 14 federation names red, each with a written reason in
+# `deploy/complement/blocked-*.txt`, so a blocking Complement job is red before anyone can read it - and
+# a job that is always red is a job nobody looks at. The gate on a commit stays the repository's own
+# tests: about ninety seconds, no containers, and a failure that names the function.
+#
+# **On `workflow_dispatch` it stays the compliance run**: one suite or both, nothing skipped, and the
+# job's verdict is real. That is the mode that answers "how much of Matrix does this server pass", and it
+# is worth six minutes and a hundred and ten containers when the question is actually being asked - not
+# on every commit (docs/COMPLEMENT.md).
+#
+# What the suite has already earned: `TestUploadKey`, `TestRoomSummary`, `TestThreadReceiptsInSyncMSC4102`,
+# `TestMessagesWindow` and `TestSendJoinPartialStateResponse` left the blocked lists because Complement
+# answered green; `TestNetworkPartitionOrdering` and `TestThreadedReceipts` were found red and stay
+# listed with the reason beside them.
 
 on:
   pull_request:
@@ -95,7 +98,10 @@ jobs:
   # is the question a release wants answered first; `suites` takes what `make complement-both` takes
   # (`csapi`, `fed`, or a `tests/<dir>` package) and `run` any -test.run regexp.
   complement:
-    if: github.event_name == 'workflow_dispatch'
+    # Two questions, one job. A push asks "did something that worked stop working" (advisory, blocked
+    # names skipped); a dispatch asks "how compliant is this build" (blocking, nothing skipped).
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    continue-on-error: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -122,7 +128,11 @@ jobs:
         env:
           COMPLEMENT: ${{ github.workspace }}/complement
           COMPLEMENT_OUT: ${{ runner.temp }}/complement
-          COMPLEMENT_SUITES: ${{ github.event.inputs.suites || 'csapi' }}
+          COMPLEMENT_SUITES: ${{ github.event.inputs.suites || 'csapi fed' }}
+          # A push run is a regression run: the blocked names are known red with a reason written down, so
+          # asking them again on every commit adds noise, not information. A dispatched run leaves this
+          # unset and answers the compliance question in full.
+          COMPLEMENT_SKIP_BLOCKED: ${{ github.event_name == 'push' && '1' || '' }}
           # The input arrives as itself and is translated below, because an input that cannot be
           # empty cannot mean "everything" - and a fallback name here would quietly turn "leave it
           # blank" into "run one test and call the suite green", which is the mistake this file has
@@ -142,6 +152,10 @@ jobs:
           git -C "$COMPLEMENT" log -1 --format='suite at %h %ad %s' --date=short | tee "$COMPLEMENT_OUT/suite.txt"
           # COMPLEMENT_SKIP_BLOCKED stays off on purpose: a run asked for by hand is the compliance
           # run, not a regression run, and it should say what it finds.
+          case "${COMPLEMENT_SKIP_BLOCKED:-}" in
+            1) echo "advisory mode: blocked names skipped, a red is reported and does not gate the pipeline" ;;
+            *) echo "compliance mode: every name in $COMPLEMENT_SUITES is asked and this job's verdict counts" ;;
+          esac
           sh deploy/complement/run-suites.sh | tee "$COMPLEMENT_OUT/summary.txt" || status=$?
           # Names on the page, not only in a log that needs a click and a token.
           sh deploy/complement/annotate.sh "$COMPLEMENT_OUT" notice
