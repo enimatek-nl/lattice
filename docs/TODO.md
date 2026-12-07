@@ -17,7 +17,11 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.54` on both instances**, `NRestarts=0`. It carries the self-healing stream counter and `media-unspool -vacuum`. Content left both databases on 2026-12-07 (50 pieces / 8.4 MB and 8 pieces / 909 kB) and both were vacuumed twice since - 9 256 960 → 9 134 080 and 80 310 272 → 79 503 360 bytes, `freelist_count` 0; sampled downloads byte-equal against the row's `sha256`, `media-unspool -report` answers "0 piece(s)" on both |
+| Live | **`Lattice/0.2.54` on `matrix.enimatek.nl`**, `NRestarts=0` - one homeserver, since `lattice.cybertim.net` was
+ decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter and
+ `media-unspool -vacuum`. Content left the database on 2026-12-07 and the file was vacuumed twice since (11 046 912 →
+ 10 149 888, then 80 310 272 → 79 503 360 bytes after the content and history import), `freelist_count` 0; sampled
+ downloads byte-equal against the row's `sha256`, `media-unspool -report` answers "0 piece(s)" |
 | `main` | nothing unreleased |
 | `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **535**, 2 skipped on purpose (the MSC3023 expectations) |

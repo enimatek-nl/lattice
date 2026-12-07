@@ -671,3 +671,29 @@ present under their rows, and a download per instance byte-equal against the `sh
 `lattice-enimatek` deliberately keeps its quadlet unit for now. It is the live homeserver, and the
 compose block for it is already written and commented with the five steps to move it - which is a step for
 a moment when a restart is cheap, not for the tail of a cleanup day.
+
+### 11.7 The project's own instance retired (2026-12-07)
+
+Four hours after the previous section, the operator said the word: `matrix.enimatek.nl` is to be the only
+homeserver this box answers, and `lattice.cybertim.net` held test data only. So the fold became a retirement.
+
+| what | how it went |
+|---|---|
+| data | `tar czf ~/switch/lattice-decommission-<ts>.tar.gz` (53 files in, 53 counted back), then `rm -rf ~/iac/lattice` |
+| container | `systemctl --user stop lattice.service`, `podman rm -f lattice` |
+| Caddy | the 8-line `lattice.cybertim.net { … }` site counted out by brace depth, kept in `~/switch/backups/lattice.cybertim.net.caddy-block.txt`, `caddy validate` before `podman restart -t 3 caddy` |
+| inventory | the `lattice:` service block replaced by a note saying what happened and that a return is a new service, not a rollback |
+| secrets | `~/.config/lattice.env` removed - checked first that the LiveKit key id it carried (`APIhUoBDhu6YBZ3`) is the one `livekit.yaml` trusts and that `~/.config/lattice-enimatek.env` holds it too |
+
+Read back after the removal: `Lattice/0.2.54` on `/_matrix/client/versions` and a working
+`/_matrix/federation/v1/version` for `matrix.enimatek.nl`, its well-known still naming both transport
+spellings, the RTC token route answering 401 to an unauthenticated caller, zero error lines around the Caddy
+restart, and `https://lattice.cybertim.net/` answering nothing at all (`000` - Caddy has no site for that
+name now). Two things were left on purpose: the DNS record for the old name, which lives with another
+provider, and the `AddHost=lattice.cybertim.net` line in the live unit - harmless in `/etc/hosts`, and it goes
+when the unit is next edited rather than costing the household's server a restart of its own.
+
+What this costs, said plainly: rooms and accounts that lived only there are gone, peers keep their own copies
+of the shared rooms, and a `@…:lattice.cybertim.net` identity can no longer sign in or be spoken to. What it
+does not cost: two-Lattice federation as coverage, because `tests/federation` runs two homeservers in one
+process and the Complement federation suite builds its own containers in CI.

@@ -25,6 +25,7 @@ Order on the host, as the user that owns the podman units:
 ./rollback.sh                     # if anything is wrong
 ```
 
-What these scripts will not do: delete anything, touch `livekit`, `livekit-redis`,
-`livekit-eturnal`, Synapse's volumes, or the `lattice` instance that serves
-`lattice.cybertim.net`.
+What these scripts will not do: delete anything, or touch `livekit`, `livekit-redis`,
+`livekit-eturnal` or Synapse's volumes. (They also used to leave a second instance alone - the one
+serving `lattice.cybertim.net`, decommissioned 2026-12-07, which makes this file's `AddHost` lines
+history rather than a live dependency.)

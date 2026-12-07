@@ -30,12 +30,13 @@ PublishPort=127.0.0.1:8010:8008
 #   the same names at 192.168.1.11 (ens19, LAN)  200, and /_matrix/federation answered
 #
 # So the container is given the LAN address for these names, which is what lets it reach the proxy
-# for: federation with a peer that lives on this machine (lattice.cybertim.net), its own well-known
-# and key checks at startup, and the LiveKit API. Caddy picks the site by SNI, so arriving at the LAN
-# address with the right name is enough. If ens19 changes, these lines change with it - net-check.sh
-# is the one command that says whether they still hold.
+# for: its own well-known and key checks at startup, federation with peers behind the same proxy, and the
+# LiveKit API. Caddy picks the site by SNI, so arriving at the LAN address with the right name is enough.
+# If ens19 changes, these lines change with it - net-check.sh is the one command that says whether they
+# still hold.
 AddHost=matrix.enimatek.nl:192.168.1.11
-AddHost=lattice.cybertim.net:192.168.1.11
+# AddHost=lattice.cybertim.net:192.168.1.11  # the second instance on this box is gone (2026-12-07); the line
+# stays as the reason the other two exist, and a rebuild can have it back if a peer ever lives here again
 AddHost=livekit.vaulteq.com:192.168.1.11
 
 # The data directory, like every other service in the inventory: a plain directory, ~/iac/lattice-enimatek,

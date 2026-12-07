@@ -8,20 +8,20 @@ would apply to every project on this machine, and this file applies here only.
 
 Lattice runs in podman on enimatek@vaulteq.com (see `/home/enimatek/projects/lattice` on that server for details).
 
-Two instances run there from one image. **`matrix.enimatek.nl` is the live one** - it took over from
-Synapse on 2026-12-06 and carries the household's accounts, rooms, content and history; read
-`docs/SWITCHOVER.md` before touching it, and never flip anything there without an explicit go-ahead.
-`lattice.cybertim.net` is the project's own instance and a federation peer for tests.
+One homeserver runs there: **`matrix.enimatek.nl`**, which took over from Synapse on 2026-12-06 and carries
+the household's accounts, rooms, content and history. Read `docs/SWITCHOVER.md` before touching it, and never
+flip anything there without an explicit go-ahead. The project's own instance, `lattice.cybertim.net`, was
+decommissioned on 2026-12-07 - its data was test data, and its last state is archived under `~/switch`.
+Tests that need two homeservers do not need a second one on this box: `tests/federation` runs in-process and
+the Complement suites stand up their own containers in CI.
 
-The deployment inventory is `~/iac/docker-compose.yaml` on that box, not this repository: it holds
-caddy, livekit, livekit-redis, both Lattice instances and - stopped, present for the rollback window -
-synapse, synapse-livekit and livekit-eturnal. Data lives in plain directories next to it
-(`~/iac/lattice`, `~/iac/lattice-enimatek`), secrets in `~/.config/lattice.env` and
-`~/.config/lattice-enimatek.env` (mode 600), never in git. Caddy is the only way in:
-`lattice.cybertim.net` to `127.0.0.1:8009` (host network) and `matrix.enimatek.nl` to
-`127.0.0.1:8010` (podman NAT). `lattice-enimatek` still has a quadlet unit; `lattice`'s is gone and
-its service is in the compose file, which is the shape everything is converging on.
-You are allowed to push any change and wait for the `.github/workflows/image.yml` to finish and reload lattice on lattice.cybertim.net which is same as vaulteq.com server but passed through caddy reverse proxy.
+The deployment inventory is `~/iac/docker-compose.yaml` on that box, not this repository: it holds caddy,
+livekit, livekit-redis and the commented blocks of what the switch retired (synapse, synapse-livekit,
+livekit-eturnal, stopped but present for the rollback window). `matrix.enimatek.nl` itself is still started by
+its quadlet unit `~/.config/containers/systemd/lattice-enimatek.container`; the compose file carries the same
+service commented, with the steps to move it. Data lives in `~/iac/lattice-enimatek` (a plain directory, not a
+podman volume), secrets in `~/.config/lattice-enimatek.env` (mode 600), never in git. Caddy is the only way in:
+`matrix.enimatek.nl` to `127.0.0.1:8010`, behind the podman NAT.
 
 Start every session by reading three files: `README.md` (what exists today, measured),
 `docs/PLAN.md` (the direction per domain, and what is deliberately not carried) and
