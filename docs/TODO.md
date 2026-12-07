@@ -114,6 +114,13 @@ release tag goes in — and none of those are code.
       and list state when an extension first turns on). Tracked as ledger row L6.
 
 ## Receipts, reads and notifications
+* [x] **PU-2 - Een gelezen kamer blijft een badge houden.** **gedaan op main, wacht op een release**
+      (2026-12-07). Bewijs: `tests/compat/unreadbadge_test.go` vraagt de velden `notification_count` en
+      `highlight_count` *bij naam* op de draad, in een gewone én een versutelde kamer (rood gezien: "a
+      client that is not told the count fell to zero keeps showing the old one"). Veldmeting op de live
+      server vóór de fix: na `read_markers` antwoordde `"unread_notifications":{}` - de ankers in de
+      database schoven wél op, de cliënt kreeg het alleen nooit te horen, en in een versutelde kamer is
+      `notification_count === 0` het enige ontsignaal dat matrix-js-sdkkent. Zie FINDINGS.md.
 
 * [ ] **PU-1 - Push notifications arrive after the switch.** Proof: `@operator` and `@family-a` each get
       one on a DM. Two defects stood in the way and both are fixed on main (`5c687b9`): the notify body

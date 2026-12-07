@@ -49,9 +49,21 @@ type Timeline struct {
 }
 
 // UnreadNotifications carries highlight and notification counts.
+//
+// Both numbers are written even when they are zero, which is the whole point of this type. A
+// client treats an absent field as "nothing was said" and keeps what it has, so a room the reader
+// has finished would keep its badge forever; the specification makes both fields required for that
+// reason. matrix-js-sdk spells the dependency out: in an encrypted room it only accepts a total
+// count when it is exactly 0 (`unread_notifications.notification_count === 0`), so a response
+// without the field cannot clear the badge of a room whose messages it encrypts - which is what a
+// migrated account notices as a channel that never stops shouting.
+//
+// The per-conversation object of MSC3771 keeps its omission rule: that proposal says a thread with
+// nothing waiting may be left out, and the same client clears every thread the object does not
+// name.
 type UnreadNotifications struct {
-	NotificationCount int64 `json:"notification_count,omitempty"`
-	HighlightCount    int64 `json:"highlight_count,omitempty"`
+	NotificationCount int64 `json:"notification_count"`
+	HighlightCount    int64 `json:"highlight_count"`
 }
 
 // JoinedRoom is the /sync "join" section of a single room.

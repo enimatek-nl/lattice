@@ -3911,3 +3911,41 @@ wacht op zijn backoff, dus "de bytes noemen hem niet" zou óók waar zijn als er
 een afwezigheidsbewering die niets ontkracht. De federatietest maakt de peer daarom kort onbereikbaar om de
 transactie in flight te houden (toe voor de eigen aankondiging, met de payload als bewijs) en telt items
 voor de vreemde.
+
+## Een nul die niet wordt uitgesproken, bestaat niet (2026-12-07)
+
+**Wat er gemeten werd, is de rauwe sync en niet de structuur.** Een wegwerp-paar op de live-server: het
+bericht dat een ander noemt geeft bij binnenkomst
+`"unread_notifications":{"notification_count":1,"highlight_count":1}`, en na `POST /read_markers` met
+`fully_read` én `read_receipt` op dat event: **`"unread_notifications":{}`**. De ankerposities in de
+database waren wél opgeschoven - de server wist dus best dat de kamer gelezen was; hij zei het alleen
+niet. `internal/matrix/sync.go` gaf beide cijfers `omitempty` mee, en een nul integer verdwijnt daarachter.
+
+**Waarom dat een badge vastzet.** matrix-js-sdk (`src/sync.ts`, develop 2026-12-07) zegt:
+
+```ts
+if (!encrypted || joinObj.unread_notifications.notification_count === 0) { … Total … }
+```
+
+In een kamer mét `m.room.encryption` aanvaardt de cliënt het totaal van de server dus **alleen als het
+getal er staat en nul is**; een afwezend veld leest als "hier is niets over gezegd" en het cijfer op het
+scherm blijft staan. De specificatie maakt beide velden van `unread_notifications` verplicht, juist omdat
+"geen cijfer" en "geen ongelezen" twee verschillende verhalen zijn.
+
+**De afwezigheid die wél mag.** Het per-conversation-object van MSC3771 houdt zijn `omitempty`: dezelfde
+cliënt doet `resetThreadUnreadNotificationCountFromSync(Object.keys(...))` en "elke thread die niet in
+dit object staat heeft impliciet nul meldingen" - zonder het object reset hij ze allemaal. Een regel voor
+twee plaatsen opschroeven zou dus een gat dichten en een ander openen.
+
+**Vastgepind, en rood gezien.** `tests/compat/unreadbadge_test.go` leest het object van de draad af als
+map en vraagt om de velden *bij naam*; een structuur kan een uitgesproken nul niet onderscheiden van een
+nul die het zelf verzon. Met `omitempty` terug erin falen beide tests ("notification_count is missing
+from the response, and a client that is not told the count fell to zero keeps showing the old one" en
+"an encrypted room that was read has to answer notification_count: 0").
+
+**Wat hierbuiten blijft, bij de cliënt.** Voor de *highlight* in een versutelde kamer geldt een andere,
+eigenwijsere regel: `if (!encrypted || local <= 0)` - de cliënt vertrouwt daar zijn eigen telling en laat
+die only door zichzelf op nul zetten (vandaar dat "mark as read" in Element Web wél werkt). Hun eigen
+code-comment noemt MSC2654 als de reparatie daarvan. De vermeldingen zelf waren overigens terecht: een
+bericht waarin de weergavenaam als heel woord voorkomt, is volgens `.m.rule.contains_display_name` een
+vermelding, en onze matcher doet dat op woordgrenzen - dus `pad/naar/naam` is er geen.
