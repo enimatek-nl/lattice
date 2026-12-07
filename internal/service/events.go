@@ -70,130 +70,144 @@ func (s *Service) AppendEvent(ctx context.Context, draft *EventDraft) (*persist.
 		content = matrix.RawMessage("{}")
 	}
 
-	pos := s.nextStreamPos()
 	var created *persist.Event
 
 	// The room version decides the shape of every event in the room, and it is needed
 	// after the transaction too: a peer receives the event in the form its room version
 	// defines, not the form this server stores for clients.
 	version := ""
-	err := s.db.Tx(func(tx *gorm.DB) error {
-		rooms := persist.NewRoomRepo(tx)
-		room, err := rooms.Get(draft.RoomID)
-		if err != nil {
-			if persist.IsNotFound(err) {
-				return matrix.ErrNotFound("no such room %s", draft.RoomID)
-			}
-			return matrix.ErrInternal(err)
-		}
-
-		// The event is first built and signed in the form the room version defines,
-		// because its id depends on that form: in room version 3 and later the id is a
-		// hash over the event including the events it cites and the hash that covers
-		// its content. Doing this inside the transaction is what keeps the cited events
-		// the ones that were current when the event was made.
-		originServerTS := s.NowMS()
-		version = RoomVersionOf(room)
-		packet := draft.prebuilt
-		if packet == nil {
-			built, err := s.BuildPDU(ctx, tx, draft, version, originServerTS)
+	// The position is taken inside the attempt, not before it: a retry has to arrive with a number
+	// nobody has used in the meantime, and reusing the one that just collided would collide again.
+	store := func() error {
+		pos := s.nextStreamPos()
+		return s.db.Tx(func(tx *gorm.DB) error {
+			rooms := persist.NewRoomRepo(tx)
+			room, err := rooms.Get(draft.RoomID)
 			if err != nil {
+				if persist.IsNotFound(err) {
+					return matrix.ErrNotFound("no such room %s", draft.RoomID)
+				}
+				return matrix.ErrInternal(err)
+			}
+
+			// The event is first built and signed in the form the room version defines,
+			// because its id depends on that form: in room version 3 and later the id is a
+			// hash over the event including the events it cites and the hash that covers
+			// its content. Doing this inside the transaction is what keeps the cited events
+			// the ones that were current when the event was made.
+			originServerTS := s.NowMS()
+			version = RoomVersionOf(room)
+			packet := draft.prebuilt
+			if packet == nil {
+				built, err := s.BuildPDU(ctx, tx, draft, version, originServerTS)
+				if err != nil {
+					return err
+				}
+				packet = built
+				if err := s.SignAndIdentify(ctx, packet); err != nil {
+					return err
+				}
+			}
+			// The room's rules are asked about this event the same way they are asked about an
+			// event arriving from a peer, before anything of it is written.
+			if err := s.judgeLocalEvent(ctx, tx, draft.RoomID, version, packet); err != nil {
 				return err
 			}
-			packet = built
-			if err := s.SignAndIdentify(ctx, packet); err != nil {
-				return err
+
+			events := persist.NewEventRepo(tx)
+			event := &persist.Event{
+				EventID:        packet.eventID,
+				RoomID:         draft.RoomID,
+				StreamPos:      pos,
+				Type:           draft.Type,
+				Sender:         draft.Sender,
+				OriginServerTS: originServerTS,
+				Content:        string(content),
+				Depth:          depthOf(packet),
+				JSON:           packet.encoded,
+				PrevEvents:     encodedIDs(packet.prevIDs),
+				AuthEvents:     encodedIDs(packet.authIDs),
 			}
-		}
-		// The room's rules are asked about this event the same way they are asked about an
-		// event arriving from a peer, before anything of it is written.
-		if err := s.judgeLocalEvent(ctx, tx, draft.RoomID, version, packet); err != nil {
-			return err
-		}
+			if draft.StateKey != nil {
+				event.StateKey = *draft.StateKey
+				event.IsState = true
+			}
+			// An event made here is received here, so the two timestamps MSC4354 takes the lesser
+			// of are the same one, and the clamp to an hour happens inside the helper.
+			event.StickyExpiresTS = persist.StickyExpiry(originServerTS, originServerTS, draft.StickyDurationMS)
+			event.RelatesTo, event.RelType = relationOf(content)
+			// An event made here cites the room's own leaves, so its place in the graph is counted
+			// from them like any other: the depth this server wrote for it is a claim its peers may
+			// or may not believe, and the position is what the room's timelines are read in.
+			event.TopoPos = topoPosition(events, draft.RoomID, packet.prevIDs, event.Depth)
+			if err := events.Create(event); err != nil {
+				return fmt.Errorf("insert event at position %d: %w", pos, err)
+			}
 
-		events := persist.NewEventRepo(tx)
-		event := &persist.Event{
-			EventID:        packet.eventID,
-			RoomID:         draft.RoomID,
-			StreamPos:      pos,
-			Type:           draft.Type,
-			Sender:         draft.Sender,
-			OriginServerTS: originServerTS,
-			Content:        string(content),
-			Depth:          depthOf(packet),
-			JSON:           packet.encoded,
-			PrevEvents:     encodedIDs(packet.prevIDs),
-			AuthEvents:     encodedIDs(packet.authIDs),
-		}
-		if draft.StateKey != nil {
-			event.StateKey = *draft.StateKey
-			event.IsState = true
-		}
-		// An event made here is received here, so the two timestamps MSC4354 takes the lesser
-		// of are the same one, and the clamp to an hour happens inside the helper.
-		event.StickyExpiresTS = persist.StickyExpiry(originServerTS, originServerTS, draft.StickyDurationMS)
-		event.RelatesTo, event.RelType = relationOf(content)
-		// An event made here cites the room's own leaves, so its place in the graph is counted
-		// from them like any other: the depth this server wrote for it is a claim its peers may
-		// or may not believe, and the position is what the room's timelines are read in.
-		event.TopoPos = topoPosition(events, draft.RoomID, packet.prevIDs, event.Depth)
-		if err := events.Create(event); err != nil {
-			return fmt.Errorf("insert event: %w", err)
-		}
-
-		if draft.StateKey != nil {
-			state := persist.NewStateRepo(tx)
-			if err := state.Upsert(&persist.RoomState{
-				RoomID:    draft.RoomID,
-				Type:      draft.Type,
-				StateKey:  *draft.StateKey,
-				EventID:   event.EventID,
-				StreamPos: pos,
-				Sender:    draft.Sender,
-				Content:   event.Content,
+			if draft.StateKey != nil {
+				state := persist.NewStateRepo(tx)
+				if err := state.Upsert(&persist.RoomState{
+					RoomID:    draft.RoomID,
+					Type:      draft.Type,
+					StateKey:  *draft.StateKey,
+					EventID:   event.EventID,
+					StreamPos: pos,
+					Sender:    draft.Sender,
+					Content:   event.Content,
+				}); err != nil {
+					return fmt.Errorf("update room state: %w", err)
+				}
+				if err := s.applySideEffects(tx, draft, event, pos); err != nil {
+					return err
+				}
+			}
+			// Redaction is the one message event with a side effect: it strips the
+			// event it points at, whichever way the redaction was appended.
+			if draft.Type == matrix.TypeRedaction {
+				if err := applyRedaction(tx, event); err != nil {
+					return err
+				}
+			}
+			// The new event takes the place of the leaves it cited: a graph whose leaves
+			// are never retired grows a fork for every concurrent send.
+			if err := events.AdvanceForwardExtremities(draft.RoomID, packet.prevIDs, &persist.ForwardExtremity{
+				EventID:        event.EventID,
+				Depth:          event.Depth,
+				OriginServerTS: event.OriginServerTS,
+				TopoPos:        event.TopoPos,
 			}); err != nil {
-				return fmt.Errorf("update room state: %w", err)
+				return fmt.Errorf("advance the graph leaves: %w", err)
 			}
-			if err := s.applySideEffects(tx, draft, event, pos); err != nil {
-				return err
-			}
-		}
-		// Redaction is the one message event with a side effect: it strips the
-		// event it points at, whichever way the redaction was appended.
-		if draft.Type == matrix.TypeRedaction {
-			if err := applyRedaction(tx, event); err != nil {
-				return err
-			}
-		}
-		// The new event takes the place of the leaves it cited: a graph whose leaves
-		// are never retired grows a fork for every concurrent send.
-		if err := events.AdvanceForwardExtremities(draft.RoomID, packet.prevIDs, &persist.ForwardExtremity{
-			EventID:        event.EventID,
-			Depth:          event.Depth,
-			OriginServerTS: event.OriginServerTS,
-			TopoPos:        event.TopoPos,
-		}); err != nil {
-			return fmt.Errorf("advance the graph leaves: %w", err)
-		}
 
-		if draft.TxnID != "" {
-			txn := persist.NewTxnRepo(tx)
-			if err := txn.Set(&persist.Txn{
-				UserID:    draft.Sender,
-				Kind:      txnKind(draft.Kind),
-				RoomID:    draft.RoomID,
-				TxnID:     draft.TxnID,
-				DeviceID:  draft.DeviceID,
-				EventID:   event.EventID,
-				StreamPos: pos,
-				SentTS:    event.OriginServerTS,
-			}); err != nil {
-				return fmt.Errorf("record transaction: %w", err)
+			if draft.TxnID != "" {
+				txn := persist.NewTxnRepo(tx)
+				if err := txn.Set(&persist.Txn{
+					UserID:    draft.Sender,
+					Kind:      txnKind(draft.Kind),
+					RoomID:    draft.RoomID,
+					TxnID:     draft.TxnID,
+					DeviceID:  draft.DeviceID,
+					EventID:   event.EventID,
+					StreamPos: pos,
+					SentTS:    event.OriginServerTS,
+				}); err != nil {
+					return fmt.Errorf("record transaction: %w", err)
+				}
 			}
-		}
-		created = event
-		return nil
-	})
+			created = event
+			return nil
+		})
+	}
+
+	err := store()
+	if err != nil && persist.IsDuplicate(err) && s.healStreamPos() {
+		// The position this attempt took was already used by a writer outside this process - an
+		// import run against a live database, a restore, a second server sharing one file. One more
+		// attempt from the healed counter is the difference between a message that lands and a 500
+		// that nobody in a client can explain. It runs once: a conflict that the counter was not
+		// behind is an event id already present, and repeating it would only repeat the error.
+		err = store()
+	}
 	if err != nil {
 		return nil, err
 	}

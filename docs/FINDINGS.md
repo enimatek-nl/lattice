@@ -3803,3 +3803,38 @@ where content lives. The volume-backed instance needed its vacuum from a throwaw
 (`podman run --rm -v lattice-data:/data python:3.12-alpine`) because a rootless volume's files are not
 readable from the host account - the instance whose data is a plain directory in the inventory
 (`~/iac/lattice-enimatek`) vacuums from the host directly.
+
+## A maintenance command run against a running server stole its stream positions (2026-12-07)
+
+`-media recent -history-since 90d` was run against `matrix.enimatek.nl` while it was serving, and the
+write itself succeeded - 606 files (248.3 MB) and 18 815 events (26.5 MB) into 15 rooms. Minutes later
+the log filled with:
+
+```
+PUT /_matrix/client/v3/rooms/!tyJthi9of…/send/m.room.message/1796620580488__inc484:
+  M_UNKNOWN: internal server error: insert event: duplicated key not allowed
+```
+
+* The server allocates stream positions from a counter seeded once at start-up
+  (`service.New` → `db.LatestStreamPos()`), because a restarted server must not reissue positions that
+  clients hold tokens for.
+* The import is another process. It read the same maximum, took its own block, and left the database at
+  `max(stream_pos) = 27 218` while the running server was still handing out positions from `8 4xx`.
+  `events.stream_pos` is a unique index, so **every local send collided** - people in a room they were
+  still in, unable to talk, with an error that names no cause.
+* Repair at the time: `systemctl --user restart lattice-enimatek`, which re-seeds the counter. Zero
+  collisions afterwards.
+
+*Rule:* a server that is the only writer is an assumption, not a property. A unique index over a
+counter allocated in memory is a claim about the whole file, so the collision is read as what it says -
+the counter is behind the database - and the write is retried once from above (`Service.healStreamPos`).
+Healing is refused when the counter was **not** behind, because then the conflict is a different unique
+index (an event id this server already holds) and a retry would only repeat it.
+*Test:* `TestASendSurvivesAWriterThatTookItsPositions` plants a block of foreign positions starting at
+the very next number the server would take - which is what an import does - and sends. Seen red without
+the healing with the live symptom (`500 M_UNKNOWN` on `PUT /send`), green with it, and the retried
+message reads back in the timeline in front of the older one.
+*Also learned:* the same run made `cp -a` visible. Copying the source database out of the Synapse
+container's mount with `-a` preserved its SELinux MLS categories (`container_file_t:s0:c122,c226`), and
+the lattice container - which lives in a different category set - was refused: `permission denied` on a
+world-readable file. Copy between two containers' mounts without preserving the label, or relabel.

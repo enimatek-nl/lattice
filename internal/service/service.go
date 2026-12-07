@@ -287,6 +287,39 @@ func (s *Service) nextStreamPos() uint64 {
 // is only fit for ordering writes among themselves.
 func (s *Service) StreamPos() uint64 { return s.stream.Load() }
 
+// healStreamPos moves the position counter above the highest position the database holds, and says
+// whether it had to.
+//
+// A server allocates from a counter seeded at start-up, which is correct as long as it is the only
+// writer. `lattice import-synapse` run against a database that is being served is not that: it takes
+// a block of positions of its own, and every send afterwards collides - the operator sees
+// "duplicated key not allowed" on PUT /send and no reason attached. Measured on 2026-12-07 after a
+// 18 815-event history import: the database stood at 27 218 while the running server was still handing
+// out positions from 8 4xx, and no message could be written until the server was restarted.
+//
+// So the collision is read as what it is: the counter is behind. The answer is to move it above the
+// database and try the write again, not to ask an operator to restart a homeserver because a
+// maintenance command was allowed to run while it was up. A conflict the counter was NOT behind is a
+// different unique index - an event id this server already holds - and this says so by returning false
+// rather than healing into a retry that cannot help.
+func (s *Service) healStreamPos() bool {
+	latest, err := s.db.LatestStreamPos()
+	if err != nil {
+		return false
+	}
+	for {
+		here := s.stream.Load()
+		if here > latest {
+			return false
+		}
+		if s.stream.CompareAndSwap(here, latest) {
+			log.Printf("stream: a writer outside this process holds positions up to %d; the counter moved above it "+
+				"(was %d) and the refused write is retried once", latest, here)
+			return true
+		}
+	}
+}
+
 // committedStreamPos returns the highest position whose change is stored. A sync
 // answers from this, never from StreamPos: a reader that took the counter between
 // a write taking its position and that write landing would answer from a position
