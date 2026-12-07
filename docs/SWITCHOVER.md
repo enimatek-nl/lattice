@@ -706,3 +706,44 @@ What this costs, said plainly: rooms and accounts that lived only there are gone
 of the shared rooms, and a `@…:lab.example.org` identity can no longer sign in or be spoken to. What it
 does not cost: two-Lattice federation as coverage, because `tests/federation` runs two homeservers in one
 process and the Complement federation suite builds its own containers in CI.
+
+---
+
+## 14. Where the definition lives now (2026-12-07)
+
+The table in §1 is a measurement of the moment the plan was written, and two of its rows are now
+history: the `lattice.container` quadlet unit named there belonged to the project's own instance,
+which was decommissioned, and the instance that answers `matrix.example.org` — this runbook's own
+result — has moved out of `~/.config/containers/systemd/` as well.
+
+**One owner, named in the machine's inventory.** The homeserver is a service in
+`~/iac/docker-compose.yaml` like every other container on that box, and `podman-compose` is how it is
+started, restarted and read:
+
+```
+podman-compose up -d <instance>          # after a `podman pull` of :latest
+podman-compose restart <instance>        # 11 s measured, no manual rm
+```
+
+The quadlet unit is not deleted; its last state is under `~/switch/backups/` beside the earlier
+versions of the compose file. The reasons, all measured on the day of the move:
+
+* **a container name cannot have two owners** — with a unit and a compose block both naming it, the
+  next `podman-compose up` recreates (in effect deletes) the container systemd was supervising;
+* **`restart: unless-stopped` only means something with `podman-restart.service` enabled**, and that
+  unit is enabled (`Linger=yes`), which is what carries the homeserver across a reboot now that
+  systemd's `Restart=always` is gone with the unit;
+* **the block was written from `podman inspect`, not from memory** — the published loopback port, both
+  binds, the uid pair, the three `extra_hosts` lines and every `LATTICE_*` name the running process
+  carried, including `LATTICE_FEDERATION_ADVERTISE=…:443` (§4's port lesson) rather than the
+  port-less spelling an older draft of the block still had.
+
+`deploy/switchover/<instance>.container` stays in this repository as the artifact phase A was built
+from, marked as such; it is not what runs. `net-check.sh` with real names after the move: the domain
+200, the SFU 200, the decommissioned test name no answer (its Caddy site is gone, so the
+`extra_hosts` line is inert and can leave with its DNS record — it no longer waits for a restart that
+costs the household something, because the move already was that restart).
+
+What is deliberately **not** cleaned up in the inventory, with sizes in TODO OPS-4: the old server's
+config directory and its signing keys, its media store, and the two Caddy sites that pointed at the
+retired JWT service and TURN daemon. Deleting data is a decision, not a housekeeping step.

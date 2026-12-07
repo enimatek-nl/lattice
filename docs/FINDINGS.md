@@ -3949,3 +3949,44 @@ die only door zichzelf op nul zetten (vandaar dat "mark as read" in Element Web 
 code-comment noemt MSC2654 als de reparatie daarvan. De vermeldingen zelf waren overigens terecht: een
 bericht waarin de weergavenaam als heel woord voorkomt, is volgens `.m.rule.contains_display_name` een
 vermelding, en onze matcher doet dat op woordgrenzen - dus `pad/naar/naam` is er geen.
+
+## Een container heeft één eigenaar (2026-12-07)
+
+De inventaris van de machine (`~/iac/docker-compose.yaml`) zei dat Synapse er nog stond en dat de
+homeserver *ergens anders* vandaan kwam: een quadlet-unit. De containers zelf waren allang weg. Een
+inventaris die de werkelijkheid beschrijft is geen versiering - het is het enige bestand waarop een
+volgende persoon vertrouwt als de server om één uur 's nachts stil staat.
+
+**Verhuisd, met de werkelijkheid als bron.** Eerst opgescheurd wat er draaide, niet wat er herinnerd
+werd: `podman inspect` gaf image, `--user 1000:1000`, `userns=private`, `network=podman`,
+`--publish 127.0.0.1:8010:8008`, drie `--add-host`-regels naar ens19, en twee binds
+(`./lattice-homeserver:/data:z`, `~/switch:/import:ro,z`). Daarna de volgorde die geen gat laat:
+
+```
+systemctl --user stop <instantie>                      # systemd laat los, container is --rm
+mv ~/.config/containers/systemd/<instantie>.container ~/switch/backups/
+systemctl --user daemon-reload                         # en niet vergeten: anders blijft de eenheid bestaan
+podman-compose up -d <instantie>                       # scopes: ALLÉÉN deze service
+```
+
+**De scope is de veiligheid.** Tegenover negen draaiende containers roep je in die boom geen
+`podman-compose up -d` zonder naam aan: het bestand is dan de bedoeling en de live processen zijn dat
+niet. Met de servicenaam ernaast gebeurt er niets met caddy, livekit of de rest - gemeten: hun
+`Up`-tijden staan ongemoeid (47 h, 6 h, 2 h).
+
+**Wat daarna gelezen werd.** Image ongewijzigd (`734efc4763f4`), `restart=unless-stopped`, beide binds,
+dezelfde loopback-publicatie, `Lattice/0.2.56` door Caddy, `{"m.server":"matrix…l:443"}`,
+`/_matrix/key/v2/server` 200, een download van **46 589 260 bytes** byte-gelijk door de server zélf én
+via het publieke pad, en `podman-compose restart <instantie>`: exit 0 in **11 seconden**, daarna weer
+`Lattice/0.2.56`. De net-check uit `deploy/switchover/` met de echte namen: eigen domein 200, SFU 200,
+de ontmantelde test-instantie géén antwoord - haar Caddy-site is weg, dus die `extra_hosts`-regel is
+inert en kan met het DNS-record mee.
+
+**`restart:` betekent niets zonder die ene eenheid.** Voor containers uit compose is
+`podman-restart.service` wat `restart: unless-stopped` bij een boot waar maakt (aangezet 2026-12-07,
+`Linger=yes`); systemd's `Restart=always` verdween met de unit mee.
+
+**Bijvangst van de controle.** De startregel `N queued transaction(s) … waiting for peers` is waar de
+vlakke noemer faalt: 463 rijen, waarvan **460 voor één peer** die niets antwoordt (well-known en
+`:8448` geven beide geen verbinding, ter vergelijking een andere peer geeft 200), één voor een peer die
+voor altijd weg is. Zie TODO FL-1.

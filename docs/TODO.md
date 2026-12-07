@@ -145,6 +145,20 @@ release tag goes in — and none of those are code.
       work already done).
 
 ## Federation
+* [ ] **FL-1 - Transactions for a destination that answers nothing.** The startup line counts them
+      flat - `463 queued transaction(s) … waiting for peers` - and the measurement behind it is
+      460 rows for one peer whose well-known and `:8448` both refuse a connection, plus one row for a
+      server that no longer exists. *Proof:* `/versions`-style visibility first (`GET
+      /_lattice/federation/queue` names destinations and their counts, not just a total), then
+      `lattice federation-flush <destination> -yes`, which drops that destination's queued items and
+      prints how many it removed and what the oldest was - so a flush is a decision with a receipt,
+      not an unremembered DELETE.
+* [ ] **OPS-4 - What the old homeserver left on disk.** Nothing runs it and the inventory says so, but
+      three things are still there: its config directory with signing keys (86 MB), its media store
+      (4.7 GB - 606 files were imported 2026-12-07, the rest stayed behind on purpose), and two dead
+      Caddy sites (`jwt…` for the retired JWT service, `turn…` for eturnal). *Proof:* an operator
+      decision per line, then `git log` in the inventory plus `caddy validate` and a restart for the
+      sites; the data has no proof and no undo, so the operator's word is the record.
 
 * [ ] **FE-1 — Stop forgetting a refused device-list announcement**: keep a pending set per
       destination, mark `(destination, user)` dirty when the ephemeral part is refused, and
