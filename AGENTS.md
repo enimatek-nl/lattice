@@ -6,22 +6,22 @@ people in a chat room, from a process that is confined to it.
 Write the instructions for that room here. Anything in a parent directory
 would apply to every project on this machine, and this file applies here only.
 
-Lattice runs in podman on enimatek@vaulteq.com (see `/home/enimatek/projects/lattice` on that server for details).
+Lattice runs in podman on operator@host.example.org (see `/home/operator/projects/lattice` on that server for details).
 
-One homeserver runs there: **`matrix.enimatek.nl`**, which took over from Synapse on 2026-12-06 and carries
+One homeserver runs there: **`matrix.example.org`**, which took over from Synapse on 2026-12-06 and carries
 the household's accounts, rooms, content and history. Read `docs/SWITCHOVER.md` before touching it, and never
-flip anything there without an explicit go-ahead. The project's own instance, `lattice.cybertim.net`, was
+flip anything there without an explicit go-ahead. The project's own instance, `lab.example.org`, was
 decommissioned on 2026-12-07 - its data was test data, and its last state is archived under `~/switch`.
 Tests that need two homeservers do not need a second one on this box: `tests/federation` runs in-process and
 the Complement suites stand up their own containers in CI.
 
 The deployment inventory is `~/iac/docker-compose.yaml` on that box, not this repository: it holds caddy,
 livekit, livekit-redis and the commented blocks of what the switch retired (synapse, synapse-livekit,
-livekit-eturnal, stopped but present for the rollback window). `matrix.enimatek.nl` itself is still started by
-its quadlet unit `~/.config/containers/systemd/lattice-enimatek.container`; the compose file carries the same
-service commented, with the steps to move it. Data lives in `~/iac/lattice-enimatek` (a plain directory, not a
-podman volume), secrets in `~/.config/lattice-enimatek.env` (mode 600), never in git. Caddy is the only way in:
-`matrix.enimatek.nl` to `127.0.0.1:8010`, behind the podman NAT.
+livekit-eturnal, stopped but present for the rollback window). `matrix.example.org` itself is still started by
+its quadlet unit `~/.config/containers/systemd/lattice-homeserver.container`; the compose file carries the same
+service commented, with the steps to move it. Data lives in `~/iac/lattice-homeserver` (a plain directory, not a
+podman volume), secrets in `~/.config/lattice-homeserver.env` (mode 600), never in git. Caddy is the only way in:
+`matrix.example.org` to `127.0.0.1:8010`, behind the podman NAT.
 
 Start every session by reading three files: `README.md` (what exists today, measured),
 `docs/PLAN.md` (the direction per domain, and what is deliberately not carried) and

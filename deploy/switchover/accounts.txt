@@ -1,9 +1,9 @@
 # The accounts that move. One localpart per line; # starts a comment.
-# @tokbot:matrix.enimatek.nl is deliberately absent (operator decision 2026-12-06):
+# @bot-b:matrix.example.org is deliberately absent (operator decision 2026-12-06):
 # it does not move. With Synapse stopped it simply is not there any more, and it
 # returns on a rollback because its account never left the source database.
-enimatek
-weena
+operator
+family-a
 max
-sophie
-pico
+family-b
+bot-a

@@ -65,7 +65,7 @@ func LegacyAudit() []LegacyRow {
 			Exit: "this server is the only token issuer of the LiveKit deployment - every homeserver " +
 				"that shares the SFU runs Lattice or another MSC4195 server - then drop the plain " +
 				"identity from liveKitIdentityMatches and match the hash alone",
-			Chase: "whoever runs the other homeservers that share livekit.vaulteq.com, and whoever " +
+			Chase: "whoever runs the other homeservers that share sfu.example.org, and whoever " +
 				"runs the standalone JWT service: retire it, or give it MSC4195's derivation",
 			Uses: -1,
 		},
@@ -171,7 +171,7 @@ func LegacyAudit() []LegacyRow {
 				"drop the token and sync from the start. matrix-js-sdk's src/sync.ts (develop, " +
 				"2026-12-06) contains no such handling: it counts failures and after three puts the " +
 				"client in SyncState.Error, retrying the same token - measured on the day " +
-				"matrix.enimatek.nl moved here, where Element Web showed the error and never " +
+				"matrix.example.org moved here, where Element Web showed the error and never " +
 				"recovered while the sliding-sync path restarted on its own",
 			Exit: "CarriedPositionUses stops growing for thirty days while the accounts are in daily " +
 				"use (GET /_lattice/legacy is the place that says so); then delete PositionOf's rule " +
@@ -195,7 +195,7 @@ func LegacyAudit() []LegacyRow {
 				"created before a client did that has no event to be found. Measured 2026-12-06 in a " +
 				"direct message imported from Synapse: both people joined, both dialled, every token " +
 				"request answered 403 slot m.call#room is not open in " +
-				"!phWiIiQPMGzqTLIcJt:matrix.enimatek.nl, and the room's only call state was the " +
+				"!phWiIiQPMGzqTLIcJt:matrix.example.org, and the room's only call state was the " +
 				"legacy org.matrix.msc3401.call.member rows the import carried. An absent event is " +
 				"silence, not a refusal",
 			Exit: "when SlotlessRoomUses stops growing for a release (watch GET /_lattice/legacy) " +

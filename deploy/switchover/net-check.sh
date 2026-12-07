@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One command that says whether the NAT setup in lattice-enimatek.container still holds
+# One command that says whether the NAT setup in lattice-homeserver.container still holds
 # (docs/SWITCHOVER.md). It checks three things and prints what it saw, so a future reader
 # does not have to re-derive why the unit carries AddHost lines:
 #
@@ -10,9 +10,9 @@
 #
 set -uo pipefail
 
-LAN=${LAN:-192.168.1.11}
+LAN=${LAN:-192.0.2.10}
 PORT=${PORT:-8010}
-NAMES=${NAMES:-"matrix.enimatek.nl lattice.cybertim.net livekit.vaulteq.com"}
+NAMES=${NAMES:-"matrix.example.org lab.example.org sfu.example.org"}
 IMAGE=${IMAGE:-curlimages/curl:latest}
 status=0
 

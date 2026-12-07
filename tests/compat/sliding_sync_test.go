@@ -2557,7 +2557,7 @@ func seedDanglingRedaction(t *testing.T, server *Server, roomID string, session 
 		Sender:         session.UserID,
 		OriginServerTS: time.Now().UnixMilli(),
 		Content: string(matrix.Encode(map[string]any{
-			"redacts": "$gone:cluephone.org",
+			"redacts": "$gone:peer.example.org",
 			"reason":  "the target was never sent to this server",
 		})),
 	}); err != nil {

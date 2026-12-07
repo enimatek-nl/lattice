@@ -71,7 +71,7 @@ type pushDevice struct {
 	// when the map is empty), and a gateway checks the type before anything else: sending the
 	// action list answers 400 {"error":"tweaks is of invalid type"}.
 	//
-	// Measured on this host with the operator's own imported pusher after matrix.enimatek.nl
+	// Measured on this host with the operator's own imported pusher after matrix.example.org
 	// moved here: the notification row was written, the push rules matched, the pusher was
 	// registered and reachable - and no phone ever rang, because every POST to the gateway was
 	// refused for the shape of this one field. The test that covered it agreed, because the

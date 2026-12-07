@@ -6,14 +6,14 @@
 #   ./phase-a.sh            copy the source, dry-run, show the report
 #   ./phase-a.sh --write    also write it into the shadow database, then run -verify
 #
-# Run it on the host, as the user that owns the podman units (enimatek).
+# Run it on the host, as the user that owns the podman units (operator).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC_DB=${SRC_DB:-/opt/storage/enimatek/synapse/db/homeserver.db}
+SRC_DB=${SRC_DB:-/srv/matrix/synapse/db/homeserver.db}
 DIR=${DIR:-"$HOME/switch"}
-CONTAINER=${CONTAINER:-lattice-enimatek}
-DOMAIN=${DOMAIN:-matrix.enimatek.nl}
+CONTAINER=${CONTAINER:-lattice-homeserver}
+DOMAIN=${DOMAIN:-matrix.example.org}
 PORT=${PORT:-8010}
 COPY="$DIR/homeserver.copy.db"
 
@@ -51,11 +51,11 @@ chcon -t container_file_t "$COPY"* 2>/dev/null || true
 
 echo "== 2. the instance has to answer on :$PORT with its own database"
 if ! curl -fsS "http://127.0.0.1:$PORT/_matrix/client/versions" >/dev/null 2>&1; then
-	echo "   lattice-enimatek is not up. Install it once:"
-	echo "     cp $HERE/lattice-enimatek.container ~/.config/containers/systemd/"
-	echo "     cp $HERE/lattice-enimatek.env.example ~/.config/lattice-enimatek.env   # fill it in, chmod 600"
+	echo "   lattice-homeserver is not up. Install it once:"
+	echo "     cp $HERE/lattice-homeserver.container ~/.config/containers/systemd/"
+	echo "     cp $HERE/lattice-homeserver.env.example ~/.config/lattice-homeserver.env   # fill it in, chmod 600"
 	echo "     systemctl --user daemon-reload"
-	echo "     systemctl --user start lattice-enimatek.service"
+	echo "     systemctl --user start lattice-homeserver.service"
 	exit 1
 fi
 # There is no handler at / on this server, so liveness and identity come from the two endpoints that

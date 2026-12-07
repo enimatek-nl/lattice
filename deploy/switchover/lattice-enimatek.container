@@ -1,5 +1,5 @@
 [Unit]
-Description=Lattice homeserver for matrix.enimatek.nl
+Description=Lattice homeserver for matrix.example.org
 Documentation=https://github.com/enimatek-nl/lattice docs/SWITCHOVER.md
 
 # Behind the podman NAT, on purpose (operator decision 2026-12-06): Caddy in front of every service
@@ -8,12 +8,12 @@ Documentation=https://github.com/enimatek-nl/lattice docs/SWITCHOVER.md
 # reverse_proxy to it. No public port, and firewalld is not touched: the port is not reachable from
 # outside because it is bound to 127.0.0.1, not because a rule hides it.
 #
-# Secrets are NOT in this file. Everything private lives in ~/.config/lattice-enimatek.env, mode 600,
-# written by the operator; see lattice-enimatek.env.example next to this file.
+# Secrets are NOT in this file. Everything private lives in ~/.config/lattice-homeserver.env, mode 600,
+# written by the operator; see lattice-homeserver.env.example next to this file.
 
 [Container]
 Image=ghcr.io/enimatek-nl/lattice:latest
-ContainerName=lattice-enimatek
+ContainerName=lattice-homeserver
 # NAT: own namespace, outbound masqueraded. Peers believe a request's TLS certificate and its
 # signatures, never its source address, so masquerade costs federation nothing.
 Network=podman
@@ -25,24 +25,24 @@ PublishPort=127.0.0.1:8010:8008
 # from throwaway containers on both NAT drivers (`podman` bridge and `pasta`), with the same result:
 #
 #   https://example.com                          200    outbound works
-#   https://matrix.enimatek.nl  (public /32)     refused in 2 ms
-#   https://livekit.vaulteq.com (public /32)     refused in 1 ms
-#   the same names at 192.168.1.11 (ens19, LAN)  200, and /_matrix/federation answered
+#   https://matrix.example.org  (public /32)     refused in 2 ms
+#   https://sfu.example.org (public /32)     refused in 1 ms
+#   the same names at 192.0.2.10 (ens19, LAN)  200, and /_matrix/federation answered
 #
 # So the container is given the LAN address for these names, which is what lets it reach the proxy
 # for: its own well-known and key checks at startup, federation with peers behind the same proxy, and the
 # LiveKit API. Caddy picks the site by SNI, so arriving at the LAN address with the right name is enough.
 # If ens19 changes, these lines change with it - net-check.sh is the one command that says whether they
 # still hold.
-AddHost=matrix.enimatek.nl:192.168.1.11
-# AddHost=lattice.cybertim.net:192.168.1.11  # the second instance on this box is gone (2026-12-07); the line
+AddHost=matrix.example.org:192.0.2.10
+# AddHost=lab.example.org:192.0.2.10  # the second instance on this box is gone (2026-12-07); the line
 # stays as the reason the other two exist, and a rebuild can have it back if a peer ever lives here again
-AddHost=livekit.vaulteq.com:192.168.1.11
+AddHost=sfu.example.org:192.0.2.10
 
-# The data directory, like every other service in the inventory: a plain directory, ~/iac/lattice-enimatek,
+# The data directory, like every other service in the inventory: a plain directory, ~/iac/lattice-homeserver,
 # so `ls` shows what the server holds instead of an opaque podman volume. It carries the SQLite database
 # (plus -wal and -shm) and, once media arrives, the media store.
-Volume=/home/enimatek/iac/lattice-enimatek:/data:z
+Volume=/home/operator/iac/lattice-homeserver:/data:z
 # Run as the operator's uid, and map it so that uid means the same person inside and outside the
 # container - the same line synapse and caddy carry in docker-compose.yaml. Without it the image's own
 # user (10001) lands outside the host account's reach: files a plain `ls` cannot read and a backup
@@ -54,29 +54,29 @@ PodmanArgs=--userns=keep-id:uid=1000,gid=1000
 # The ",z" is SELinux: this host is Enforcing, and a plain bind mount of a home directory is a label
 # the container may not read. "z" (shared) rather than "Z" (private) so the host user can still read
 # its own files afterwards.
-Volume=/home/enimatek/switch:/import:ro,z
+Volume=/home/operator/switch:/import:ro,z
 # For a run that carries content (`-media avatars|recent|all`), the old server's store has to be visible
 # inside this container. It is 4.5 GB, so it is mounted read-only rather than copied: uncomment, run
-# `systemctl --user daemon-reload && systemctl --user restart lattice-enimatek`, import with
+# `systemctl --user daemon-reload && systemctl --user restart lattice-homeserver`, import with
 # `-media-store /media-store`, comment it out again afterwards.
-#Volume=/opt/storage/enimatek/synapse/media_store:/media-store:ro,z
+#Volume=/srv/matrix/synapse/media_store:/media-store:ro,z
 Environment=LATTICE_ADDR=:8008
-Environment=LATTICE_SERVER_NAME=matrix.enimatek.nl
-Environment=LATTICE_BASE_URL=https://matrix.enimatek.nl
+Environment=LATTICE_SERVER_NAME=matrix.example.org
+Environment=LATTICE_BASE_URL=https://matrix.example.org
 # media needs no line: -media defaults to on and its store lives beside the database in /data
 Environment=LATTICE_FEDERATION=1
 # The advertised address has to name its port. Measured 2026-12-06 right after the switch: with a bare
-# matrix.enimatek.nl here, this server's /.well-known/matrix/server answered {"m.server":"matrix.enimatek.nl"},
-# and a peer following it dialled matrix.enimatek.nl:8448 - refused, because nothing listens there.
+# matrix.example.org here, this server's /.well-known/matrix/server answered {"m.server":"matrix.example.org"},
+# and a peer following it dialled matrix.example.org:8448 - refused, because nothing listens there.
 # Every delivery then failed twice over: the PDUs never arrived, and the peer could not fetch this
 # server's signing key either, so it answered "signed with ed25519:3F8d50EQ, which it does not publish" -
 # a key error on top of a port error, which is what made it look like a broken takeover.
 # (internal/federation/transport.go also learned to read a port-less delegation as 443, which is what the
 # specification says; naming the port stays the explicit and safer thing to do.)
-Environment=LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl:443
+Environment=LATTICE_FEDERATION_ADVERTISE=matrix.example.org:443
 # accounts arrive by import; nobody signs themselves up here
 Environment=LATTICE_DISABLEREGISTRATION=1
-EnvironmentFile=/home/enimatek/.config/lattice-enimatek.env
+EnvironmentFile=/home/operator/.config/lattice-homeserver.env
 
 [Service]
 Restart=always

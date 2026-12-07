@@ -252,7 +252,7 @@ func (s *Source) countByUser(table, mxid string) (int64, error) {
 // The order is deliberate, and a silent data loss is the reason for it. `profiles` on schema 95
 // keys `user_id` by the **localpart** and keeps the MXID in `full_user_id`:
 //
-//	user_id='enimatek'  full_user_id='@enimatek:matrix.enimatek.nl'  displayname='cybertim'
+//	user_id='operator'  full_user_id='@operator:matrix.example.org'  displayname='<the operator>'
 //
 // Reading it by MXID alone matched nothing and reported nothing - which is how every imported
 // account arrived nameless, a bot in a federated room read the mention as an empty string, and

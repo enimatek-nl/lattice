@@ -845,7 +845,7 @@ which now works, plus the pieces named above).
   cannot act for is not reported as a room it cannot reach; and the startup log counts the
   accounts that belong to another name.
 - **A peer refuses an event it cannot check, and blames the sender.** Sending into a room
-  hosted elsewhere stopped with `cluephone.org refused an event from this server: Your server
+  hosted elsewhere stopped with `peer.example.org refused an event from this server: Your server
   isn't divulging details about prev_events referenced in this event`, next to a fetch of
   `/_matrix/federation/v1/state_ids/...` that never arrived. Both halves are the same thing:
   a receiver does not accept an event on trust - it asks for the room's current state, the

@@ -65,7 +65,7 @@ position from `LatestStreamPos() + n` and keep from the source only what the *re
 means (which cross-signing key is the newer one).
 
 Worth knowing before promising anything to an operator: this very server's log for 2026-12-04 carries
-`matrix.enimatek.nl … M_UNKNOWN: Error handing EDU of type m.device_list_update` 163 times in 24 hours.
+`matrix.example.org … M_UNKNOWN: Error handing EDU of type m.device_list_update` 163 times in 24 hours.
 Some peers will refuse the notification. The import command therefore reports what it queued rather than
 claiming the network was told, and `-verify` is what an operator trusts.
 
@@ -106,16 +106,16 @@ The source is not hypothetical: it is the Synapse on this same host, and the num
 catalog says, read through a read-only connection while the server served traffic.
 
 ```
-container   synapse (ghcr.io/element-hq/synapse:latest = 1.165.0), host genius
+container   synapse (ghcr.io/element-hq/synapse:latest = 1.165.0), host the deployment host
 config      database: {name: sqlite3, args: {database: /data/db/homeserver.db}}
-            server_name: "matrix.enimatek.nl"     password_config: no pepper configured
-file        /opt/storage/enimatek/synapse/db/homeserver.db — 267 MB plus a 5 MB WAL, live
+            server_name: "matrix.example.org"     password_config: no pepper configured
+file        /srv/matrix/synapse/db/homeserver.db — 267 MB plus a 5 MB WAL, live
 schema      schema_version 95, upgraded            (a fully migrated current Synapse)
 ```
 
 | section | rows in this database |
 |---|---|
-| local users | 6, all `@…:matrix.enimatek.nl` — 1 admin, none deactivated, none guest, no `user_type` |
+| local users | 6, all `@…:matrix.example.org` — 1 admin, none deactivated, none guest, no `user_type` |
 | devices · device keys · one-time keys · fallback keys | 60 · 21 · 1207 · 21 |
 | cross-signing keys · signatures | 100 · 33 |
 | key backup versions · stored sessions | 9 · 3070 |
@@ -131,12 +131,12 @@ signatures received · backup versions · backup sessions · pushers · account 
 
 | account | dev | keys | xsign | sigs | bkp ver | bkp sess | push | data | tok |
 |---|---|---|---|---|---|---|---|---|---|
-| `enimatek` | 17 | 11 | 6 | 22 | 2 | 1894 | 2 | 28 | 11 |
-| `weena` | 7 | 3 | 3 | 2 | 1 | 1176 | 1 | 12 | 4 |
+| `operator` | 17 | 11 | 6 | 22 | 2 | 1894 | 2 | 28 | 11 |
+| `family-a` | 7 | 3 | 3 | 2 | 1 | 1176 | 1 | 12 | 4 |
 | `max` | 12 | 2 | 9 | 3 | 3 | 0 | 1 | 13 | 3 |
-| `sophie` | 9 | 2 | 6 | 2 | 2 | 0 | 1 | 16 | 3 |
-| `pico` | 9 | 2 | 6 | 3 | 0 | 0 | 0 | 1 | 3 |
-| `tokbot` | 6 | 1 | 3 | 1 | 1 | 0 | 0 | 3 | 3 |
+| `family-b` | 9 | 2 | 6 | 2 | 2 | 0 | 1 | 16 | 3 |
+| `bot-a` | 9 | 2 | 6 | 3 | 0 | 0 | 0 | 1 | 3 |
+| `bot-b` | 6 | 1 | 3 | 1 | 1 | 0 | 0 | 3 | 3 |
 
 The account-data types confirm the secret-storage story on real rows instead of on the spec: `m.direct` (5),
 `m.secret_storage.default_key` (4), `m.cross_signing.master`, `m.cross_signing.self_signing`,
@@ -178,7 +178,7 @@ without stopping it.
 # a consistent copy of a live Synapse: no write to the source, no stopping it
 python3 -c 'import sqlite3 as s; a=s.connect("file:homeserver.db?mode=ro",uri=True); b=s.connect("copy.db"); a.backup(b)'
 
-lattice import-synapse -source ./copy.db -user @weena:matrix.enimatek.nl -dry-run
+lattice import-synapse -source ./copy.db -user @family-a:matrix.example.org -dry-run
 lattice import-synapse -source ./copy.db -all -only identity,password,account,push
 ```
 
@@ -274,7 +274,7 @@ hash being too short. The pepper is a migration setting: once no account carries
 scheme, `-synapse-pepper` can leave the deployment.
 
 Verified against the real source into a **throwaway** database (production was not touched):
-`@tokbot:matrix.enimatek.nl created: identity, password (verbatim as bcrypt cost 12, rewritten on
+`@bot-b:matrix.example.org created: identity, password (verbatim as bcrypt cost 12, rewritten on
 first sign-in)`, with the source's creation timestamp carried and the hash stored marked. Copy,
 throwaway database and binary were deleted afterwards — a Synapse copy holds password hashes and
 access tokens, so it should not outlive the run that needed it.
@@ -312,8 +312,8 @@ and the per-account line for the account with the most to lose:
 
 ```
 per account        dev  keys  otk   fbk   xsgn  sigs  bkv   bksess  pdata  rdata  push  filt  tok
-  enimatek           17    11  610   11     6    22    2   1895      28     26     2     4   11   bcrypt cost 12
-  enimatek         secrets: m.cross_signing.master, …user_signing, m.megolm_backup.v1,
+  operator           17    11  610   11     6    22    2   1895      28     26     2     4   11   bcrypt cost 12
+  operator         secrets: m.cross_signing.master, …user_signing, m.megolm_backup.v1,
                    m.secret_storage.default_key, m.secret_storage.key.ISWN…, m.secret_storage.key.qR3V…
 ```
 
@@ -464,12 +464,12 @@ the obvious and wrong move:
   signed by a master key that was later rotated, both arrive as a complete backup every client will refuse
   to restore. Silent here means the person discovers it at 01:00 with a phone that will not unlock.
 
-What the real source said, measured the same day on the same snapshot: `@enimatek` holds **28 global and 26
+What the real source said, measured the same day on the same snapshot: `@operator` holds **28 global and 26
 per-room** account-data rows, of which **7 types are secrets** (three cross-signing, `m.megolm_backup.v1`,
 `m.secret_storage.default_key`, two `m.secret_storage.key.*`); **24 of the 26** per-room rows belong to
 rooms the new server does not have yet — they are kept, because they are that person's own tags and
 settings for rooms that will arrive over federation, and the run counts them. The backup: 9 versions across
-5 accounts; `@enimatek`'s version 1 was deleted (with its zero sessions) and version 2 holds **1899
+5 accounts; `@operator`'s version 1 was deleted (with its zero sessions) and version 2 holds **1899
 sessions**, all of which arrived byte for byte — room id, session id, first index, ciphertext — with the
 `auth_data` (361 bytes) identical and signed by the master key M4 imported.
 
@@ -504,7 +504,7 @@ Two things this step surfaced about the tools rather than about Synapse:
 
 Three things the real source said, in order of how quietly they would have gone wrong:
 
-- **An empty list is not a definition.** Two of `@enimatek`'s rows are `global/underride/.m.rule.message`
+- **An empty list is not a definition.** Two of `@operator`'s rows are `global/underride/.m.rule.message`
   and `.m.rule.encrypted` with `actions='[]'` and `conditions='[]'` — the spelling Synapse leaves
   behind when somebody touched only the switch. Read as a definition, they replace this server's
   `notify`-on-messages rules with a rule that has no conditions (so it matches every event) and no
@@ -557,11 +557,11 @@ credential model Synapse and Element already use, and a client cannot be handed 
 session it already stored is the reason to migrate.
 
 Measured on the source, and checked after the import: 27 tokens over 6 accounts, 11 of them
-`@enimatek`'s, **none with an expiry** (so all import as never-expiring, the same reading Lattice
+`@operator`'s, **none with an expiry** (so all import as never-expiring, the same reading Lattice
 uses for 0); every token's device present; `refresh_tokens` empty, so the refresh path is exercised
 by the fixture (a source access token good for ten years beside a refresh session good for one hour
 expires in **one hour** — the hard limit is the one a person set on purpose). Filters: 4 rows for
-`@enimatek`, ids 0–3, bodies stored as **blobs**, `user_id` holding the *localpart* and
+`@operator`, ids 0–3, bodies stored as **blobs**, `user_id` holding the *localpart* and
 `full_user_id` the MXID; all four bodies byte-identical after the import.
 
 One counter needed fixing, and it is the kind that only bites after a migration: `NextFilterID` read
@@ -572,7 +572,7 @@ actually must not repeat.
 
 The live check, run against a throwaway database built from the real source and then deleted: a
 token the person's client received from Synapse (`syt_ZW5p…`, 43 characters) answers
-`{"device_id":"DMLUGAXTSQ","user_id":"@enimatek:matrix.enimatek.nl"}` on `/account/whoami` and syncs,
+`{"device_id":"DMLUGAXTSQ","user_id":"@operator:matrix.example.org"}` on `/account/whoami` and syncs,
 while an invented string gets 401.
 
 ### M8. `-verify`, the runbook, and the honest limits
@@ -645,7 +645,7 @@ migration ate their chats.
       authorised and comes back on the next sync**, with extremities to attach to afterwards. On the
       live source: 50 memberships and 377 state events across six accounts, `-verify` clean at exit 0
       for membership and byte-equal state, and one deleted membership naming
-      `!CcWjxySPScWJEleZKD:matrix.org as join` at exit 1.
+      `!<room-id>:matrix.org as join` at exit 1.
 - [ ] Still open, said rather than hidden: **scrolling back meets an empty room.** Reading an event by
       id works; asking a peer for the past of a room does not yet (`docs/TODO.md`), so a migrated room
       shows its new messages and stops when the person scrolls up. That is the difference between
@@ -655,13 +655,13 @@ migration ate their chats.
 ### M11. Media, without re-uploading it (added 2026-12-06, by the operator asking what is left)
 
 **The one idea that makes this possible.** A media reference is `mxc://<server>/<media id>`, and a
-takeover keeps the server part: `matrix.enimatek.nl` is this server now. So the bytes can be written
+takeover keeps the server part: `matrix.example.org` is this server now. So the bytes can be written
 into Lattice's media store **under the id Synapse gave them**, and every `mxc://` URI already inside
 imported events, room avatars and account data resolves again. Nothing is rewritten, because nothing was
 renamed. The earlier line in this file — "media: re-uploading changes MXC ids" — was true of
 re-uploading and was never true of importing; it is corrected here rather than quietly deleted.
 
-**Measured on the source on 2026-12-06** (Synapse 1.165, `/opt/storage/enimatek/synapse/media_store`):
+**Measured on the source on 2026-12-06** (Synapse 1.165, `/srv/matrix/synapse/media_store`):
 
 | what | rows recorded | bytes recorded | bytes on disk |
 | --- | --- | --- | --- |
@@ -718,7 +718,7 @@ object; and a list of rows without files whose count matches the row-minus-file 
 counts matching the table above line for line. Covered by `TestImportSynapseCarriesThePicturesTheRooms
 PointAt` (which reads the `mxc://` out of the imported room state and asks the running server for exactly
 that) and `TestImportSynapseContentWindowAndCap`. Still open: an avatar rendering in a real Element
-(that is the operator's eyes), and applying it to the live `matrix.enimatek.nl` database, which is a
+(that is the operator's eyes), and applying it to the live `matrix.example.org` database, which is a
 write to a running server and therefore an operator action.
 
 ### M12. A window on the timeline (added 2026-12-06: "everything up to X weeks, including avatars")
@@ -825,13 +825,13 @@ the order that unblocks work:
    setup-time initialisation (a `-db` path that does not exist yet is created). The text below is kept
    because it is the reason the crypto sections are gated on a domain match in code.
 
-   The source serves `matrix.enimatek.nl`, this Lattice serves
-   `lattice.cybertim.net`, and the two answers order the steps differently. *Takeover* means Lattice runs
-   with `-server-name matrix.enimatek.nl`, the Synapse stops, the delegation for that domain is repointed,
+   The source serves `matrix.example.org`, this Lattice serves
+   `lab.example.org`, and the two answers order the steps differently. *Takeover* means Lattice runs
+   with `-server-name matrix.example.org`, the Synapse stops, the delegation for that domain is repointed,
    MXIDs stay as they are — and then M4 (device and cross-signing keys) and the crypto half of M5 (SSSS
    secrets, key backup) are the point of the whole feature, with the outbound device-list position starting
-   above the **1211** this source published. *New identity* means `@weena:lattice.cybertim.net` succeeding
-   `@weena:matrix.enimatek.nl`, and then signed material cannot come at all: device keys and cross-signing
+   above the **1211** this source published. *New identity* means `@family-a:lab.example.org` succeeding
+   `@family-a:matrix.example.org`, and then signed material cannot come at all: device keys and cross-signing
    keys sign `user_id`, and a key backup's `auth_data.signatures` were made by the old user's master key, so
    importing them hands a client a device it can never verify and a backup it will refuse. What survives a
    domain change is the password hash, the profile, push rules and pushers, `user_filters`, and the

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The flip of docs/SWITCHOVER.md phase B, as one deliberate step: point matrix.enimatek.nl at the
+# The flip of docs/SWITCHOVER.md phase B, as one deliberate step: point matrix.example.org at the
 # Lattice instance, hand the two /.well-known/matrix/* answers back to the homeserver, apply it in
 # Caddy, and read the public name back.
 #
@@ -17,8 +17,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR=${DIR:-"$HOME/switch"}
 CADDYFILE=${CADDYFILE:-"$HOME/iac/caddy/Caddyfile"}
-CONTAINER=${CONTAINER:-lattice-enimatek}
-DOMAIN=${DOMAIN:-matrix.enimatek.nl}
+CONTAINER=${CONTAINER:-lattice-homeserver}
+DOMAIN=${DOMAIN:-matrix.example.org}
 PORT=${PORT:-8010}
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 
@@ -68,7 +68,7 @@ fi
 
 # Lattice answers /.well-known/matrix/client and /.well-known/matrix/server itself - the client one from
 # -base-url plus both MSC4143 transport spellings, the server one as <server_name>:443, both with the CORS
-# header a browser needs (measured on lattice.cybertim.net). Two consequences, done in one pass:
+# header a browser needs (measured on lab.example.org). Two consequences, done in one pass:
 #
 #   - the static `handle` blocks beside Synapse come out, or Caddy keeps answering for a homeserver that
 #     is gone and keeps advertising livekit_service_url - which is the "Call is not supported" error;
@@ -154,7 +154,7 @@ print("   client well-known:", known)' || fail "the client well-known is not the
 curl -fsS -m 15 "https://$DOMAIN/.well-known/matrix/server" | python3 -c '
 import json, sys
 known = json.load(sys.stdin)
-assert known.get("m.server", "").startswith("matrix.enimatek.nl"), known
+assert known.get("m.server", "").startswith("matrix.example.org"), known
 print("   server well-known:", known)' || fail "the server well-known is not the homeserver's own answer"
 
 podman logs --since 5m "$CONTAINER" >"$DIR/live.$STAMP.log" 2>&1 || true

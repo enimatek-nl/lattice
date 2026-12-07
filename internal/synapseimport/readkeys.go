@@ -25,7 +25,7 @@ import (
 //     anything and every one of them would be served.
 //   - e2e_cross_signing_keys also holds the cross-signing keys of *other servers'* users,
 //     because a server caches what it needed to verify a signature: 67 of those 100 rows
-//     belonged to matrix.org, cluephone.org and four more domains. They are not this
+//     belonged to matrix.org, peer.example.org and four more domains. They are not this
 //     server's to serve; their own homeservers are the ones a client has to hear them from.
 //
 // So the rule below is "the row with the highest position, for accounts this server serves",

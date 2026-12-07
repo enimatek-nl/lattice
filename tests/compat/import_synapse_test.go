@@ -955,7 +955,7 @@ func TestImportSynapseLeavesOtherServersAccountsAndKeys(t *testing.T) {
 	foreign := fixtures.SynapseUser{Localpart: "carol", DomainOverride: "elsewhere.example", PasswordHash: synapseHash(t, takenOverPassword, "")}
 	source := fixtures.Synapse{Domain: synapseDomain, SchemaVersion: 95, DeviceListStream: 1211,
 		// And the cross-signing keys this source cached of users it does not serve.
-		ForeignKeySigners: []string{"@someone:matrix.org", "@other:cluephone.org"},
+		ForeignKeySigners: []string{"@someone:matrix.org", "@other:peer.example.org"},
 		Accounts:          []fixtures.SynapseUser{local, foreign}}
 	if err := source.Build(path); err != nil {
 		t.Fatalf("building the fixture Synapse: %v", err)
@@ -980,7 +980,7 @@ func TestImportSynapseLeavesOtherServersAccountsAndKeys(t *testing.T) {
 	}
 	// A cached key of another homeserver's user is not this server's to serve: a client that
 	// trusts it would be trusting a claim this server is not in a position to make.
-	for _, foreignUser := range []string{"@someone:matrix.org", "@other:cluephone.org"} {
+	for _, foreignUser := range []string{"@someone:matrix.org", "@other:peer.example.org"} {
 		keys, err := db.CrossSigningRepo.List(foreignUser)
 		if err != nil {
 			t.Fatalf("reading the cross-signing keys of %s: %v", foreignUser, err)

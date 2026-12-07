@@ -555,7 +555,7 @@ func (t *Target) PositionNote() string {
 // source on 2026-12-06, keys `user_id` by the **localpart** and carries the MXID in
 // `full_user_id`:
 //
-//	user_id='enimatek'  full_user_id='@enimatek:matrix.enimatek.nl'  displayname='cybertim'
+//	user_id='operator'  full_user_id='@operator:matrix.example.org'  displayname='<the operator>'
 //
 // A single `where user_id = <mxid>` matched no row and reported no error, so every imported
 // account arrived nameless and the operator's Element showed nothing where a name belongs -

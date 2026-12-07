@@ -747,7 +747,7 @@ func TestPeerAuthRefusalIsNotOurOwn(t *testing.T) {
 
 // TestAuthorityForPortDefaults pins the three ways a name to dial comes about, and which
 // default belongs to each. Mixing the last two is what broke federation between two Lattice
-// instances on 2026-12-06: matrix.enimatek.nl published {"m.server":"matrix.enimatek.nl"}
+// instances on 2026-12-06: matrix.example.org published {"m.server":"matrix.example.org"}
 // after its takeover, a reader that treated that as "registered federation port" dialled
 // :8448, and every request came back as a signing-key refusal because the key endpoint was
 // unreachable over the same wrong port.

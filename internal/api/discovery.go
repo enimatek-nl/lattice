@@ -21,7 +21,7 @@ func (a *App) handleWellKnownServer(w http.ResponseWriter, r *http.Request) {
 	// A port-less value is not a free shorthand: implementations read it differently.
 	// Synapse reads "matrix.example" as port 443; a reader taking the registered
 	// federation port knocks on 8448 instead. Measured on 2026-12-06 when
-	// matrix.enimatek.nl moved to Lattice with a bare name here: peers dialed :8448,
+	// matrix.example.org moved to Lattice with a bare name here: peers dialed :8448,
 	// were refused, could not fetch the signing key through that port either, and every
 	// federation request came back as a key error - "signed with ed25519:3F8d50EQ,
 	// which it does not publish" - which looks exactly like a broken takeover and is

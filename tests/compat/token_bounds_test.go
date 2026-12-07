@@ -279,7 +279,7 @@ func lastOf(ids []string) string {
 //
 // What used to be answered here was `M_UNKNOWN_POS`, the specification's answer, on the reasoning that
 // a client acts on it by dropping the token and syncing from the start. That reasoning was checked
-// against the client in the field on 2026-12-06, the day matrix.enimatek.nl moved here, and it does not
+// against the client in the field on 2026-12-06, the day matrix.example.org moved here, and it does not
 // hold: matrix-js-sdk's src/sync.ts contains no handling of M_UNKNOWN_POS at all. It counts the failure,
 // starts keep-alives, and after three puts the client in SyncState.Error - retrying the same token
 // forever. Element Web showed exactly that while Element X, whose sliding-sync path does restart,

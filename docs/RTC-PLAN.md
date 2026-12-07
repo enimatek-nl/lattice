@@ -76,15 +76,15 @@ slot or a live member event, because the MSC's own sequence has the client conne
 the SFU before it publishes the member event that records the connection — the check
 belongs at the SFU's participant-joined webhook, with a short `exp` covering the gap.
 
-### What the calling stack here runs today (measured on `genius`, 2026-12-05)
+### What the calling stack here runs today (measured on `the deployment host`, 2026-12-05)
 
 The operator's Synapse already has the whole thing, in podman on the same host as Lattice, so "what does
 Lattice replace" has a measurable answer rather than a hypothetical:
 
 | Container | Image | Role, and what Lattice would do instead |
 |---|---|---|
-| `livekit` | `livekit/livekit-server:latest` | the SFU, public as `https://livekit.vaulteq.com`. **Stays** — Lattice signs for it. |
-| `synapse-livekit` | `element-hq/lk-jwt-service:latest` | signs JWTs on `127.0.0.1:6880`, published through Caddy as `https://jwt.matrix.enimatek.nl`. **This is the container Lattice replaces** — MSC4195 moved its job onto the homeserver, which is why this plan exists. |
+| `livekit` | `livekit/livekit-server:latest` | the SFU, public as `https://sfu.example.org`. **Stays** — Lattice signs for it. |
+| `synapse-livekit` | `element-hq/lk-jwt-service:latest` | signs JWTs on `127.0.0.1:6880`, published through Caddy as `https://jwt.example.org`. **This is the container Lattice replaces** — MSC4195 moved its job onto the homeserver, which is why this plan exists. |
 | `livekit-redis` | `redis:7-alpine` | the SFU's own state. Stays; nothing in Matrix touches it. |
 | `livekit-eturnal` | `processone/eturnal:latest` | a standalone TURN server, unrelated to MatrixRTC: LiveKit's embedded TURN is `enabled: false`, so this serves the legacy 1:1 `m.call` path MSC4531 deprecates. |
 
@@ -93,20 +93,20 @@ Lattice replace" has a measurable answer rather than a hypothetical:
 `room.max_participants: 99`, **two key ids** under `keys:`, no `webhook.urls`, and no `room.auto_create`
 key, so it sits at the default (create on demand). That `keys:` map is exactly what `-livekit-key` and
 `-livekit-secret` must name: Lattice uses one of those two pairs and the SFU needs no change at all.
-`lk-jwt-service` is configured the same way — `LIVEKIT_URL=https://livekit.vaulteq.com`, `LIVEKIT_KEY`,
-`LIVEKIT_SECRET` — plus `LIVEKIT_FULL_ACCESS_HOMESERVERS=matrix.enimatek.nl`, and that last variable is the
+`lk-jwt-service` is configured the same way — `LIVEKIT_URL=https://sfu.example.org`, `LIVEKIT_KEY`,
+`LIVEKIT_SECRET` — plus `LIVEKIT_FULL_ACCESS_HOMESERVERS=matrix.example.org`, and that last variable is the
 thing this plan makes pointless: it exists because the service has to ask a homeserver, over an admin API,
 whether a user is in a room, and room membership is a row in Lattice's own database.
 
 **The client in this field speaks the legacy flow, not the merged MSCs.** Three independent signs, all from
 the service's own log, last call 2026-11-29:
 
-- participant identities read `@enimatek:matrix.enimatek.nl:DMLUGAXTSQ` — `mxid` **plus a device id**, the
+- participant identities read `@operator:matrix.example.org:DMLUGAXTSQ` — `mxid` **plus a device id**, the
   three-element legacy identity rather than MSC4195's `(sender, member_id)` pair;
 - the service runs a `delayed_event_manager` with its own FSM (`Connected → Aborted`,
   `DelayedEventTimedOut`), so the deadman switch lives **inside the service** — which is what MSC4140/4195
   moved to the homeserver, and what L6 would take over;
-- Caddy answers `jwt.matrix.enimatek.nl` with `Access-Control-Allow-Origin: "*"`. CORS matters only when a
+- Caddy answers `jwt.example.org` with `Access-Control-Allow-Origin: "*"`. CORS matters only when a
   browser calls a token endpoint **cross-origin**, which is what the legacy `/sfu/get` flow does and a
   homeserver endpoint does not.
 
@@ -181,7 +181,7 @@ What is *not* proven by any test in this repository is the thing M1 asks for: a 
 Call, two accounts, a real SFU, and audio coming out. The stand-in SFU in `tests/compat/livekit_test.go`
 records what Lattice asks for, which is the right level for decisions and the wrong level for media.
 
-**Probed on the running SFU before any of it was trusted** (`livekit.vaulteq.com`, the operator's key
+**Probed on the running SFU before any of it was trusted** (`sfu.example.org`, the operator's key
 pair, one room created and read back), because the grant set for the token Lattice signs *for itself*
 is not written in MSC4195 and both guesses about it were wrong: `roomAdmin` alone cannot create a
 room, `roomCreate` alone cannot list or remove participants, `CreateRoom` is idempotent at the wire
@@ -233,9 +233,9 @@ the absence is tolerated, and MSC4195's delayed-leave delegation stays the L6 it
 What the clients in this field actually speak, read out of our own room state rather than guessed:
 
 ```
-Element X, @tim:lattice.cybertim.net   foci_preferred: [{type: "livekit", url: "wss://livekit.vaulteq.com"}]
-Element Web, @enimatek:matrix.enimatek.nl  foci_preferred: [{type: "livekit",
-        livekit_alias: "!OaAibg6z…:lattice.cybertim.net", livekit_service_url: "https://jwt.matrix.enimatek.nl"}]
+Element X, @operator:lab.example.org   foci_preferred: [{type: "livekit", url: "wss://sfu.example.org"}]
+Element Web, @operator:matrix.example.org  foci_preferred: [{type: "livekit",
+        livekit_alias: "!OaAibg6z…:lab.example.org", livekit_service_url: "https://jwt.example.org"}]
 ```
 
 That is why an X-placed call worked and a Web-placed one did not: the newer client *carries* a
@@ -551,7 +551,7 @@ are done, with three things left on the operator's side: `keys:` matching
 - Whether Element Call opens the slot as a plain room member (L3), and whether any
   client still reads `rtc_foci` from `.well-known` in practice: the guides disagree
   with each other, and an operator following either one gets a different answer.
-  Measured here, `matrix.enimatek.nl` still publishes `rtc_foci` and its calls still
+  Measured here, `matrix.example.org` still publishes `rtc_foci` and its calls still
   work, so **this** field is on the old route (section above) — and it is the client's
   version that decides whether Lattice may drop it or has to answer it.
 - Which unstable prefixes current clients really send — `io.element.msc4195` for the

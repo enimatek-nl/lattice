@@ -152,8 +152,8 @@ inviter, and `GET /_lattice/federation/queue` for the operator); state v1/v2/v3,
 `event_auth`, `backfill` in both directions, `get_missing_events`, `publicRooms`,
 `query/directory`, `query/profile`, `/hierarchy`, `/user/devices`, key claim and query,
 federated media, `openid/userinfo`, `timestamp_to_event`, server keys with rotation.
-Membership handshakes are proven against real peers (`matrix.enimatek.nl`,
-`cluephone.org`), including the partial-state answer an MSC3706 peer asks for.
+Membership handshakes are proven against real peers (`matrix.example.org`,
+`peer.example.org`), including the partial-state answer an MSC3706 peer asks for.
 
 **Next.**
 *Stop forgetting a refused device-list announcement.* A refusal costs the ephemeral part,

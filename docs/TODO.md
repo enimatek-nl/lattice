@@ -5,11 +5,11 @@ One line per item, in the domain order of [PLAN.md](PLAN.md). A line states the 
 [FINDINGS.md](FINDINGS.md). History lives in [ARCHIVE-2026-12.md](ARCHIVE-2026-12.md).
 
 **Switching a live Synapse over** is a runbook, not a queue: [SWITCHOVER.md](SWITCHOVER.md) is the
-measured plan for replacing the Synapse on `vaulteq.com` (and its JWT service) with a second Lattice
-instance answering `matrix.enimatek.nl` — 6 local accounts (`enimatek`, `weena`, `max`, `sophie`,
-`pico`, `tokbot`), 36 rooms, 260 current state events, 59 devices, 264 MB of SQLite, 4.5 GB of media
+measured plan for replacing the Synapse on `host.example.org` (and its JWT service) with a second Lattice
+instance answering `matrix.example.org` — 6 local accounts (`operator`, `family-a`, `max`, `family-b`,
+`bot-a`, `bot-b`), 36 rooms, 260 current state events, 59 devices, 264 MB of SQLite, 4.5 GB of media
 that does not come, no `password_config` so the imported hashes carry an empty pepper, no
-appservices so no bridges lost. Its section 6 is the list of decisions for the operator — `@tokbot`
+appservices so no bridges lost. Its section 6 is the list of decisions for the operator — `@bot-b`
 in or out, `-sessions` yes or no, how long Synapse stays present, what happens to the media, which
 release tag goes in — and none of those are code.
 
@@ -17,13 +17,13 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.54` on `matrix.enimatek.nl`**, `NRestarts=0` - one homeserver, since `lattice.cybertim.net` was
+| Live | **`Lattice/0.2.54` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since `lab.example.org` was
  decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter and
  `media-unspool -vacuum`. Content left the database on 2026-12-07 and the file was vacuumed twice since (11 046 912 →
  10 149 888, then 80 310 272 → 79 503 360 bytes after the content and history import), `freelist_count` 0; sampled
  downloads byte-equal against the row's `sha256`, `media-unspool -report` answers "0 piece(s)" |
 | `main` | nothing unreleased |
-| `matrix.enimatek.nl` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-enimatek` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@tokbot` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
+| `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **535**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
@@ -106,7 +106,7 @@ release tag goes in — and none of those are code.
 
 ## Receipts, reads and notifications
 
-* [ ] **PU-1 - Push notifications arrive after the switch.** Proof: `@enimatek` and `@weena` each get
+* [ ] **PU-1 - Push notifications arrive after the switch.** Proof: `@operator` and `@family-a` each get
       one on a DM. Two defects stood in the way and both are fixed on main (`5c687b9`): the notify body
       sent `tweaks` as the push-rule action list, which the real gateway answers with
       `400 tweaks is of invalid type` (measured against `https://matrix.org/_matrix/push/v1/notify`), and
@@ -183,10 +183,10 @@ release tag goes in — and none of those are code.
       predate it, so an absent slot event can mean "not enabled" again and ledger row L9 can be dropped.
       *Proof:* a room imported without one holds an open `m.call#room` afterwards, `SlotlessRoomUses`
       stops growing, and calls in it keep working.
-* [ ] **RT-11 — Restart pi-courier on the box that runs it** (it is not on vaulteq.com: no unit, no
-      container, nothing in `~/iac`). It synced as @pico with a Synapse position and met the refusal
+* [ ] **RT-11 — Restart pi-courier on the box that runs it** (it is not on host.example.org: no unit, no
+      container, nothing in `~/iac`). It synced as @bot-a with a Synapse position and met the refusal
       v0.2.47 removed; a client that exits on that error stays exited until somebody starts it again.
-      *Proof:* a message sent to it is answered, and `podman logs lattice-enimatek` shows no further
+      *Proof:* a message sent to it is answered, and `podman logs lattice-homeserver` shows no further
       `a batch token from another server arrived` line naming that device.
 
 * [x] **RT-5 — What the operator's Element Web speaks, answered by measurement.** Publishing the
@@ -214,7 +214,7 @@ release tag goes in — and none of those are code.
       own sessions inside Element. Proof: an `lattice list-sessions` filled by a test with two accounts
       and an expired token.
 * [ ] **RT-10 - Relay for calls, the modern way.** `livekit-eturnal` only ever served legacy 1:1 ICE
-      (`turns:turn.vaulteq.com` on a port nothing listens on, while eturnal serves 3478) and is retired
+      (`turns:turn.example.org` on a port nothing listens on, while eturnal serves 3478) and is retired
       with Synapse - docs/SWITCHOVER.md 5.4. LiveKit's own TURN sits at `turn: enabled: false`, so the
       MatrixRTC path has no relay at all today. Measure before configuring: one call from a phone on
       cellular data (not the Wi-Fi); if Wi-Fi works and cellular does not, enable LiveKit's `turn:`
@@ -263,7 +263,7 @@ release tag goes in — and none of those are code.
       commands have to agree on one layout rule: the server, `media-unspool`, and
       `lattice import-synapse -media-path` - whose default is the same rule, so a takeover writes files
       the running server reads. Measured before the change: 50 rows / 8 771 162 blob bytes in an 18.3 MB
-      database on `lattice.cybertim.net` (48 % content), 8 rows / 930 723 bytes on `lattice-enimatek`;
+      database on `lab.example.org` (48 % content), 8 rows / 930 723 bytes on `lattice-homeserver`;
       `-media all` would have made that a ~390 MB database that never shrinks on its own.
       *Proved by:* `TestContentIsStoredInFilesAndServedByteForByte` (row says file, row carries no copy,
       hash of what was sent, file at `xx/yy/<rest>`, download byte-equal with a matching

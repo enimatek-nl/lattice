@@ -553,7 +553,7 @@ func (s *Source) drops(inventory *Inventory) []Drop {
 	// The narrow thing, said narrowly. M10 carries room membership and each room's current state, so
 	// claiming to leave "rooms and state" behind contradicts the counts column of the same report -
 	// which is what the first live preparation run showed on 2026-12-06: `rooms 32, room_state_events
-	// 244` for @enimatek next to a drop line that said rooms were not coming. M11 and M12 taught the
+	// 244` for @operator next to a drop line that said rooms were not coming. M11 and M12 taught the
 	// same lesson a second time: these two lines have to describe the run that prints them, because a
 	// report that says media stays behind next to a `-media all` run is the report an operator cannot
 	// use to decide anything.

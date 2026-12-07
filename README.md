@@ -24,8 +24,8 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.54` — live on `matrix.enimatek.nl`, the only homeserver this box serves: it moved from
-  Synapse to Lattice on 2026-12-06, and the project's own instance on `lattice.cybertim.net` was decommissioned the
+| Version | `Lattice/0.2.54` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
+  Synapse to Lattice on 2026-12-06, and the project's own instance on `lab.example.org` was decommissioned the
   next day, test data and all ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. It carries a stream counter that **heals itself** when another process took its positions (an import run against a live server used to make every `/send` answer `500 duplicated key not allowed` until a restart), `lattice media-unspool -vacuum` (the run used to name `sqlite3`, which is not in the image), and content bytes on the **filesystem** instead of inside the database (`-media-path`, `xx/yy/<key>`, streaming uploads and downloads, `lattice media-unspool`, `GET /_lattice/media`), push notifications that a real push gateway accepts (`tweaks` is an object, not an action list), the late-joiner backfill, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
 | Shape | one binary, one SQLite database, **40 flags**, no Redis, no Postgres, no workers |
 | Client API | **130 paths** under `/_matrix/client/` (plus the well-known documents) and **10 media paths** |
@@ -170,7 +170,7 @@ Lattice does not pretend to be pure, and does not hide what it accepts either.
 | [docs/FINDINGS.md](docs/FINDINGS.md) | the evidence log, append-only: what was measured, and the rule it left behind |
 | [docs/RTC-PLAN.md](docs/RTC-PLAN.md) | calling and LiveKit in depth |
 | [docs/IMPORT-PLAN.md](docs/IMPORT-PLAN.md), [docs/MIGRATE.md](docs/MIGRATE.md) | the Synapse takeover: the mapping, the steps, the runbook |
-| [docs/SWITCHOVER.md](docs/SWITCHOVER.md) | flipping a live `matrix.enimatek.nl` from Synapse to Lattice on one host: phases, the Caddy line to change, and the two kinds of rollback |
+| [docs/SWITCHOVER.md](docs/SWITCHOVER.md) | flipping a live `matrix.example.org` from Synapse to Lattice on one host: phases, the Caddy line to change, and the two kinds of rollback |
 | [docs/coverage.md](docs/coverage.md), [docs/spec-coverage.md](docs/spec-coverage.md) | endpoint-by-endpoint coverage against the specification index |
 | [docs/ARCHIVE-2026-12.md](docs/ARCHIVE-2026-12.md) | the frozen working history: day-by-day handovers, release notes v0.2.18 → v0.2.43, the old red tables |
 | [docs/STEPS-LOG.md](docs/STEPS-LOG.md) | how the first 26 steps were built |

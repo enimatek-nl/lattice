@@ -42,8 +42,8 @@ Element X with the rust-sdk) write the legacy event. A gate that read only MSC41
 every caller in a live call, once a minute, in this server's own log:
 
 ```
-14:31:32 livekit: removed @tim:lattice.cybertim.net:pj8QOet5T1 from 0QotORou…: no live m.rtc.member event in this slot names that participant
-14:31:32 livekit: removed @enimatek:matrix.enimatek.nl:DMLUGAXTSQ from 0QotORou…: no live m.rtc.member …
+14:31:32 livekit: removed @operator:lab.example.org:pj8QOet5T1 from 0QotORou…: no live m.rtc.member event in this slot names that participant
+14:31:32 livekit: removed @operator:matrix.example.org:DMLUGAXTSQ from 0QotORou…: no live m.rtc.member …
 14:31:32 livekit: reconcile removed 3 participant(s) whose Matrix membership had ended
 ```
 
@@ -97,7 +97,7 @@ by the same room state, so the entitlement check does not need the hash to know 
 **Exit.** This server is the only token issuer for the LiveKit deployment — every homeserver sharing
 that SFU runs Lattice or another MSC4195 server. Then match the hash alone.
 
-**Who to chase.** Whoever runs the homeservers that share `livekit.vaulteq.com`, and whoever runs the
+**Who to chase.** Whoever runs the homeservers that share `sfu.example.org`, and whoever runs the
 standalone JWT service: retire it or give it MSC4195's derivation.
 
 ---
@@ -177,7 +177,7 @@ MSC4195 was given stable names: `GET /_matrix/client/unstable/org.matrix.msc4143
 
 1. Element Web refused every call it tried to start or join: *"The server is not configured to work
    with Element Call and no other call participant provides a usable transport"*
-   (`MISSING_MATRIX_RTC_TRANSPORT`, `Domain: lattice.cybertim.net`). Another client — Smaltino — made
+   (`MISSING_MATRIX_RTC_TRANSPORT`, `Domain: lab.example.org`). Another client — Smaltino — made
    and received calls in the same room on the same release.
 2. The transport endpoint answered 200 the whole time, with `[{type: "m.livekit", url: …}]` in the
    body. The client's own source closes the gap: element-call's LiveKit backend asks for
@@ -223,7 +223,7 @@ Synapse writes that position as `s1054_110_0_…`; this server numbers its strea
 first request after a takeover cannot be honoured.
 
 The specification's answer to that is `M_UNKNOWN_POS`, and the specification expects a client to act on
-it by throwing the token away and syncing from the start. On 2026-12-06 — the day matrix.enimatek.nl
+it by throwing the token away and syncing from the start. On 2026-12-06 — the day matrix.example.org
 moved here — that expectation was checked against the client in the field and did not hold:
 
 - Element Web showed `M_UNKNOWN_POS` for `s83141_1201662_…` and stayed there.
@@ -267,7 +267,7 @@ The field measurement was a direct message imported from Synapse on 2026-12-06. 
 both dialled, and every token request answered:
 
 ```
-403 M_FORBIDDEN  slot m.call#room is not open in !phWiIiQPMGzqTLIcJt:matrix.enimatek.nl:
+403 M_FORBIDDEN  slot m.call#room is not open in !<room-id>:matrix.example.org:
                  the room holds no open m.rtc.slot event for this slot
 ```
 

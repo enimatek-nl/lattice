@@ -16,7 +16,7 @@ import (
 // That only works if the client implements it. Measured in matrix-js-sdk's src/sync.ts (develop,
 // 2026-12-06): the word M_UNKNOWN_POS does not appear anywhere in that file. An error there increments
 // failedSyncCount, starts keep-alives, and after three of them puts the client in SyncState.Error -
-// retrying with the same token forever. Element Web did exactly that on the day matrix.enimatek.nl
+// retrying with the same token forever. Element Web did exactly that on the day matrix.example.org
 // moved here, while the sliding-sync path (Element X, matrix-rust-sdk pull 1193) restarts transparently
 // and worked. So the rule lives here, where it can be counted and dropped, instead of in every client
 // that has to be patched first.

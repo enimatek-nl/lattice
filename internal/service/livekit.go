@@ -657,7 +657,7 @@ func (s *Service) LiveKitParticipantAllowed(ctx context.Context, roomID, slotID,
 //
 // Three situations matter, and collapsing the middle one into the last is what stopped calls in
 // direct messages on a server people had just moved to: `403 slot m.call#room is not open in
-// !phWiIi…:matrix.enimatek.nl`, in a room where both people were sitting and calling.
+// !phWiIi…:matrix.example.org`, in a room where both people were sitting and calling.
 //
 //   - the room holds an open `m.rtc.slot` for the slot: calls run;
 //   - the room holds **none at all**: calls run too. MSC4196 puts the event there through the

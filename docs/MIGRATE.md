@@ -155,7 +155,7 @@ afterwards.
 ```sh
 lattice import-synapse -source /tmp/homeserver-copy.db -db /var/lib/lattice/lattice.db \
   -server-name matrix.example.org -user alice -yes \
-  -media avatars -media-store /opt/storage/synapse/media_store
+  -media avatars -media-store /srv/matrix-data/synapse/media_store
 ```
 
 | `-media` | what it takes | measured on a real source (3 345 own uploads, 1 057 files, 383 MB on disk) |
@@ -190,8 +190,8 @@ row is rewritten, and a row whose file does not verify is left exactly as it was
 not change, so nothing in a room or a client cache has to. Then `lattice media-unspool -vacuum`, with the
 server stopped, gives the freed pages back: emptying the blob column does not shrink the file, because
 SQLite keeps freed pages for reuse. Measured on the two live instances on 2026-12-07: 50 pieces and
-8.4 MB out of `lattice.cybertim.net` (database 18.3 MB to 9.1 MB, 0.21 s), 8 pieces and 909 kB out of
-`matrix.enimatek.nl` (11.0 MB to 10.1 MB), every sampled download byte-equal against the row's own hash
+8.4 MB out of `lab.example.org` (database 18.3 MB to 9.1 MB, 0.21 s), 8 pieces and 909 kB out of
+`matrix.example.org` (11.0 MB to 10.1 MB), every sampled download byte-equal against the row's own hash
 before and after.
 
 **The one way to get this wrong quietly** is passing `-media-path` to the import and not to the server,

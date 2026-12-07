@@ -44,7 +44,7 @@ func TestWellKnownClient(t *testing.T) {
 // cannot verify a single request signed by this server. So it names a port even when the
 // deployment named none - and it names 443, not 8448, because that is what a server behind
 // a reverse proxy is actually reachable on. Measured on 2026-12-06 with the bare form live:
-// peers followed {"m.server":"matrix.enimatek.nl"}, knocked on :8448, were refused, could
+// peers followed {"m.server":"matrix.example.org"}, knocked on :8448, were refused, could
 // not fetch the signing key through that port either, and returned a key error for every
 // request.
 func TestWellKnownFederationEndpoint(t *testing.T) {

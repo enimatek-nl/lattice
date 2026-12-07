@@ -13,8 +13,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR=${DIR:-"$HOME/switch"}
 CADDYFILE=${CADDYFILE:-"$HOME/iac/caddy/Caddyfile"}
-CONTAINER=${CONTAINER:-lattice-enimatek}
-DOMAIN=${DOMAIN:-matrix.enimatek.nl}
+CONTAINER=${CONTAINER:-lattice-homeserver}
+DOMAIN=${DOMAIN:-matrix.example.org}
 PORT=${PORT:-8010}
 COPY="$DIR/homeserver.copy.db"
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
@@ -40,10 +40,10 @@ echo "   stopped at $STAMP (start them again with: podman start synapse synapse-
 
 echo "== 2. a fresh copy - with the source stopped, database plus WAL is a clean snapshot"
 rm -f "$COPY" "$COPY-wal" "$COPY-shm"
-cp /opt/storage/enimatek/synapse/db/homeserver.db "$COPY"
+cp /srv/matrix/synapse/db/homeserver.db "$COPY"
 for extra in wal shm; do
-	[[ -f "/opt/storage/enimatek/synapse/db/homeserver.db-$extra" ]] &&
-		cp "/opt/storage/enimatek/synapse/db/homeserver.db-$extra" "$COPY-$extra" || true
+	[[ -f "/srv/matrix/synapse/db/homeserver.db-$extra" ]] &&
+		cp "/srv/matrix/synapse/db/homeserver.db-$extra" "$COPY-$extra" || true
 done
 # SELinux again: newly created files do not inherit a label the container may read (phase A hits the
 # same thing and says why).

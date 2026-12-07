@@ -11,14 +11,14 @@
 # follows from are accepted by the operator (2026-12-06): events Lattice sent live with the
 # peers and never reach Synapse's own view of those rooms. Rooms keep working because peers
 # keep sending new events. What is not recovered is the scrollback of that window, so keep
-# the lattice-enimatek container, its volume and $DIR until you are done deciding.
+# the lattice-homeserver container, its volume and $DIR until you are done deciding.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR=${DIR:-"$HOME/switch"}
 CADDYFILE=${CADDYFILE:-"$HOME/iac/caddy/Caddyfile"}
-CONTAINER=${CONTAINER:-lattice-enimatek}
-DOMAIN=${DOMAIN:-matrix.enimatek.nl}
+CONTAINER=${CONTAINER:-lattice-homeserver}
+DOMAIN=${DOMAIN:-matrix.example.org}
 PORT=${PORT:-8010}
 
 echo "== 1. stop the instance that answers for the domain"
@@ -56,5 +56,5 @@ echo "== 4. read it back"
 curl -fsS "https://$DOMAIN/_matrix/client/versions" >/dev/null &&
 	echo "   $DOMAIN answers again (from Synapse on :8008)"
 echo
-echo "The lattice-enimatek volume still holds the imported accounts: to try again, run"
+echo "The lattice-homeserver volume still holds the imported accounts: to try again, run"
 echo "phase-a.sh --write against it (or delete the volume once you are sure you will not)."

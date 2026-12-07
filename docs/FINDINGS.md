@@ -61,15 +61,15 @@ So the reason rooms open empty was never size. The write carried 19 146 events, 
 
 ## A nameless account is an untraceable one, and presence is not a stored fact (measured 2026-12-06)
 
-Reported from the field after the takeover: `@enimatek:matrix.enimatek.nl` shows **offline** in
-`#iaa:cluephone.org` while reading it, and a bot in that room addressing them gets **an empty
+Reported from the field after the takeover: `@operator:matrix.example.org` shows **offline** in
+`#iaa:peer.example.org` while reading it, and a bot in that room addressing them gets **an empty
 string** where their identity should be. Both are true, and neither is federation.
 
 **The name was imported and never found.** Synapse keys `profiles` by the **localpart** and keeps the
 MXID in `full_user_id` (schema 95, measured):
 
 ```
-user_id='enimatek'  full_user_id='@enimatek:matrix.enimatek.nl'  displayname='cybertim'
+user_id='operator'  full_user_id='@operator:matrix.example.org'  displayname='<the operator>'
 ```
 
 `select … from profiles where user_id = <mxid>` matches no row **and raises no error**. So accounts
@@ -83,7 +83,7 @@ finds nothing on a schema you assumed is not a clean answer** - and a fixture ho
 `Source.profileOf` tries the fullest spelling first, then the localpart, and accepts a
 localpart-matched row only when it does not name a *different* account (a localpart identifies a
 person within one domain; one Synapse can serve several). Live after the fix: five accounts with
-`displayname` and `avatar_url`, and `GET /profile/@enimatek:matrix.enimatek.nl` → `cybertim`.
+`displayname` and `avatar_url`, and `GET /profile/@operator:matrix.example.org` → `<the operator>`.
 
 **Presence was stored and derived from nothing.** `GET /presence/{user}/status` returned whatever a
 `PUT /presence/{user}/status` had last said - and a client sends one when a human picks an
@@ -99,7 +99,7 @@ and the answer follows Synapse's clocks - **60 s** online (`sync_online_timeout`
 * an account never seen has **no age to report**, so `last_active_ago` is left out rather than
   invented as 0 (an invented 0 says "they just left").
 
-Live after the fix: `@enimatek` and `@pico` → `{"currently_active":true,"presence":"online"}`,
+Live after the fix: `@operator` and `@bot-a` → `{"currently_active":true,"presence":"online"}`,
 three accounts that had not asked for anything in five minutes → `offline`. Presence is still **not
 federated**, so a user on another homeserver reads offline; Synapse does not push `m.presence` across
 by default either.
@@ -110,16 +110,16 @@ than being told the person has no picture.
 
 ## Where a peer dials: a delegation that names no port (measured 2026-12-06)
 
-Two hours after matrix.enimatek.nl moved to Lattice, messages between it and lattice.cybertim.net
+Two hours after matrix.example.org moved to Lattice, messages between it and lab.example.org
 arrived "at random", and two log lines explained it:
 
 ```
-refusing PUT /_matrix/federation/v1/send/… from matrix.enimatek.nl: matrix.enimatek.nl signed with
+refusing PUT /_matrix/federation/v1/send/… from matrix.example.org: matrix.example.org signed with
   ed25519:3F8d50EQ, which it does not publish
-Put "https://matrix.enimatek.nl:8448/_matrix/federation/v1/send/…": dial tcp 45.137.205.246:8448: connection refused
+Put "https://matrix.example.org:8448/_matrix/federation/v1/send/…": dial tcp 45.137.205.246:8448: connection refused
 ```
 
-The second causes the first. The new instance published `{"m.server":"matrix.enimatek.nl"}` — no port,
+The second causes the first. The new instance published `{"m.server":"matrix.example.org"}` — no port,
 because nothing was configured and the code fell back to the server name — so peers dialled **8448**,
 where nothing listens. Because the signing-key endpoint is reached over that same wrong port, a
 correctly signed request was rejected as an unknown key. **A port mistake reports itself as a key
@@ -132,13 +132,13 @@ Two rules that had been merged into one:
 * **no delegation at all and a port-less name means 8448** — that default is right and stays.
 
 On the publishing side, a value readers disagree about is not a shorthand: Synapse's old static file said
-`matrix.enimatek.nl:443`, and the moment Lattice answered, peers were sent somewhere else. Lattice now
+`matrix.example.org:443`, and the moment Lattice answered, peers were sent somewhere else. Lattice now
 always names a port (`federation.AdvertiseAuthority`), and the dialling rule is
 `federation.AuthorityFor(name, delegated)`, where a name that carries its own port outranks any document.
 
-Field proof: `LATTICE_FEDERATION_ADVERTISE=matrix.enimatek.nl:443`, restart **both** instances — a restart
+Field proof: `LATTICE_FEDERATION_ADVERTISE=matrix.example.org:443`, restart **both** instances — a restart
 also clears the peer-cache, which holds a resolution for an hour, so waiting for the TTL looks like nothing
-happening — and within a minute: `matrix.enimatek.nl delivered 1 event(s) in 1 room(s)`, then
+happening — and within a minute: `matrix.example.org delivered 1 event(s) in 1 room(s)`, then
 `delivered 10 event(s) in 2 rooms`, with zero `8448` and zero key-refusal lines after. Pinned by
 `TestAuthorityForPortDefaults` (six cases), `TestAdvertiseAuthorityAlwaysNamesAPort`, and
 `TestWellKnownFederationEndpoint` amended to expect `test.server:443` with the measurement above it.
@@ -151,8 +151,8 @@ org.matrix.msc3401.call.member event names that participant`, twice in 75 minute
 `SERVICE_REQUEST_REMOVE_PARTICIPANT` beside it. That identity derives from **no** call-membership
 event in the room (`live_kit_rooms` maps `0Qot...` to `!OaAibg6z4NYuZ8bt...`; the claims there hash
 to `t2aCWn8-...`, `vs_hTXYPbP...`, `KPU_6VI1W3...`, `VWEMjcFEpT...`, `KNBGCF_Xl2...`, one per device
-session) - the room holds tokens from two issuers, Lattice's key `APIhUoBDhu6YBZ3 and the standalone
-LiveKit JWT service's `APIjYrYLRg5hMZy`. An identity another service minted is not derivable here, so
+session) - the room holds tokens from two issuers, Lattice's key `APIredacted00001 and the standalone
+LiveKit JWT service's `APIother00000001`. An identity another service minted is not derivable here, so
 the reconcile pass read a foreign seat as an entitlement that had ended and removed its subscriber.
 
 **Rule: a seat is removed when the room's state ends it *and* this server signed the token carrying
@@ -887,24 +887,24 @@ The six names that fail inside `MustSyncUntil` are still untriaged and belong be
 
 ## Findings of 2026-11-18, evening — a room that cannot be verified, and what waiting for it costs
 
-Joining `#iaa:cluephone.org` from a real deployment produced a log full of lines like these and a
+Joining `#iaa:peer.example.org` from a real deployment produced a log full of lines like these and a
 client that sat on "Joining…" for minutes:
 
 ```
-federation: the state of !hezP…:cluephone.org carries $abW…, which this server cannot verify:
+federation: the state of !hezP…:peer.example.org carries $abW…, which this server cannot verify:
   the signing key ed25519:a_SkHH of rixo.nl could not be used:
-  requesting /_matrix/key/v2/server?origin=lattice.cybertim.net from rixo.nl:
+  requesting /_matrix/key/v2/server?origin=lab.example.org from rixo.nl:
   dial tcp: lookup rixo.nl on 169.254.1.1:53: no such host
 ```
 
 - **A room keeps the signatures of servers that stop existing, and one of them was enough to shut
-  the room.** `rixo.nl` and `tessera.oele.net` no longer resolve; `home.enimatek.nl` times out; the
+  the room.** `rixo.nl` and `tessera.oele.net` no longer resolve; `home.operator.nl` times out; the
   state of one room carried events signed by each. Lattice asked only the server that signed an
   event, which is the specification's *first* step, and stopped there. What that costs is worse than
   a refused join: an unverifiable state event is left out of an applied join (`fedjoin.go`, "what
   this server cannot verify, it leaves out of the state it keeps"), so the room is joined with
   holes — and every later gap-fill then reports a disagreement with the peer about exactly those
-  state keys (`cluephone.org and this server disagree about m.room.member/@…: this server keeps $…
+  state keys (`peer.example.org and this server disagree about m.room.member/@…: this server keeps $…
   and will not take $… from a snapshot`), while the peer refuses what this server forwards for them.
   A room in that state does not heal: it has to be left, forgotten, and joined again once its events
   can be verified, because `ForgetRoom` refuses while joined and stored state is not re-verified.
@@ -933,7 +933,7 @@ federation: the state of !hezP…:cluephone.org carries $abW…, which this serv
   is answered from memory. That turns "one dead server" from a per-event tax into one short wait.
 - **`dial tcp 45.137.205.246:443: connect: connection refused` for a peer whose name is this box is
   a deployment fact, not a peer's fault.** Container networks often cannot reach the host's own
-  public address, and a server that cannot reach `matrix.enimatek.nl` from inside a podman network
+  public address, and a server that cannot reach `matrix.example.org` from inside a podman network
   falls back to port 8448, gets nothing, and writes a log line that reads like the peer is broken —
   or, when it lands on its own listener, like the peer's certificate is wrong. `--network=host`, or
   `--add-host=<name>:host-gateway` per name, is the fix; the log now says which address it settled on
@@ -2089,7 +2089,7 @@ answer* as *the client having been told*.
 A `POST /_matrix/client/v4/sync` that failed with `500 M_UNKNOWN: internal server error` in the
 lab reproduced in 240 ms locally, and one row of one room was the cause.
 
-- **The room, and the row.** `!hezPjQIMauLaKRxQvc:cluephone.org` (`#iaa`) holds three
+- **The room, and the row.** `!<room-id>:peer.example.org` (`#iaa`) holds three
   `m.room.redaction` events whose targets are not in `events` — read from a copy of the live
   database, so the shape was seen and not guessed. A peer that fills in a room's past sends some
   events and not others, and a redaction of an event it did not send is a complete, honest event.
@@ -2516,7 +2516,7 @@ rather than a discussion.
 
 ## Findings of 2026-12-04 — how a release reaches the running server, written down because it cost two attempts
 
-The host that serves `lattice.cybertim.net` is reachable from this jail over ssh as `enimatek@vaulteq.com`,
+The host that serves `lab.example.org` is reachable from this jail over ssh as `operator@host.example.org`,
 and podman works *there* — the broken engine is this jail's, not the machine's. Two things cost a step
 each:
 
@@ -2591,7 +2591,7 @@ person worse off than before.
   id, so an import of the whole table serves a client several master keys per user — the revoked
   ones included — which is worse than importing none.
 - **The same table caches other homeservers' users**: 67 of those 100 rows were matrix.org,
-  cluephone.org and four more domains. Writing them into `persist.CrossSigningKey` would make
+  peer.example.org and four more domains. Writing them into `persist.CrossSigningKey` would make
   this server answer, from local storage, for keys its own users merely had to verify.
 - **`devices.hidden` is a dehydrated session, not a device** (MSC2697/MSC3202): 33 of 60 rows on
   the real source. For a bot, the hidden rows' `device_id` values *are* its cross-signing key ids,
@@ -2629,7 +2629,7 @@ not. Measured on the same live Synapse 1.165 snapshot as M4, then reproduced in 
   "restoring failed" on somebody's phone with a green migration report behind it. So the run reads the
   signer key ids out of `auth_data` and reports the ones this server does not hold.
 - **Deleted backup versions stay in the table, and so do their sessions.** `deleted=1` is not a row
-  removal: on the real source `@enimatek` holds version 1 (`deleted=1`) beside the current version 2 with
+  removal: on the real source `@operator` holds version 1 (`deleted=1`) beside the current version 2 with
   its 1899 sessions. An importer that reads `e2e_room_keys` without joining the version's `deleted` flag
   resurrects a backup the person threw away — which a client then offers to restore, and cannot.
 - **`/room_keys/keys` without a version is the *current* backup, not the sum of all of them.** The import
@@ -2642,7 +2642,7 @@ not. Measured on the same live Synapse 1.165 snapshot as M4, then reproduced in 
   imported row still gets its own fresh position — a distinct one per type, so that a client syncing from
   the beginning receives each as a change instead of one type arriving with five behind it — but copying
   the source's generator position would only turn this server's counter into a museum of the old one's.
-- **Per-room account data survives its room being absent.** 24 of `@enimatek`'s 26 `room_account_data`
+- **Per-room account data survives its room being absent.** 24 of `@operator`'s 26 `room_account_data`
   rows name rooms a brand-new server has never seen. Dropping them because the room is unknown would
   discard the person's own tags and settings for rooms that arrive later over federation; keeping them is
   free, and the run counts them so the number is not mistaken for an error.
@@ -2666,7 +2666,7 @@ produced it before any test did.
 
 - **An empty JSON list is the source saying nothing, not the person saying "never".** Synapse leaves
   `actions='[]'` and `conditions='[]'` on a rule whose switch somebody touched and whose definition
-  nobody changed: measured on `@enimatek`, the rows `global/underride/.m.rule.message` and
+  nobody changed: measured on `@operator`, the rows `global/underride/.m.rule.message` and
   `global/underride/.m.rule.encrypted`. Import those two columns as a definition and this server's
   rule "notify on messages" becomes a rule with no conditions — which in every push engine matches
   **every** event — and no actions, which notifies on nothing. Everything behind it in its kind goes
@@ -2787,13 +2787,13 @@ live server was wrong until the second of them was fixed.
   probe of the pragma got 0 and made me file a bug that was not there. Worth writing down because the
   easy way to read a SQLite file's version is the wrong one here.
 - **The source moved while the feature was being built.** The Synapse to export from is now container
-  `synapse`, database `/data/db/homeserver.db`, `server_name: "matrix.enimatek.nl"` — it was
+  `synapse`, database `/data/db/homeserver.db`, `server_name: "matrix.example.org"` — it was
   `synapse-server` and `/data/homeserver.db` when M1 measured it eight hours earlier. Nothing in the
   importer names either, which is the point of probing a source instead of remembering it; and
   `docs/MIGRATE.md` writes the container name as `<synapse>` for the same reason. Two container-engine
   habits changed with it: `podman cp` into that container began failing with a stale pause-process
   error, and `podman exec` no longer forwards a heredoc unless asked with `-i`.
-- **Measured, what the six accounts of `matrix.enimatek.nl` have to lose**: 26 real devices plus 33
+- **Measured, what the six accounts of `matrix.example.org` have to lose**: 26 real devices plus 33
   dehydrated sessions, 21 device keys, 18 current cross-signing keys with 15 superseded rows behind
   them, **1054** one-time keys and 20 fallback keys of which 13 fit (the rest share a key id with a
   pool key still on offer), 100 account-data rows of which 19 live in rooms this server has never
@@ -2848,12 +2848,12 @@ plan (`rooms`), and the walk to it produced four things worth not rediscovering.
   source has neither. So the importer probes, treats absence as "not forgotten", and a fixture cannot
   exercise the branch at all — recorded rather than tested around, because inventing a column to make a
   test pass is how a report starts lying.
-- **Measured end to end** on `matrix.enimatek.nl` into a throwaway database: 50 memberships (28 joins,
+- **Measured end to end** on `matrix.example.org` into a throwaway database: 50 memberships (28 joins,
   1 invite, the rest left) and 377 state events across six accounts; `/sync` answers with the rooms,
   their names as `m.room.name` state, their heroes and member counts, an invite as an invite, and a left
   room not joined; **a message sent into an imported room was authorised and came back on the next
   sync**; `-verify` clean at exit 0 on membership and byte-equal state; one deleted membership naming
-  `!CcWjxySPScWJEleZKD:matrix.org as join` at exit 1. What the rehearsal could not show is the thing the
+  `!<room-id>:matrix.org as join` at exit 1. What the rehearsal could not show is the thing the
   runbook now says out loud: scrolling up in a migrated room meets an empty room until this server can
   ask a peer for a room's past.
 
@@ -2921,7 +2921,7 @@ this server; every interesting failure does, because all of it is decisions.
   declares `m.room.encryption` — mandatory in an encrypted room, forbidden in an unencrypted one.
 - **Measured against the running stack** (`livekit`, `livekit-redis`, `livekit-eturnal`,
   `synapse-livekit` on the same host): the SFU has `turn.enabled: false` and two key ids, so Lattice
-  takes one pair and the SFU's config otherwise stands; `jwt.matrix.enimatek.nl` is the sidecar,
+  takes one pair and the SFU's config otherwise stands; `jwt.example.org` is the sidecar,
   CORS-open, which is what a browser-calls-the-service legacy flow needs and a homeserver endpoint
   does not. `LIVEKIT_FULL_ACCESS_HOMESERVERS` exists only because that service has to ask a
   homeserver whether a user is in a room — in Lattice that is a row.
@@ -2931,7 +2931,7 @@ this server; every interesting failure does, because all of it is decisions.
 
 ### Measured against the running SFU, because three of these were guesses
 
-`livekit.vaulteq.com`, with the operator's own API key pair, one room created and read back. The
+`sfu.example.org`, with the operator's own API key pair, one room created and read back. The
 question was whether the hand-rolled Twirp client speaks LiveKit's language; the answer changed code.
 
 - **The homeserver's own token needs `roomCreate`, and `roomAdmin` is not it.** A token with
@@ -3010,7 +3010,7 @@ local test passed over.
 
 Inviting a real user on a real Synapse out of a room hosted here found three things, and none of
 them was visible from either suite this repository runs. The symptom was small and the cause was
-wire-level: no invite popup ever appeared for `@enimatek:matrix.enimatek.nl`, and opening the room
+wire-level: no invite popup ever appeared for `@operator:matrix.example.org`, and opening the room
 by its link answered `MatrixError: [500]`.
 
 - **An event of room version 3 or later does not name itself, and an event that does is not valid
@@ -3038,7 +3038,7 @@ by its link answered `MatrixError: [500]`.
   `state`, which is the trimming MSC4095 itself describes) and `membership`.
 
 **It was verified the same way it was found.** After the release a probe account hosted here invited
-`@enimatek:matrix.enimatek.nl`, and the operator's Synapse answered `PUT /_matrix/federation/v2/invite/…`
+`@operator:matrix.example.org`, and the operator's Synapse answered `PUT /_matrix/federation/v2/invite/…`
 with `200` where an hour earlier it had answered 400, then logged `synapse.handlers.sync: User membership
 change between getting rooms and current token` for that user and room - the sentence on the other side of
 the wire that means a client is about to show an invitation. An invite that this server reports as sent is
@@ -3072,14 +3072,14 @@ no forward extremities by old state cleanup - and they work around it only on th
 Read it as a measurement rather than an excuse: the rejection this server *did* answer, twice, is
 visible in both directions - `GET /v1/make_leave/… 200` (617 bytes of template, whose `prev_events` name
 the invite, as a rejection should) and `PUT /v2/send_leave/… 200`, and their database holds the leave
-event signed by `matrix.enimatek.nl` with `local_current_membership = leave` and no state at all, which
+event signed by `matrix.example.org` with `local_current_membership = leave` and no state at all, which
 is exactly what a never-joined room looks like. So when a client reports a 500 leaving a room hosted
 here, the question to ask first is whether their log already contains `%s rejects invite to %s`: if it
 does, the rejection went out and only the repeat died.
 
 ## Een EDU zonder device_id legde de hele federatie-queue stil (metingen op de live server, december 2026)
 
-Een uitnodiging voor `@enimatek:matrix.enimatek.nl` kwam aan, een kanaal van Lattice kreeg
+Een uitnodiging voor `@operator:matrix.example.org` kwam aan, een kanaal van Lattice kreeg
 berichtjes die hun kant niet haalden, en Element X van de ontvanger noemde het kanaal ineen
 onversleuteld waarin `m.room.encryption` stond. De oorzaak was een device-list-update zonder
 apparaat en de weigering die daarna volgen werd.
@@ -3094,7 +3094,7 @@ update zonder die sleutel gooit `KeyError: 'device_id'`: een 500 met `M_UNKNOWN`
 > **De meeting op de live server.** `journalctl -u lattice` laat één transactie zien die
 > 2026-12-04 16:57 voor het eerst stukliep en daarna met teruglopende tijden
 > (30 s, 2 min, 8 min, 32 min, 128 min, 512 min, …) 24 uur lang dezelfde drie updates opnieuw
-> probeerde: `transaction … to matrix.enimatek.nl failed after 8 attempts: … "Error handing EDU of
+> probeerde: `transaction … to matrix.example.org failed after 8 attempts: … "Error handing EDU of
 > type m.device_list_update"`. De drie waren door de handelaar aangevuld tot `edus=4` en
 > `items=0`: geen enkel event zat erin. Wat er zovaak ging, is te lezen in de volgende alinea.
 
@@ -3165,7 +3165,7 @@ tweede, en dus is nieuw werk bij een openstaande transactie per definitie wachtg
 Het andere bezwaar is meetbaar en was er meteen: `federation-flush` staat op **één seconde**, en een
 bestemming met nieuw werk was daardoor bij elke flush Suitable. `podman logs` liet binnen een minuut
 hetzelfde `transaction l-1795942280501000000--AViqbkiANR6 (0 PDU(s), 2 EDU(s))` naar
-`qwatrix.cybertim.net` zien — om de seconde, met telkens een verse backoff van ~500 s die door dezelfde
+`peer-b.example.org` zien — om de seconde, met telkens een verse backoff van ~500 s die door dezelfde
 rij ongedaan werd gemaakt. Dode servers kregen zo een bestorming in plaats van een backoff, en namen
 met `outboxDestinationsPerFlush` elke plek in de pass af aan servers die alive zijn — precies het
 geval waar de comment bij `OutboxRetryDelay` al voor waarschuwt.
@@ -3177,7 +3177,7 @@ Wat er wél aan de hand is met een kanaal dat achterloopt, staat in de paragraaf
 de transactie vergiftigde, is daar weggehaald, en een geweigerde transactie betaalt zijn ephemeral
 deel in plaats van zijn events.
 
-## Metingen aan één federale join (LatteTest, lattice.cybertim.net ↔ matrix.enimatek.nl, 5 december)
+## Metingen aan één federale join (LatteTest, lab.example.org ↔ matrix.example.org, 5 december)
 
 „Het werkt, maar het is geen soepele rit”: een uitnodiging die niets toont, een link die op
 *Joining* blijft hangen, en een mobiel die een notificatie stuurt uit een kanaal dat de desktop nog
@@ -3190,8 +3190,8 @@ niet kent. De log van de partnerserver (`podman logs synapse`) geeft voor elk va
 | 11:21:31 en 11:21:33 | `handling received PDU … membership=invite`, twee events (`$TXQL…`, `$7ix6…`) | beide uitnodigingen kwamen binnen — de eerste was de oude, die pas uit de wachtrij mocht toen die friemde |
 | 12:01:02 | `POST /join/!OaAibg… 404 — Can't join remote room because no servers that are in the room have been provided` | de link uit het adresboek bevatte geen `via`; de partner had het kanaal nooit gekend en wist dus niet waar het heen moest |
 | 12:01:10 | `POST /rooms/!OaAibg…/forget 200` | de cliënt dumpte het kanaal uit zijn lijst |
-| 12:02:16 | `POST /join/!OaAibg…?via=lattice.cybertim.net 200 in 0.557 s` (make_join 0.01 s, send_join 0.08 s, 18 699 B, 24 events) | met één `via` is er niets aan de hand: state-resync klaar om 12:02:17.676 |
-| 12:04–12:05 | `m.call.member` van `@enimatek` geaccepteerd, onze `m.call.member` voor `@tim` **handled** | het MatrixRTC-vlak reist al over federatie |
+| 12:02:16 | `POST /join/!OaAibg…?via=lab.example.org 200 in 0.557 s` (make_join 0.01 s, send_join 0.08 s, 18 699 B, 24 events) | met één `via` is er niets aan de hand: state-resync klaar om 12:02:17.676 |
+| 12:04–12:05 | `m.call.member` van `@operator` geaccepteerd, onze `m.call.member` voor `@operator` **handled** | het MatrixRTC-vlak reist al over federatie |
 
 De vier gevoelens, uit die rijen:
 
@@ -3200,15 +3200,15 @@ De vier gevoelens, uit die rijen:
   heeft naam en avatar van het kanaal in huis. Wat wél van ons is: **wie uitnodigt, hoort nooit dat een
   peer weigert**. De 400 van 09:25 stond alleen in onze log, niet in het antwoord op `POST
   /rooms/{id}/invite`. Dat is de gladheid bij naam, en staat in wachtrij A.
-- **„Joining hangt”** — de 404 hierboven. Een kale `!room:lattice.cybertim.net`-link is voor een
+- **„Joining hangt”** — de 404 hierboven. Een kale `!room:lab.example.org`-link is voor een
   server die het kanaal niet kent onrouteerbaar; de specificatie lost dat met `via` op, en Synapse
   weigert expliciet het server-naam-deel van een room-id als route te gebruiken. Een link uit een
-  Lattice-kanaal moet dus `?via=lattice.cybertim.net` dragen (of de gebruiker aanvaardt de
+  Lattice-kanaal moet dus `?via=lab.example.org` dragen (of de gebruiker aanvaardt de
   uitnodiging). De join zelf kost 0,557 s.
 - **„mobiel kreeg een notificatie, desktop niets”** — duwtje en sync lopen bij de partnerserver
   verschillende kanten op; niets aan onze zijde gemeten.
 - **„onversleuteld en versturen faalde”** — dat was de geblokkeerde wachtrij van de vorige
-  paragrafen; sindsdien antwoorden `/user/devices/@tim:lattice…` (2 631 B) en `/hierarchy` (236 B)
+  paragrafen; sindsdien antwoorden `/user/devices/@operator:lattice…` (2 631 B) en `/hierarchy` (236 B)
   allebei 200 in 0,01 s, dus de partner kan apparaatsleutels van onze gebruikers ophalen.
 
 **Wat de log nog meer zei, en wat het plan verandert.** Element X vroeg om
@@ -3268,7 +3268,7 @@ een tot mislukken gedoofd event `status=failed` wordt, werd zelf rood door een m
 doet — die vraag meet dus iets.
 
 **Live bewezen, niet alleen in een test** (v0.2.38, 2026-12-05, met het probe-account tegen
-lattice.cybertim.net): plannen geeft `syd_…` en geen `event_id`; `restart` houdt een event over zijn
+lab.example.org): plannen geeft `syd_…` en geen `event_id`; `restart` houdt een event over zijn
 eerste valtijd; `send` zet het in de timeline en maakt het handvat 404; en een event dat op 2 500 ms
 gepland werd **kwam vanzelf binnen** zeven seconden later, zonder dat iemand er iets aan deed — dat is
 de loop, en dat is het enige onderdeel dat in een compat-test altijd met de hand aangeroepen wordt.
@@ -3286,15 +3286,15 @@ doet moet gemeten worden vóór de eerste echte bel, niet aangenomen.
 De veldtest van de operator: bellen „werkt opzich”, maar Element zegt dat de verbinding **lost** is
 terwijl Element X overgaat en opneemt, en media komt nooit. Gemeten in de log van de SFU zelf
 (`podman logs livekit`), in de database van Lattice (`podman cp lattice:/data/lattice.db`) en in de
-state van matrix.enimatek.nl. Wat er stond:
+state van matrix.example.org. Wat er stond:
 
 ```
 14:04:06.142  participant active  room=e8TV9ON+… participant=Aa35tDz… connectionType=udp connectTime=237 ms
 14:04:11.175  mediaTrack published room=e8TV9ON+… kind=audio            ← media werkte
-14:04:17.282  API RoomService.ListParticipants   apiKey=APIhUoBDhu6YBZ3   ← Lattice' eigen sleutel
+14:04:17.282  API RoomService.ListParticipants   apiKey=APIredacted00001   ← Lattice' eigen sleutel
 14:04:17.290  removing participant … reason=SERVICE_REQUEST_REMOVE_PARTICIPANT
-14:04:17.293  API RoomService.RemoveParticipant  apiKey=APIhUoBDhu6YBZ3
-14:04:26.599  API RoomService.CreateRoom room=0QotORou… apiKey=APIjYrYLRg5hMZy  ← de andere dienst
+14:04:17.293  API RoomService.RemoveParticipant  apiKey=APIredacted00001
+14:04:26.599  API RoomService.CreateRoom room=0QotORou… apiKey=APIother00000001  ← de andere dienst
 ```
 
 en in ons eigen log:
@@ -3346,9 +3346,9 @@ gevonden.
 **Wat hier níét door opgelost is, en wat er dan gebeurt.** Beide clients in dit veld schrijven hun
 lidmaatschap als `org.matrix.msc3401.call.member` (state key `_<mxid>_<device_id>_m.call`, content
 met `membershipID`, `scope: "m.room"`, `expires: 14400000`) en niet als MSC4143's `m.rtc.member`;
-matrix.enimatek.nl houdt 35 van die events en geen enkel `m.rtc.member`. De identiteit die de SFU zag
+matrix.example.org houdt 35 van die events en geen enkel `m.rtc.member`. De identiteit die de SFU zag
 berekent Lattice wél volgens MSC4195 — gemeten: `Aa35tDz…` is
-`base64(sha256(CanonicalJSON["@tim:lattice.cybertim.net", "@tim:lattice.cybertim.net:pj8QOet5T1"]))`,
+`base64(sha256(CanonicalJSON["@operator:lab.example.org", "@operator:lab.example.org:pj8QOet5T1"]))`,
 dus (afzender, `membershipID` uit het legacy-event). Lattice' eigen lidmaatschapspoort vraagt echter
 een **sticky `m.rtc.member`**, en die schrijven deze clients niet: de volgende muur na de slotnaam is
 dus „no live m.rtc.member event in this slot names that participant”. Zie RTC-PLAN L8; dat is een
@@ -3374,8 +3374,8 @@ log, en het is Lattice:
 
 ```
 14:30:32 livekit: removed Aa35tDz… from 0QotORou…: no live m.rtc.member event in this slot names that participant
-14:31:32 livekit: removed @tim:lattice.cybertim.net:pj8QOet5T1 from 0QotORou…: no live m.rtc.member …
-14:31:32 livekit: removed @enimatek:matrix.enimatek.nl:DMLUGAXTSQ from 0QotORou…: no live m.rtc.member …
+14:31:32 livekit: removed @operator:lab.example.org:pj8QOet5T1 from 0QotORou…: no live m.rtc.member …
+14:31:32 livekit: removed @operator:matrix.example.org:DMLUGAXTSQ from 0QotORou…: no live m.rtc.member …
 14:31:32 livekit: reconcile removed 3 participant(s) whose Matrix membership had ended
 ```
 
@@ -3402,7 +3402,7 @@ veld schrijven hun lidmaatschap als state event `org.matrix.msc3401.call.member`
   dienst hem uitgeeft. Een kamer waarin beide diensten tokens gaven, bevat beide soorten deelnemers;
   geen van beide is een vreemde, want de aanspraak komt uit dezelfde state.
 
-**Wat het SFU-boekhoude bevestigt.** De sluitredenen van livekit.vaulteq.com tussen 14:25 en de
+**Wat het SFU-boekhoude bevestigt.** De sluitredenen van sfu.example.org tussen 14:25 en de
 deploy: 16× `SERVICE_REQUEST_REMOVE_PARTICIPANT` (wij, via de API), 5× `IDLE_TIMEOUT`, 4×
 `CLIENT_REQUEST_LEAVE` (opgehangen), en `connectionType` doorweg `udp` — dus geen ICE- of TURN-verhaal
 en geen netwerkraad nodig: alle ongewone afsluitingen waren onze eigen API-aanroep. Sinds de deploy
@@ -3514,7 +3514,7 @@ which is what `stateBefore` was already there for, used by one half of the answe
 
 ## 2026-12-06 — a client discovers a call in three places, and answering two of them is a refusal
 
-`lattice.cybertim.net` hosted a room, held a LiveKit SFU behind three flags, minted tokens for it
+`lab.example.org` hosted a room, held a LiveKit SFU behind three flags, minted tokens for it
 all day — and told the operator, when *they* tried to place the call: *"Call is not supported. The
 server is not configured to work with Element Call and no other call participant provides a usable
 transport"* (`MISSING_MATRIX_RTC_TRANSPORT`). A call placed from the other client worked. The
@@ -3538,9 +3538,9 @@ Read from the clients' own source, the discovery surface is three places, not on
 The client dialects, read out of our own room state rather than assumed:
 
 ```
-Element X     foci_preferred: [{type: "livekit", url: "wss://livekit.vaulteq.com"}]
+Element X     foci_preferred: [{type: "livekit", url: "wss://sfu.example.org"}]
 Element Web   foci_preferred: [{type: "livekit", livekit_alias: "!OaAibg6z…", 
-                                                 livekit_service_url: "https://jwt.matrix.enimatek.nl"}]
+                                                 livekit_service_url: "https://jwt.example.org"}]
 ```
 
 So the newer client *carries a transport other clients can use*, which is why the call it started
@@ -3605,8 +3605,8 @@ removals were all cleared — the cause was one JSON field our token never wrote
 * *Tokens admit both directions.* Every join token Lattice signs carries `canPublish: true,
   canSubscribe: true` — in the code and pinned by `TestLiveKitTokenGrants`.
 * **The keys cross the federation boundary.** The `to_devices` table around the call's timestamps
-  holds `m.room.encrypted` messages in **both** directions, including `@enimatek:matrix.enimatek.nl`
-  → `@tim:lattice.cybertim.net` for the device that was missing video. Inbound `m.direct_to_device`
+  holds `m.room.encrypted` messages in **both** directions, including `@operator:matrix.example.org`
+  → `@operator:lab.example.org` for the device that was missing video. Inbound `m.direct_to_device`
   is applied, queued per device, and served by both sync flavours (v2's `to_device`, sliding sync's
   `to_device` extension with MSC4538's naming).
 * *The SFU saw the tracks.* `mediaTrack published … kind: video, mimeType: video/VP8, 720x1280,
@@ -3650,7 +3650,7 @@ to serve, and clients fetch it from its origin.
 
 ## A flip that changes nothing must not look like a flip that worked (2026-12-06)
 
-Measured while switching matrix.enimatek.nl, in the order they were hit.
+Measured while switching matrix.example.org, in the order they were hit.
 
 1. **A sed pattern is a pattern.** `sed -i "s#$LITERAL#…#"` with `LITERAL='reverse_proxy /_matrix/* 127.0.0.1:8008'`
    matched nothing: `*` after `/` is a quantifier, so the pattern demanded a space where the file has `*`.
@@ -3662,7 +3662,7 @@ Measured while switching matrix.enimatek.nl, in the order they were hit.
 
 2. **`caddy reload` on this box does not apply the file.** The admin API answered, `validate` passed, the
    adapter logged `adapted config to JSON`, and the *running* config kept the old upstream until
-   `podman restart caddy`. *Rule:* on vaulteq.com apply Caddy changes with `podman restart -t 3 caddy`
+   `podman restart caddy`. *Rule:* on host.example.org apply Caddy changes with `podman restart -t 3 caddy`
    (`-t 3` because this container ignores SIGTERM for its full ten-second grace period before podman
    resorts to SIGKILL); the reload is attempted only because it is free.
 
@@ -3693,8 +3693,8 @@ the authority over *what exists*. Measured first, on both running instances, bec
 
 | instance | media rows | bytes in the blob column | database file |
 |---|---|---|---|
-| lattice.cybertim.net | 50 | 8 771 162 | 18.3 MB — **48 % content** |
-| lattice-enimatek (matrix.enimatek.nl) | 8 | 930 723 | 10.8 MB |
+| lab.example.org | 50 | 8 771 162 | 18.3 MB — **48 % content** |
+| lattice-homeserver (matrix.example.org) | 8 | 930 723 | 10.8 MB |
 
 …so 58 files and 9.7 MB today, and the question was never today: `-media all` from the Synapse store
 would have put **380 MB** into a SQLite file that does not shrink on its own.
@@ -3754,7 +3754,7 @@ lose pictures that did not exist before.
 
 Deployed 0.2.52, ran `lattice media-unspool -report` on both live instances, and both said **"content
 in the database: 0 piece(s)"**. The measurement taken the day before said 50 rows and 8 771 162 blob
-bytes on `lattice.cybertim.net`, 8 rows and 930 723 on `matrix.enimatek.nl`. Copied the databases out
+bytes on `lab.example.org`, 8 rows and 930 723 on `matrix.example.org`. Copied the databases out
 and asked the tables directly:
 
 ```
@@ -3795,18 +3795,18 @@ are standing. The flag is now `-vacuum` on the same command, and it says why it 
 rebuilds the file and cannot share it with a running server, so the failure message is
 *"stop the server first (its own writes hold the file)"*.
 
-Run that way on both live instances: 50 pieces / 8.4 MB out of `lattice.cybertim.net` (database
-18 268 160 → 9 060 352 bytes, 0.21 s), 8 pieces / 909 kB out of `matrix.enimatek.nl`
+Run that way on both live instances: 50 pieces / 8.4 MB out of `lab.example.org` (database
+18 268 160 → 9 060 352 bytes, 0.21 s), 8 pieces / 909 kB out of `matrix.example.org`
 (11 046 912 → 10 149 888), `NRestarts=0` after, four random downloads per instance byte-equal against
 the `sha256` the row carries, and the only `media:` log lines since the restart are the two that say
 where content lives. The volume-backed instance needed its vacuum from a throwaway container
 (`podman run --rm -v lattice-data:/data python:3.12-alpine`) because a rootless volume's files are not
 readable from the host account - the instance whose data is a plain directory in the inventory
-(`~/iac/lattice-enimatek`) vacuums from the host directly.
+(`~/iac/lattice-homeserver`) vacuums from the host directly.
 
 ## A maintenance command run against a running server stole its stream positions (2026-12-07)
 
-`-media recent -history-since 90d` was run against `matrix.enimatek.nl` while it was serving, and the
+`-media recent -history-since 90d` was run against `matrix.example.org` while it was serving, and the
 write itself succeeded - 606 files (248.3 MB) and 18 815 events (26.5 MB) into 15 rooms. Minutes later
 the log filled with:
 
@@ -3822,7 +3822,7 @@ PUT /_matrix/client/v3/rooms/!tyJthi9of…/send/m.room.message/1796620580488__in
   `max(stream_pos) = 27 218` while the running server was still handing out positions from `8 4xx`.
   `events.stream_pos` is a unique index, so **every local send collided** - people in a room they were
   still in, unable to talk, with an error that names no cause.
-* Repair at the time: `systemctl --user restart lattice-enimatek`, which re-seeds the counter. Zero
+* Repair at the time: `systemctl --user restart lattice-homeserver`, which re-seeds the counter. Zero
   collisions afterwards.
 
 *Rule:* a server that is the only writer is an assumption, not a property. A unique index over a
@@ -3841,7 +3841,7 @@ world-readable file. Copy between two containers' mounts without preserving the 
 
 ## 2026-12-07 - opruimen van een levende instantie: drie dingen die ik zelf fout had, en één gedrag dat juist was
 
-De eigen instantie (`lattice.cybertim.net`) verhuisde van een quadlet-unit en een podman-volume naar de
+De eigen instantie (`lab.example.org`) verhuisde van een quadlet-unit en een podman-volume naar de
 compose-inventory van de bak (`~/iac/docker-compose.yaml`, data in `~/iac/lattice`). Het verloop staat
 in `docs/SWITCHOVER.md`; wat hier blijft zijn de regels.
 
@@ -3856,7 +3856,7 @@ verdicten "cijfers verschillen". Alleen met `-i` gaat een hier-document naar het
 - dezelfde val die hier al voor `podman exec` staat opgeschreven, en nu voor `run`.
 
 **Een mxc-id is een naam en de `origin` in een download-URL is onderdeel van die naam.** Een download van
-`…/download/lattice.cybertim.net/<id>` gaf 404 terwijl het bestand er stond. De rij in kwestie had een
+`…/download/lab.example.org/<id>` gaf 404 terwijl het bestand er stond. De rij in kwestie had een
 *andere* `origin` dan de server waar ik vroeg - de grootste `size` pakken is dus niet "onze eigen zwaarste
 content" -, en de server probeert hem dan bij die origin op te halen, wat netjes mislukt. Een 404 op zo'n
 proef zegt niets over verlies: neem de `origin` uit de rij mee. Met die regel serveerden beide instanties
