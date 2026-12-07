@@ -389,6 +389,12 @@ func main() {
 	// hold up a message that is already accepted. Without this loop a registered pusher is
 	// a row in a table, and an app that is not open is never woken.
 	stopPush := svc.StartPushDelivery(ctx)
+	// A typing indicator carries a timeout written by the client, and when that timeout passes
+	// nothing in the room writes anything. Without this sweep the person who typed and then put the
+	// phone down stays "typing" on every client that was looking at the time, until somebody reloads
+	// the app: the reader's token is past the only write that ever mentioned them, and a room's typing
+	// is only re-sent when it changed.
+	stopTyping := svc.StartTypingExpiry(ctx, service.TypingExpiryPeriod)
 
 	errs := make(chan error, len(doors))
 	for _, entry := range doors {
@@ -422,6 +428,7 @@ func main() {
 		}
 	}
 	stopPush()
+	stopTyping()
 	stopLiveKit()
 	stopOutbox()
 	stopDelayed()

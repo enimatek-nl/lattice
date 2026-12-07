@@ -3872,3 +3872,42 @@ controle was fout" anders elke keer opnieuw betaald wordt.
 deze ronde staat hij aan (`Linger=yes`), dus een herstart van de bak brengt caddy, livekit en beide
 Lattice-instanties terug - en laat synapse en synapse-livekit staan, want handmatig gestopt wint van
 `unless-stopped`. Eerlijkheid halve weg: dit is pas bewezen bij de eerstvolgende echte herstart.
+
+## 2026-12-07 - een typing-indicator die zijn eigen timeout niet overleeft
+
+Iemand zag in Element Web dat "X is typing" permanent bleef hangen, sinds deze server Synapse verving.
+De vraag van de operator was precies de goede gok: *"zit er iets in de server dat de melding na
+inactiviteit weer ongedaan maakt?"* - Synapse heeft dat, en wij hadden het niet.
+
+Wat er wél was: elke typing-rij draagt een `expires_ts`, en elke **lezing** filtert verlopen rijen
+(`TypingRepo.ActiveUserIDs`). Daarom is dit zo moeilijk te zien: een client die opnieuw vanaf nul syncet
+ziet niemand typen. Wat geen herstelpad heeft is de client die syncte *terwijl* de indicator stond. Diens
+token ligt voorbij de enige write die die persoon ooit noemde, en een kamer zijn typing wordt opnieuw
+gestuurd wanneer die typing **veranderde** (`typingEvents` poort op `TypingRepo.Recent`). Een timeout die
+voorbij is zonder dat er iemand iets schrijft, is dus onzichtbaar voor precies de client die hem nog toont
+- tot die iemand de app ververst. `maintenance` prune de rijen na 30 s, wat het stilzwijgend nog stiller
+maakt: weg uit de tabel, nooit gemeld.
+
+Het fikse is een sweep (`Service.ExpireTyping`, lus op `TypingExpiryPeriod` van twee seconden): verlopen
+rijen krijgen `typing = false` **met een eigen positie**, de openstaande long-polls worden gewekt, en de
+peers van de kamer horen het. De volgorde is het hele probleem: schrijven zonder wakker maken helpt een
+client die al in een request zit nog niet, en wakker maken zonder te schrijven geeft hem niets nieuws.
+
+**Vreemde accounts worden niet mee aangekondigd.** Een typing-rij van een anders account staat hier omdat
+een peer het zei; die peer gaf het een levensduur en ruimt het zelf op. "Zij gestopt" schrijven zou zijn
+instaan voor een persoon die we niet in huis hebben. De rij vervalt hier dus wél, zodat onze eigen lezingen
+stoppen, maar er gaat geen woord de deur uit.
+
+**En de test die dit al dekte, was oneerlijk.** `TestTyping` had een sectie "The timeout expires on its
+own" die keek naar het `m.typing`-event *als er een kwam* - en er kwam geen. Een test die niets eist als de
+server zwijgt, is groen op de bug. Nu: een client moet eerst écht zien dat iemand typt, en na de timeout
+moet de volgende sync het event bevatten met `typing: false` en een lege lijst, en de sweep moet er één
+optellen (tweede keer nul).
+
+Twee bewijsroden, beide gezien: de sweep uitzetten geeft "took down 0" op drie plaatsen; het domeinbewakings-
+`continue` weglaten geeft "queued 1 federation item(s) for a foreign user's expired typing, want 0". De
+tweede assertie meet bij de **wachtrij** en niet bij de gedraaide bytes: een destination die net 503 gaf
+wacht op zijn backoff, dus "de bytes noemen hem niet" zou óók waar zijn als er nooit iets gequeue'd was -
+een afwezigheidsbewering die niets ontkracht. De federatietest maakt de peer daarom kort onbereikbaar om de
+transactie in flight te houden (toe voor de eigen aankondiging, met de payload als bewijs) en telt items
+voor de vreemde.

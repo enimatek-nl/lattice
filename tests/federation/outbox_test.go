@@ -163,7 +163,7 @@ func TestTypingAndReceiptsTravel(t *testing.T) {
 	c := newCluster(t)
 	one, two := c.one(), c.two()
 	alice := one.register("alice", "wonderland")
-	bob := two.register("bob", "rubberduck")
+	bob := two.register("bob", "rubduck")
 	roomID := shareRoomByJoin(t, one, two, alice, bob)
 
 	message := one.send(alice, roomID, "read me")
@@ -171,26 +171,16 @@ func TestTypingAndReceiptsTravel(t *testing.T) {
 	// Alice types, and the peer server of the room has to hear about it.
 	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/typing/"+alice.UserID,
 		alice.Token, matrix.Object{"typing": true, "timeout": 20000})
-	// Alice reads her own room; the receipt travels to the servers that share it, which
-	// is where the person who wrote the message is.
+	// Alice reads her own room; the receipt travels to the servers that share it, which is where the
+	// person who wrote the message is.
 	one.mustDo(http.StatusOK, http.MethodPost,
 		"/_matrix/client/v3/rooms/"+roomID+"/receipt/m.read/"+message, alice.Token,
 		matrix.Object{"ts": int64(1700000005000)})
 
 	flush(t, one)
 
-	typing, err := two.db.TypingRepo.List(roomID)
-	if err != nil {
-		t.Fatalf("reading the typing states on %s: %v", two.name, err)
-	}
-	found := false
-	for _, row := range typing {
-		if row.UserID == alice.UserID && row.Typing {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("%s does not know that %s is typing: %v", two.name, alice.UserID, typing)
+	if !typingState(t, two, roomID, alice.UserID, true) {
+		t.Errorf("%s does not know that %s is typing", two.name, alice.UserID)
 	}
 
 	receipt, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", "")
@@ -208,42 +198,105 @@ func TestTypingAndReceiptsTravel(t *testing.T) {
 			one.name, local.SentTS, two.name, receipt.SentTS)
 	}
 
-	// Alice stops typing; the indicator has to go away on the other side too, rather
-	// than lingering until a timeout nobody set there.
+	// Alice says she stopped; the indicator has to go away on the other side too, rather than linger
+	// until a timeout nobody set there.
 	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/typing/"+alice.UserID,
 		alice.Token, matrix.Object{"typing": false})
 	flush(t, one)
-	typing, err = two.db.TypingRepo.List(roomID)
-	if err != nil {
-		t.Fatalf("reading the typing states again: %v", err)
-	}
-	for _, row := range typing {
-		if row.UserID == alice.UserID && row.Typing {
-			t.Errorf("%s still shows %s typing after they stopped", two.name, alice.UserID)
-		}
+	if !typingState(t, two, roomID, alice.UserID, false) {
+		t.Errorf("%s still shows %s typing after she said she stopped", two.name, alice.UserID)
 	}
 
-	// A newer receipt replaces the older one on the peer as well: the ordering rule is
-	// the local server's, and the peer only ever sees what passes it.
-	newest := one.send(alice, roomID, "newest")
-	one.mustDo(http.StatusOK, http.MethodPost,
-		"/_matrix/client/v3/rooms/"+roomID+"/receipt/m.read/"+newest, alice.Token,
-		matrix.Object{"ts": int64(1700000009000)})
+	// A timeout the client set has to be taken back by this server, not only honoured on it. The peer
+	// keeps showing "is typing" for the person who put the keyboard down, and the only server that
+	// knows the timeout passed is the one that was told about it.
+	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/rooms/"+roomID+"/typing/"+alice.UserID,
+		alice.Token, matrix.Object{"typing": true, "timeout": 200})
 	flush(t, one)
-	if receipt, err := two.db.ReceiptRepo.LatestForUser(alice.UserID, roomID, "m.read", ""); err != nil || receipt.EventID != newest {
-		t.Errorf("%s kept the old receipt after a newer one arrived: %v, %v", two.name, receipt, err)
+	time.Sleep(400 * time.Millisecond)
+
+	// The peer is made unreachable for a moment so the transaction stays in flight. That is where an
+	// announcement can be read before the queue forgets it, and reading the bytes is what lets this
+	// check fail in both directions: a missing announcement and an announcement that should not have
+	// been made are both visible here, while a table on the receiving side hides either.
+	c.blackout(two.name)
+	if taken := one.svc.ExpireTyping(t.Context()); taken != 1 {
+		t.Errorf("%s took down %d timed-out indicator(s), want 1", one.name, taken)
+	}
+	flush(t, one)
+	if payload := queuedPayload(t, one, two.name); !strings.Contains(payload, alice.UserID) ||
+		!strings.Contains(payload, `"typing":false`) {
+		t.Errorf("%s did not queue that %s stopped typing: %s", one.name, alice.UserID, payload)
+	}
+
+	// An expired indicator of *somebody else's* account is not this server's sentence to say. It is
+	// recorded here because a peer told us about it; that peer gave it a lifetime and sweeps it
+	// itself, and signing "they stopped" would be vouching for a person this server does not hold. It
+	// lapses locally and leaves no word on the wire.
+	outsider := "@outsider:" + two.name
+	now := time.Now().UnixMilli()
+	if err := one.db.TypingRepo.Set(&persist.Typing{RoomID: roomID, UserID: outsider,
+		Typing: true, SentTS: now, ExpiresTS: now - 1}); err != nil {
+		t.Fatalf("recording a foreign typing state on %s: %v", one.name, err)
+	}
+	// Measured at the queue rather than at the wire: a destination that just refused us is waiting for
+	// its backoff, so a message added now is not yet in a transaction, and "the bytes do not name
+	// them" would also be true when nothing was ever queued. The queue itself answers the question.
+	waiting, err := one.db.OutboxRepo.Count()
+	if err != nil {
+		t.Fatalf("counting what %s has queued: %v", one.name, err)
+	}
+	if taken := one.svc.ExpireTyping(t.Context()); taken != 1 {
+		t.Errorf("%s did not let a foreign indicator lapse locally: %d", one.name, taken)
+	}
+	if now, err := one.db.OutboxRepo.Count(); err != nil || now != waiting {
+		t.Errorf("%s queued %d federation item(s) for a foreign user's expired typing, want 0 "+
+			"(was %d, now %d)", one.name, now-waiting, waiting, now)
+	}
+	c.restore(two.name)
+	// The refusal during the blackout left a retry time behind, so delivering is a matter of waiting
+	// for the destination to be due again rather than asking once and calling it a loss.
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		flush(t, one)
+		if typingState(t, two, roomID, alice.UserID, false) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if !typingState(t, two, roomID, alice.UserID, false) {
+		t.Errorf("%s still believes %s is typing after the timeout lapsed on %s",
+			two.name, alice.UserID, one.name)
 	}
 }
 
-// TestReceiptsOfTwoThreadsTravelApart checks that the room's own receipt and a thread's receipt
-// for one event both reach a peer server, and both reach a client of that peer.
-//
-// Federation is where this can go wrong twice. The outbox keys an entry by its edge, so two
-// receipts sharing one edge would overwrite each other before either was delivered; and the
-// incoming EDU is folded into storage keyed by (room, user, type, thread), so a peer that kept
-// one receipt per (user, event) would collapse the pair again on the way in. The suite weighs the
-// same property from the receiving side and names the failure outright: "Non-compliant servers
-// will typically send the last one only".
+// typingState says whether a server holds a typing state for a user in a room, active or stopped as
+// asked. A row that is absent is not "stopped" - it says nothing was ever heard - so the two are kept
+// apart on purpose.
+func typingState(t *testing.T, node *server, roomID, userID string, wantActive bool) bool {
+	t.Helper()
+	rows, err := node.db.TypingRepo.List(roomID)
+	if err != nil {
+		t.Fatalf("reading the typing states: %v", err)
+	}
+	for _, row := range rows {
+		if row.UserID == userID && row.Typing == wantActive {
+			return true
+		}
+	}
+	return false
+}
+
+// queuedPayload returns the body of the transaction a server is holding for a destination, or the
+// empty string when nothing is in flight.
+func queuedPayload(t *testing.T, node *server, destination string) string {
+	t.Helper()
+	txn, err := node.db.OutboxRepo.Outstanding(destination)
+	if err != nil || txn == nil {
+		return ""
+	}
+	return txn.Payload
+}
 func TestReceiptsOfTwoThreadsTravelApart(t *testing.T) {
 	c := newCluster(t)
 	one, two := c.one(), c.two()

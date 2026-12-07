@@ -769,6 +769,26 @@ func TestTyping(t *testing.T) {
 			map[string]any{"typing": typing, "timeout": timeout}, http.StatusOK)
 	}
 
+	typingOf := func(ephemeral *matrix.Ephemeral) (bool, bool, []string) {
+		if ephemeral == nil {
+			return false, false, nil
+		}
+		for _, event := range ephemeral.Events {
+			if event.Type != "m.typing" {
+				continue
+			}
+			var body struct {
+				Typing  bool     `json:"typing"`
+				UserIDs []string `json:"user_ids"`
+			}
+			if err := json.Unmarshal(event.Content, &body); err != nil {
+				t.Fatalf("decoding a typing event: %v", err)
+			}
+			return true, body.Typing, body.UserIDs
+		}
+		return false, false, nil
+	}
+
 	// Typing is only visible to other members.
 	setTyping(alice, true, 30000)
 	synced := server.MustSync(bob, "?timeout=0")
@@ -840,23 +860,33 @@ func TestTyping(t *testing.T) {
 		t.Errorf("stopping typing produced no m.typing event: %v", stoppedRoom.Ephemeral)
 	}
 
-	// The timeout expires on its own.
+	// The timeout has to be *announced*, not merely honoured when somebody asks again. This is the
+	// shape that goes wrong in a real room: a client synced while the indicator was up, so its token
+	// is past the only write that ever mentioned the person, and after that the room stays quiet. A
+	// server that only filters expired states on read leaves that client showing "alice is typing"
+	// until somebody reloads - which is exactly what a user noticed after this server replaced
+	// another one, and the assertion written here before (look at the event *if* one arrives) passed
+	// on it, because no event arrived.
 	setTyping(alice, true, 200)
+	watching := server.MustSync(bob, "?timeout=0")
+	if present, typing, ids := typingOf(watching.Rooms.Join[roomID].Ephemeral); !present || !typing ||
+		len(ids) != 1 || ids[0] != alice.UserID {
+		t.Fatalf("bob did not see alice typing before the timeout: present=%v typing=%v ids=%v",
+			present, typing, ids)
+	}
 	time.Sleep(400 * time.Millisecond)
+	if taken := server.svc.ExpireTyping(t.Context()); taken != 1 {
+		t.Errorf("the expiry sweep took down %d indicator(s), want 1", taken)
+	}
 	expired := server.MustSync(bob, "?timeout=0")
-	expiredRoom := expired.Rooms.Join[roomID]
-	if expiredRoom.Ephemeral != nil {
-		for _, event := range expiredRoom.Ephemeral.Events {
-			if event.Type != "m.typing" {
-				continue
-			}
-			if err := json.Unmarshal(event.Content, &content); err != nil {
-				t.Fatalf("decoding the expired typing event: %v", err)
-			}
-			if content.Typing || len(content.UserIDs) != 0 {
-				t.Errorf("an expired typing state is still active: %s", event.Content)
-			}
-		}
+	present, typing, ids := typingOf(expired.Rooms.Join[roomID].Ephemeral)
+	if !present || typing || len(ids) != 0 {
+		t.Errorf("an indicator that timed out was never taken back: present=%v typing=%v ids=%v",
+			present, typing, ids)
+	}
+	// The sweep is a sweep and not a ratchet: a second pass has nothing left to say.
+	if taken := server.svc.ExpireTyping(t.Context()); taken != 0 {
+		t.Errorf("the second sweep took down %d indicator(s), want 0", taken)
 	}
 }
 

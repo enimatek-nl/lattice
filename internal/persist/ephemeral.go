@@ -32,6 +32,12 @@ type TypingRepo interface {
 	// are no longer active, returning the number of rows removed. The grace
 	// window keeps the "somebody stopped typing" delta deliverable.
 	Prune(nowMS, graceMS int64) (int64, error)
+	// Expire takes the typing states whose own timeout lapsed, writes them as stopped
+	// with the position the caller hands out, and returns what it took down. The write
+	// matters as much as the flag: a room's typing is only re-sent to a reader when the
+	// row *changed* after that reader's token, so an expiry that leaves the row alone is
+	// invisible to exactly the client that is still showing the indicator.
+	Expire(nowMS int64, pos uint64) ([]*Typing, error)
 }
 
 // TypingRepoImpl is the GORM backed TypingRepo.
@@ -83,6 +89,27 @@ func (r *TypingRepoImpl) Prune(nowMS, graceMS int64) (int64, error) {
 		Where("sent_ts < ? AND (typing = ? OR expires_ts <= ?)", nowMS-graceMS, false, nowMS).
 		Unscoped().Delete(&Typing{})
 	return result.RowsAffected, result.Error
+}
+
+// Expire implements [TypingRepo]. The rows are read first and returned as they were, because the
+// caller has to know whose indicator lapsed to say so - and whose it may not say for.
+func (r *TypingRepoImpl) Expire(nowMS int64, pos uint64) ([]*Typing, error) {
+	var rows []*Typing
+	lapsed := "typing = ? AND expires_ts > 0 AND expires_ts <= ?"
+	if err := r.db.Where(lapsed, true, nowMS).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	// sent_ts moves with it: the pruning grace counts from the last change, and a row that
+	// just said "stopped" is still worth delivering to a reader that has not caught up.
+	err := r.db.Model(&Typing{}).Where(lapsed, true, nowMS).
+		Updates(map[string]any{"typing": false, "stream_pos": pos, "sent_ts": nowMS}).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // NewTypingRepo returns the TypingRepo implementation for db.
