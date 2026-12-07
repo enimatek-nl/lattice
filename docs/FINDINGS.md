@@ -3838,3 +3838,37 @@ message reads back in the timeline in front of the older one.
 container's mount with `-a` preserved its SELinux MLS categories (`container_file_t:s0:c122,c226`), and
 the lattice container - which lives in a different category set - was refused: `permission denied` on a
 world-readable file. Copy between two containers' mounts without preserving the label, or relabel.
+
+## 2026-12-07 - opruimen van een levende instantie: drie dingen die ik zelf fout had, en één gedrag dat juist was
+
+De eigen instantie (`lattice.cybertim.net`) verhuisde van een quadlet-unit en een podman-volume naar de
+compose-inventory van de bak (`~/iac/docker-compose.yaml`, data in `~/iac/lattice`). Het verloop staat
+in `docs/SWITCHOVER.md`; wat hier blijft zijn de regels.
+
+**Stop de server voordat je zijn database kopieert, en geloof een verschil van één.** De eerste kopie
+had 1 192 events waar de volume 1 193 telde. Dat was geen kapotte kopie maar een server die doorschreef
+tijdens het lezen - een verschil van één is het signaal dat je niet stil stond, niet dat je knipfout
+maakte. Ik had de eerste poging al afgebroken op een python-fout (`Cursor` is niet onderscheidbaar,
+`fetchone()` bestaat wel), dus de twee zaken leken op elkaar terwijl alleen de eerste echt was.
+
+**`podman run` leest geen stdin zonder `-i`.** De volumetelling kwam leeg terug en de test daarop
+verdicten "cijfers verschillen". Alleen met `-i` gaat een hier-document naar het proces in de container
+- dezelfde val die hier al voor `podman exec` staat opgeschreven, en nu voor `run`.
+
+**Een mxc-id is een naam en de `origin` in een download-URL is onderdeel van die naam.** Een download van
+`…/download/lattice.cybertim.net/<id>` gaf 404 terwijl het bestand er stond. De rij in kwestie had een
+*andere* `origin` dan de server waar ik vroeg - de grootste `size` pakken is dus niet "onze eigen zwaarste
+content" -, en de server probeert hem dan bij die origin op te halen, wat netjes mislukt. Een 404 op zo'n
+proef zegt niets over verlies: neem de `origin` uit de rij mee. Met die regel serveerden beide instanties
+byte-gelijk (ook een bestand van 46 MB).
+
+**De laylaout van de content-map is `xx/yy/<key zonder de eerste vier tekens>`** (`internal/mediastore`,
+`path()`). Wie met de hand nakijkt of "alle bestanden er staan" met `xx/yy/<key>` ziet vijftig ontbrekende
+bestanden en vijftig wezenloze. De regel staat nu hier omdat het verschil tussen "data is weg" en "mijn
+controle was fout" anders elke keer opnieuw betaald wordt.
+
+**Een quadlet-unit verdwijnt en zijn restart-gedrag met hem.** Compose-containers met
+`restart: unless-stopped` herleben alleen als `podman-restart.service` aan staat; die stond uit. Sinds
+deze ronde staat hij aan (`Linger=yes`), dus een herstart van de bak brengt caddy, livekit en beide
+Lattice-instanties terug - en laat synapse en synapse-livekit staan, want handmatig gestopt wint van
+`unless-stopped`. Eerlijkheid halve weg: dit is pas bewezen bij de eerstvolgende echte herstart.

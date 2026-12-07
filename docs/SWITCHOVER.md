@@ -646,3 +646,28 @@ fallback in a room that does hold events).
 `lattice-enimatek-data-20261206-1605.tar.gz`. `rollback.sh` now picks the newest backup that still
 contains both halves, so it cannot restore Synapse without a well-known. The rule stands: rollback after
 Lattice has written is a repair, and the operator accepts the holes that leaves.
+
+### 11.5 The old instance folded into the inventory (2026-12-07)
+
+`lattice.cybertim.net` ran from `~/.config/containers/systemd/lattice.container` (29 nov) with its data in
+a podman volume named `lattice-data`, while everything else on the box - including the instance that now
+carries the household - is described in `~/iac/docker-compose.yaml`. One machine, two ways to describe it,
+one of them easy to forget. It now reads the same way as the rest:
+
+| | before | after |
+|---|---|---|
+| description | quadlet unit, mode 600, outside the inventory | `lattice:` service in `~/iac/docker-compose.yaml` |
+| data | podman volume `lattice-data` | `~/iac/lattice:/data:z`, a directory like `./synapse` and `./lattice-enimatek` |
+| identity | image uid 10001, unassigned here | `user: "1000:1000"` + `userns_mode: "keep-id:uid=1000,gid=1000"`, the pair synapse and lattice-enimatek carry |
+| boot | systemd generated the unit | `podman-restart.service` enabled (`Linger=yes`) |
+| leftovers | `lattice.container`, two `.bak` unit files, the volume | moved to `~/switch/backups/`, volume removed after the copy was read back |
+
+The order that made it safe: tar the volume, **stop the server**, copy, compare the row counts and
+`integrity_check`, only then describe the service and take the container over, and delete the volume last
+(`podman volume rm lattice-data`, after the domain answered again). Verification after the takeover:
+`Lattice/0.2.54` over https on both domains, zero error lines in the first minute, 50 of 50 content files
+present under their rows, and a download per instance byte-equal against the `sha256` its row carries.
+
+`lattice-enimatek` deliberately keeps its quadlet unit for now. It is the live homeserver, and the
+compose block for it is already written and commented with the five steps to move it - which is a step for
+a moment when a restart is cheap, not for the tail of a cleanup day.
