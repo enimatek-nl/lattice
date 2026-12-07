@@ -560,8 +560,15 @@ inventory file and nothing was restarted to find this out.
 copies only the database now loses pictures it used to keep. Nothing needs configuring - `/data` is
 already the mount - but the backup *check* changes: after a restore, `GET /_lattice/media` must show
 `storage.file` at the number you had, and `missing_now` must be 0. What that looks like once it has run
-was measured here on 2026-12-07: `/data/media` holding 8 files and 924 kB for this instance, the
-database vacuumed from 11.0 MB to 10.1 MB, and sample downloads byte-equal against the row's `sha256`. An import is told the same place by
+was measured here on 2026-12-07, twice: before the content import `/data/media` held 8 files and 924 kB
+and the database vacuumed from 11.0 MB to 10.1 MB; after `-media recent -history-since 90d` the same
+directory holds **619 files and 250.6 MB**, `freelist_count` is 0, and sample downloads are byte-equal
+against the `sha256` the row carries. `lattice media-unspool -report` answers "0 piece(s)" on both
+instances, which is the sentence that means nothing is left inside the database.
+
+The read-only mount of the old server's `media_store` is **commented out again** in the unit after that
+run: a container should not carry a mount pointing at a store that will be deleted with Synapse, and the
+line above it says what to uncomment if another `-media` run is ever wanted. An import is told the same place by
 the same default, so `-media-path` is passed on neither side; if a future unit moves the directory out
 of `/data`, the flag has to name it in the unit **and** in the import command, or the media ids arrive
 pointing at a directory nobody reads.
