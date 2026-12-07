@@ -222,7 +222,7 @@ release tag goes in — and none of those are code.
       source had, and today nobody on the host can audit what arrived - each person can only end their
       own sessions inside Element. Proof: an `lattice list-sessions` filled by a test with two accounts
       and an expired token.
-* [ ] **RT-10 - Relay for calls, the modern way.** `livekit-eturnal` only ever served legacy 1:1 ICE
+* [ ] **RT-10 - Relay for calls, the modern way.** `livekit-eturnal` only ever served legacy 1:1 ICE (stopped 2026-12-07 after a measurement of 0 allocations in its whole log, so this is now the only relay question left on the box)
       (`turns:turn.example.org` on a port nothing listens on, while eturnal serves 3478) and is retired
       with Synapse - docs/SWITCHOVER.md 5.4. LiveKit's own TURN sits at `turn: enabled: false`, so the
       MatrixRTC path has no relay at all today. Measure before configuring: one call from a phone on

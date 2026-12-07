@@ -329,9 +329,9 @@ the ones Lattice published. Expect unreadable messages in the affected rooms. So
 * the rule that keeps 5.2 rare: **the switch is not done until the five accounts have synced, and you
   do not send anything you would hate to lose for the first thirty minutes.**
 
-**5.3 - the pieces you never touch during a rollback**: `livekit`, `livekit-redis`, `livekit-eturnal`
-(three services Lattice does not replace), Synapse's `/data` volumes, and `lattice` (the
-lab.example.org instance).
+**5.3 - the pieces you never touch during a rollback**: `livekit` and `livekit-redis` (the two
+services Lattice does not replace) and Synapse's `/data` volumes. `livekit-eturnal` was stopped on
+2026-12-07 (§5.4) and the lab instance was decommissioned (§11.7), so neither is in a rollback path.
 
 ### 5.4 - `livekit-eturnal`: keep for the window, then it is yours to delete
 
@@ -354,8 +354,17 @@ Measured on 2026-12-06, because "is it still needed" deserves a measurement and 
   (udp, tcp and TLS with Caddy's ACME certificate for `turn.example.org`, which verifies). A client
   honouring the URI it was given never reached the relay.
 
-So: keep the container through the rollback window (it costs one idle container, and a rollback to
-Synapse should not change more than it has to), then remove `livekit-eturnal` from
+**Done on 2026-12-07.** The window passed with real traffic through the new server, and the operator
+asked why it was still up - so it was measured again before stopping: **0 TURN allocations in the
+container's entire log**, and Synapse has been inactive since the flip, which is the only thing that
+ever handed out those credentials. `podman stop livekit-eturnal`, and the service block in
+`~/iac/docker-compose.yaml` now says STOPPED with this reasoning and the one command to bring it back
+(`podman start -a livekit-eturnal`). Nothing to delete was deleted: the `turn.vaulteq.com` site in
+Caddy stays until the Synapse directory goes, because deleting it costs a proxy restart and buys a
+hostname that already answers nothing.
+
+The rule that comes out of it: keep the container through a rollback window only when something can
+still ask it. What to remove afterwards: `livekit-eturnal` from
 `~/iac/docker-compose.yaml`, the `turn_uris`/`turn_shared_secret` lines with Synapse, and the
 `turn.example.org { abort }` line in Caddy.
 
