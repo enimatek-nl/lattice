@@ -24,13 +24,15 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.57` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
+| Version | `Lattice/0.2.58` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
   Synapse to Lattice on 2026-12-06, and the project's own instance on `lab.example.org` was decommissioned the next
   day, test data and all ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. A sync window holds the events
   *its reader is allowed to see*, so a room stops reloading itself because somebody's ignore list or filter dug a
   hole the client then believes (`limited` is the flag, matrix-js-sdk's `resetLiveTimeline` the consequence); and
-  `/context`, `/messages` and `event/{id}` answer at `/v1` too, which is where that rebuild used to die on
-  `M_UNRECOGNIZED` and leave the room empty. It takes a typing indicator **down** when its own timeout passes —
+  `/context`, `/messages` and the rooms-scoped event read answer at `/v1` too, and `GET
+  /event/{eventId}` - the read that takes an id and no room, which a rebuild ends up asking for - now
+  exists at all: this server had no such route under **any** prefix, so that step died on
+  `M_UNRECOGNIZED` and left the room empty. It takes a typing indicator **down** when its own timeout passes —
   writes it as stopped with a position of its own, wakes the open long polls and tells the peers, because a client
   that synced while the indicator was up had no way to learn otherwise — and it writes both unread counts on every
   sync, so a room that was read is told their number fell to zero instead of being left to wonder.

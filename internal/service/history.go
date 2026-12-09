@@ -257,8 +257,22 @@ func parseDirection(dir, fallback string) (string, error) {
 	return dir, nil
 }
 
-// RoomEvent returns a single event of a room.
-// RoomEvent answers GET /rooms/{roomID}/event/{eventID}.
+// Event implements GET /_matrix/client/v3/event/{eventId}: an event named by its id alone, with no
+// room in the question. The room is then whatever the event says it is, and the reader still has to
+// be able to read that room, so this is [Service.RoomEvent] with the room looked up first. An id we
+// do not hold answers the same 404 as one the reader may not see, for the reason RoomEvent gives.
+func (s *Service) Event(ctx context.Context, eventID, userID, deviceID string) (*matrix.Event, error) {
+	event, err := s.db.EventRepo.Get(eventID)
+	if err != nil {
+		if persist.IsNotFound(err) {
+			return nil, matrix.ErrNotFound("no event %s", eventID)
+		}
+		return nil, matrix.ErrInternal(err)
+	}
+	return s.RoomEvent(ctx, event.RoomID, eventID, userID, deviceID)
+}
+
+// RoomEvent returns a single event of a room, and answers GET /rooms/{roomID}/event/{eventID}.
 //
 // Every refusal here is a 404 rather than a 403. The specification says the event is not
 // found when the user may not read it, and Complement checks exactly that: an answer that

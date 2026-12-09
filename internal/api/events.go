@@ -230,6 +230,18 @@ func (a *App) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, event)
 }
 
+// handleEventByID implements GET /_matrix/client/v3/event/{eventId} and its `/v1` twin: the event an
+// id names, with no room in the question. The room comes from the event, and the reader still has to
+// be able to read that room, so an event behind a closed door answers 404 like one that is absent.
+func (a *App) handleEventByID(w http.ResponseWriter, r *http.Request) {
+	event, err := a.svc.Event(r.Context(), r.PathValue("eventId"), auth.GetUserID(r), auth.GetDeviceID(r))
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, event)
+}
+
 // handleMessages implements GET /_matrix/client/v3/rooms/{roomId}/messages.
 //
 //	@Summary	Paginate room history

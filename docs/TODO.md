@@ -255,6 +255,16 @@ release tag goes in — and none of those are code.
       replacement is appended, for events written here and for events arriving over federation.
       Proof: `go test ./tests/compat/ -run TestReconcileClearsASeatWhoseClaimHasEnded` (written,
       skipped with the reason).
+* [ ] **OPS-5 - A stop that finishes inside the timeout.** Releasing on 2026-12-09 logged
+      `StopSignal SIGTERM failed to stop container lattice-enimatek in 10 seconds, resorting to
+      SIGKILL` - every stop, so every deploy pays it. `cmd/server/main.go` does catch `SIGTERM`; what
+      does not return is the shutdown waiting on requests that are open on purpose, a `/sync` long-poll
+      of up to thirty seconds. Either the listener closes idle and long-poll connections on shutdown
+      (`http.Server.SetReadDeadline` in `BaseContext`, cancelled when the process is told to stop), or
+      `stop_grace_period: 35s` goes in the compose block and podman waits it out politely. *Proof:* a
+      deploy whose log holds no SIGKILL line, and `RestartCount=0` with a container that stopped of
+      its own accord.
+
 * [ ] **OPS-1 - An operator view of the sessions this server holds**: who, which device, from where,
       last seen, and an action to end one. A takeover with `-sessions` imports every access token the
       source had, and today nobody on the host can audit what arrived - each person can only end their
@@ -281,7 +291,10 @@ release tag goes in — and none of those are code.
       answer both prefixes, these three answered only `/v3`, so a caller on `/v1` got `M_UNRECOGNIZED`
       - not `M_UNKNOWN_POS`, which a client knows what to do with. It matters because `Room
       .refreshLiveTimeline` rebuilds a room through `/context`: when that answers nothing, the room is
-      left empty instead of reloaded. *Proof:* `TestContextMessagesAndEventAnswerAtV1Too`
+      left empty instead of reloaded. Probing this after the roll-out found the larger half: the
+      specification's `GET /event/{eventId}` - an id with no room around it - was answered by **no**
+      prefix at all, so it is registered at both and its room is taken from the event, with the same
+      404 for an absent id and one behind a closed door. *Proof:* `TestContextMessagesAndEventAnswerAtV1Too`
       (`tests/compat/history_test.go`) asks all three at both prefixes, with an unauthenticated call
       still reaching the authentication layer at each.
 * [x] **ME-4 — Carry the media under its own id** (plan: `docs/IMPORT-PLAN.md` M11; built 2026-12-06).

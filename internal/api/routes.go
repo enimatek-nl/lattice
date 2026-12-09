@@ -144,6 +144,11 @@ func (a *App) registerEventRoutes() {
 	a.optionallyAuthenticated("GET /_matrix/client/v1/rooms/{roomId}/context/{eventId}", a.handleEventContext)
 	a.optionallyAuthenticated("GET /_matrix/client/v1/rooms/{roomId}/messages", a.handleMessages)
 	a.optionallyAuthenticated("GET /_matrix/client/v1/rooms/{roomId}/event/{eventId}", a.handleGetEvent)
+	// The same event asked for by its id alone. Clients take this route when a room is rebuilt from
+	// an id rather than paged, and both prefixes get asked: a server that answers neither leaves the
+	// room empty rather than merely reloaded.
+	a.optionallyAuthenticated("GET /_matrix/client/v3/event/{eventId}", a.handleEventByID)
+	a.optionallyAuthenticated("GET /_matrix/client/v1/event/{eventId}", a.handleEventByID)
 	a.authenticated("GET /_matrix/client/v1/room_summary/{roomIdOrAlias}", a.handleRoomSummary)
 	a.authenticated("POST /_matrix/client/v3/search", a.handleSearch)
 	a.authenticated("GET /_matrix/client/v1/rooms/{roomIdOrAlias}/hierarchy", a.handleRoomHierarchy)

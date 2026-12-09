@@ -52,6 +52,28 @@ Synapse, and what made it costly here was the rebuild's own path - it walks to `
 served only under `/v3`, so `Room.refreshLiveTimeline` got `M_UNRECOGNIZED` and the room came up empty
 (TODO ME-7). Aliases for `/context`, `/messages` and `event/{id}` on `/v1` ship in the same release.
 
+Two things this taught me about rolling out on this box, both measured on 2026-12-09 while releasing
+v0.2.57 and v0.2.58:
+
+* **`podman-compose restart` and `podman-compose up -d` do not pick up a pulled image.** The compose
+  file names `ghcr.io/enimatek-nl/lattice:latest`; a `podman pull` moves what that name points at and
+  leaves the reference in the file untouched, so compose considers the container current and does
+  nothing - `restart` restarted 0.2.56 and `up -d` printed the service name without recreating it.
+  The step that works is `podman-compose up -d --force-recreate lattice-enimatek`, with the service
+  named (the bare form treats the whole file as the intent and would recreate the other live
+  containers). Under quadlet this never showed, because systemd builds the container from the image
+  each time it starts the unit. Before recreating: `podman inspect lattice-enimatek >
+  ~/switch/backups/lattice-enimatek.inspect.<stamp>.json`, and keep the previous image id (0.2.56 is
+  `734efc4763f4`) so a rollback is one edit of the image line plus the same recreate.
+* **`GET /event/{eventId}` did not exist on any prefix.** I had recorded "only `/v3`" after checking
+  the rooms-scoped read; the by-id read the client actually asked for (`M_UNRECOGNIZED` in a
+  browser's network tab) is a different endpoint, and the probe on the live server showed `v3`
+  missing it too. A prefix audit answers the question one level too low: check the endpoint, then the
+  prefixes.
+* Stopping the container took longer than podman's ten seconds and podman resorted to `SIGKILL`, once
+  per restart. The process does listen for `SIGTERM`; what does not finish in time is the shutdown
+  waiting for requests that are open by design - a `/sync` long-poll of thirty seconds. TODO OPS-5.
+
 ## An mxc id is a name, not a location, and the old server’s media table disagrees with its own disk (measured 2026-12-06)
 
 The importer used to leave content behind on the reasoning that "re-uploading changes MXC ids". That is

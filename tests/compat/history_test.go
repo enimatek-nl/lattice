@@ -1334,3 +1334,43 @@ func tokenOf(value any) string {
 	token, _ := value.(string)
 	return token
 }
+
+// TestAnEventNamedByItsIDAloneIsAnswered covers GET /event/{eventId} at both prefixes: the read a
+// client takes when it holds an id and no room, which is the last step of rebuilding a timeline. This
+// server offered no such route at any prefix, so the rebuild answered `M_UNRECOGNIZED` and Element
+// showed a room with nothing in it - a harder failure than the reload that preceded it.
+func TestAnEventNamedByItsIDAloneIsAnswered(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "rubberduck")
+	carol := server.Register("carol", "teapot")
+	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat"})
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/join/"+roomID, bob.Token, nil, http.StatusOK)
+	id := server.Send(alice, roomID, "here", "het bericht dat alleen bij id genoemd wordt")
+
+	for _, prefix := range []string{"v3", "v1"} {
+		got := server.MustDo(http.MethodGet, "/_matrix/client/"+prefix+"/event/"+id,
+			bob.Token, nil, http.StatusOK)
+		if got.Body["event_id"] != id {
+			t.Errorf("%s: the event named by its id alone = %v, want %s", prefix, got.Body["event_id"], id)
+		}
+		if got.Body["room_id"] != roomID {
+			t.Errorf("%s: the answer carries room_id %v, want %s - the room comes from the event",
+				prefix, got.Body["room_id"], roomID)
+		}
+		// An id this server does not hold and an event behind a closed door answer the same way:
+		// telling them apart would report what the room holds to somebody who may not read it.
+		for name, probe := range map[string]string{
+			"an id nobody has":          "/_matrix/client/" + prefix + "/event/$000000000000000000000000000000000000000000000000",
+			"a reader outside the room": "/_matrix/client/" + prefix + "/event/" + id,
+		} {
+			token := bob.Token
+			if name == "a reader outside the room" {
+				token = carol.Token
+			}
+			if resp := server.Do(http.MethodGet, probe, token, nil); resp.Status != http.StatusNotFound {
+				t.Errorf("%s: %s answers %d, want 404: %s", prefix, name, resp.Status, resp.Raw)
+			}
+		}
+	}
+}
