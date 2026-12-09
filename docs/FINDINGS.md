@@ -70,6 +70,12 @@ v0.2.57 and v0.2.58:
   browser's network tab) is a different endpoint, and the probe on the live server showed `v3`
   missing it too. A prefix audit answers the question one level too low: check the endpoint, then the
   prefixes.
+* `PUT /_matrix/client/v3/user/{userId}/account_data/{type}` wants the **full** user id and refuses a
+  bare localpart with `403 M_FORBIDDEN cannot write the account data of another user` - measured with
+  all three spellings on the live server (raw MXID 200, percent-encoded MXID 200, `name` alone 403).
+  Correct in substance, one code away from Synapse, which answers `400` for an id that is not a full
+  MXID; my own probe wrote `@name` without a domain and spent two runs blaming the server for it.
+
 * Stopping the container took longer than podman's ten seconds and podman resorted to `SIGKILL`, once
   per restart. The process does listen for `SIGTERM`; what does not finish in time is the shutdown
   waiting for requests that are open by design - a `/sync` long-poll of thirty seconds. TODO OPS-5.

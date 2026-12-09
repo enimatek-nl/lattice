@@ -264,7 +264,9 @@ release tag goes in — and none of those are code.
 * [ ] **OPS-6 - A way to retire a room.** `lattice remove-user` deactivates an account and reserves
       its name, but the rooms that account created stay: verifying the by-id read left
       `!<room-id>:matrix.example.org` behind, owned by an account that can no longer hold a token, so
-      nobody can `/leave` it and no command can. The `rooms` table already carries a `deleted_at`
+      nobody can `/leave` it and no command can. Measured on the live server 2026-12-09: **51 rooms,
+      10 of them created by deactivated accounts**, 34 accounts of which 23 deactivated - the residue
+      of every verification run since the switch-over. The `rooms` table already carries a `deleted_at`
       column and no code writes it. *Proof:* `lattice remove-room <room-id> -yes` (or an admin route)
       marks it and the room stops answering for members and peers, with a test that a retired room is
       absent from `/sync`, `/hierarchy` and `/publicRooms`.
