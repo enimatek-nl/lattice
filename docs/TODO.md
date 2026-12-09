@@ -22,15 +22,21 @@ release tag goes in — and none of those are code.
   typt met `timeout: 3000`, b synct en ziet het bord (token opgeschoven), daarna 4,5 s wachten zonder dat de client
   iets stuurt, en de volgende `/sync` van b bevat een `m.typing` met `typing: false` en geen `user_ids`. De
   accounts zijn daarna gedeactiveerd; hun naam blijft bezet, zoals hoort.
-## State of things (measured 2026-12-06)
+## State of things (measured 2026-12-09)
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.55` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since the project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter, `media-unspool -vacuum` and the typing sweep |
- decommissioned on 2026-12-07 (test data, archived under `~/switch`). It carries the self-healing stream counter and
- `media-unspool -vacuum`. Content left the database on 2026-12-07 and the file was vacuumed twice since (11 046 912 →
- 10 149 888, then 80 310 272 → 79 503 360 bytes after the content and history import), `freelist_count` 0; sampled
- downloads byte-equal against the row's `sha256`, `media-unspool -report` answers "0 piece(s)" |
+| Live | **`Lattice/0.2.58` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since the
+ project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
+ carries the sync window that counts only what its reader is allowed to see (so a room no longer
+ reloads itself because somebody's ignore list dug a hole), `GET /event/{eventId}` at both prefixes,
+ `/context` and `/messages` at `/v1`, the typing sweep, the self-healing stream counter and
+ `media-unspool -vacuum`. Content left the database on 2026-12-07 and the file was vacuumed twice
+ since (11 046 912 → 10 149 888, then 80 310 272 → 79 503 360 bytes after the content and history
+ import), `freelist_count` 0; sampled downloads byte-equal against the row's `sha256`,
+ `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
+ Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
+ picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
 | `main` | nothing unreleased |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **535**, 2 skipped on purpose (the MSC3023 expectations) |
@@ -102,7 +108,7 @@ release tag goes in — and none of those are code.
 * [ ] **RD-6 — Lazy loading is recomputed per response** instead of remembered per device.
 
 ## Sync
-* [x] **LI-1 - `limited` said "gap" for events this reader may never see.**
+* [x] **LI-1 - `limited` said "gap" for events this reader may never see.** **gedaan, live in v0.2.57/58** (2026-12-09).
     A timeline window now holds `limit` events *this reader is allowed to see*: the read takes fifty
     rows more than the window, the filters (ignore list, MSC2675 gate, the filter's own types and
     senders) run over that page, and only what is left after them is counted against the window.
@@ -255,6 +261,14 @@ release tag goes in — and none of those are code.
       replacement is appended, for events written here and for events arriving over federation.
       Proof: `go test ./tests/compat/ -run TestReconcileClearsASeatWhoseClaimHasEnded` (written,
       skipped with the reason).
+* [ ] **OPS-6 - A way to retire a room.** `lattice remove-user` deactivates an account and reserves
+      its name, but the rooms that account created stay: verifying the by-id read left
+      `!<room-id>:matrix.example.org` behind, owned by an account that can no longer hold a token, so
+      nobody can `/leave` it and no command can. The `rooms` table already carries a `deleted_at`
+      column and no code writes it. *Proof:* `lattice remove-room <room-id> -yes` (or an admin route)
+      marks it and the room stops answering for members and peers, with a test that a retired room is
+      absent from `/sync`, `/hierarchy` and `/publicRooms`.
+
 * [ ] **OPS-5 - A stop that finishes inside the timeout.** Releasing on 2026-12-09 logged
       `StopSignal SIGTERM failed to stop container lattice-enimatek in 10 seconds, resorting to
       SIGKILL` - every stop, so every deploy pays it. `cmd/server/main.go` does catch `SIGTERM`; what
@@ -287,7 +301,7 @@ release tag goes in — and none of those are code.
       after the outbound-URL policy in FE-7, not before).
 * [ ] **ME-3 — `POST /_matrix/media/v1/report`.**
 * [x] **ME-7 — A version prefix is not enough: `/context`, `/messages` and `event/{id}` on `/v1`
-      too** (built 2026-12-08). Media taught us this and `/context` proved it again: the media routes
+      too** (built 2026-12-08, live in v0.2.58). Media taught us this and `/context` proved it again: the media routes
       answer both prefixes, these three answered only `/v3`, so a caller on `/v1` got `M_UNRECOGNIZED`
       - not `M_UNKNOWN_POS`, which a client knows what to do with. It matters because `Room
       .refreshLiveTimeline` rebuilds a room through `/context`: when that answers nothing, the room is
