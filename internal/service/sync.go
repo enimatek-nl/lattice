@@ -257,15 +257,29 @@ func (s *Service) buildSync(ctx context.Context, params SyncParams, filter *Sync
 }
 
 // joinedRoomSync renders the join section of one room.
+// syncWindowProbe is how many extra rows a timeline read takes beyond the window, so that events a
+// reader may not see - an ignored sender, a filtered type, an event MSC2675 keeps from them - cannot
+// eat the window and then be counted as a gap in it. It is deliberately modest: a room that wrote
+// more than this between two syncs is a room whose reader is far behind anyway.
+const syncWindowProbe = 50
+
 func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID string, since uint64, limit int, filter *SyncFilter, ignored map[string]bool) (*matrix.JoinedRoom, bool, error) {
 	want := filter.timelineLimit(limit)
 	var events []*persist.Event
+	// A window holds `limit` events *this reader is allowed to see*. Reading the room's newest rows
+	// and filtering afterwards lets the events a person never sees eat their window and then calls
+	// the shortfall a gap - and a gap is the one word that makes matrix-js-sdk throw its live
+	// timeline away (`resetLiveTimeline`, sync.ts), which reads as a channel that reloads itself.
+	// Synapse applies filters where it selects, so it never does this; the wider read below is our
+	// version of the same rule, and only a page that runs out mid-window is a gap.
+	visible, ranOut := 0, false
 	if want > 0 {
 		var err error
-		events, err = s.db.EventRepo.Timeline(roomID, since, want)
+		events, err = s.db.EventRepo.Timeline(roomID, since, want+syncWindowProbe)
 		if err != nil {
 			return nil, false, matrix.ErrInternal(err)
 		}
+		ranOut = len(events) == want+syncWindowProbe
 	}
 	// The filter's timeline section names what a client reads, and MSC2675 names when the room
 	// opened to them. Both say which of the room's events arrive.
@@ -287,6 +301,12 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 		kept = append(kept, event)
 	}
 	events = kept
+	// What this reader may see, counted before the window cut them down: that is the only number
+	// `limited` may be measured against.
+	visible = len(kept)
+	if want > 0 && visible > want {
+		events = kept[visible-want:]
+	}
 	room := &matrix.JoinedRoom{
 		Timeline: matrix.Timeline{
 			Events: toWire(events),
@@ -411,9 +431,21 @@ func (s *Service) joinedRoomSync(ctx context.Context, userID, deviceID, roomID s
 	}
 	room.InviteCount = invites
 
-	limited, err := s.timelineLimited(roomID, since, events, filter.timelineLimit(limit))
-	if err != nil {
-		return nil, false, err
+	// `limited` promises that events exist which this response does not carry: the room wrote more
+	// than the window holds, or our own copy of it has a hole. Events this person may never see are
+	// not such events - a sender on their ignore list, an event MSC2675 keeps from them, a type their
+	// filter excludes - and promising a hole they can never page towards is expensive: matrix-js-sdk
+	// answers a `limited` timeline holding nothing it knows with `resetLiveTimeline`, which is the
+	// channel reloading itself. The gap half stays whatever the count says: a delivered event naming
+	// a parent this server never got means something is missing between, and saying so is what lets
+	// a client page for it instead of concluding the room stood still.
+	limited := ranOut || visible > want
+	if !limited {
+		names := make([]string, 0, len(events))
+		for _, event := range events {
+			names = append(names, event.PrevEventIDs()...)
+		}
+		limited = len(s.unheld(names)) > 0
 	}
 	room.Timeline.Limited = limited
 	if len(events) > 0 && (limited || since == 0) {
@@ -445,30 +477,6 @@ func (s *Service) membershipAfter(roomID, userID string, since uint64) bool {
 		return true
 	}
 	return event.StreamPos > since
-}
-
-// timelineLimited reports whether events exist that this response did not carry.
-func (s *Service) timelineLimited(roomID string, since uint64, events []*persist.Event, limit int) (bool, error) {
-	if limit == 0 {
-		return false, nil
-	}
-	total, err := s.db.EventRepo.TimelineCount(roomID, since)
-	if err != nil {
-		return false, matrix.ErrInternal(err)
-	}
-	if total > len(events) {
-		return true, nil
-	}
-	// The count is not the whole story. A window that reaches across a hole in this server's
-	// own copy of the room is incomplete whatever the count says, because an event inside it
-	// names a parent the room never gave this server: something is missing between, whether or
-	// not this server can count it. Saying so is what lets a client page for the hole instead of
-	// concluding the room stood still.
-	names := make([]string, 0, len(events))
-	for _, event := range events {
-		names = append(names, event.PrevEventIDs()...)
-	}
-	return len(s.unheld(names)) > 0, nil
 }
 
 // annotateThreads attaches the m.thread summary of a thread root to the

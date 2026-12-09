@@ -4,7 +4,55 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
-## An mxc id is a name, not a location, and the old server\u2019s media table disagrees with its own disk (measured 2026-12-06)
+## A timeline window holds what its reader may see, because `limited` is the word that reloads a room (measured 2026-12-08)
+
+A person's own session, their own filter, their own room. Their filter (`filter=3`) is
+`{"room":{"state":{"lazy_load_members":true},"timeline":{"unread_thread_notifications":true}}}` - no
+timeline `limit`, so our default of ten applies - and the sync carries
+`org.matrix.msc4222.use_state_after=true`, which we ignore (TODO CL-3).
+
+What a client makes of the flag is not interpretation, it is a handful of lines of `sync.ts`:
+
+```ts
+} else if (joinObj.timeline.limited) {
+    let limited = true;
+    for (let i = timelineEvents.length - 1; i >= 0; i--) {
+        if (room.getTimelineForEvent(timelineEvents[i].getId()!)) { limited = false; break; }
+    }
+    if (limited) { room.resetLiveTimeline(…); client.resetNotifTimelineSet(); }
+```
+
+So `limited` means "hole", and the only rescue is the client recognising an event it was handed. Its
+own comment names the case that matters - *"particularly important in the case that we already have
+all of the events in the timeline"* - and a just-sent reaction is exactly the event a client cannot
+recognise yet: its local copy still carries a `~` id and matches later through
+`unsigned.transaction_id`.
+
+Two things about our window were wrong, and both are ours:
+
+* the count of "what lies beyond the window" was the room's `TimelineCount(since)` - every event -
+  taken against a window already narrowed by the reader's ignore list, the MSC2675 gate and the
+  filter's own types. Filtering therefore *created* holes. Smallest form, now a test: three messages
+  from an ignored sender produced `"events":[],"limited":true` - an empty timeline calling itself
+  incomplete, `prev_batch` pointing at the newest of the three it withheld.
+* the window was filled before filtering, so events a reader may never see consumed it: five from an
+  ignored sender plus two of his own, asked with `limit=2`, returned his two and still said
+  `limited: true`.
+
+The rule now: read `limit + 50` rows, apply the reader's filters, count *that*, hand over the newest
+`limit` and leave the rest behind `prev_batch`. `limited` is raised when the page itself ran out or
+when more visible events exist than the window holds. Synapse has always done the equivalent by
+applying filters inside its `SELECT`; this is our shape of the same rule, and the gap half of the old
+helper survives: a delivered event naming a parent this server never got is incomplete whatever the
+count says.
+
+What this does **not** claim: a busy room that writes more *visible* events than the window still
+raises the flag, and a client holding none of the delivered events still rebuilds. That is shared with
+Synapse, and what made it costly here was the rebuild's own path - it walks to `/context`, which we
+served only under `/v3`, so `Room.refreshLiveTimeline` got `M_UNRECOGNIZED` and the room came up empty
+(TODO ME-7). Aliases for `/context`, `/messages` and `event/{id}` on `/v1` ship in the same release.
+
+## An mxc id is a name, not a location, and the old server’s media table disagrees with its own disk (measured 2026-12-06)
 
 The importer used to leave content behind on the reasoning that "re-uploading changes MXC ids". That is
 true of re-uploading and was never true of importing: a reference is `mxc://<server>/<media id>`, a
@@ -16,8 +64,8 @@ renamed. What the source measured once the walk existed:
   `…/ki/eK/cyYWlTAiOoGbwCGSGUnO`, and the avatar `FVgrKYOVRXxSmTkJrQbKHmsT` sits at
   `FV/gr/KYOVRXxSmTkJrQbKHmsT`. So a media id is the path relative to `local_content` with its
   separators taken out - which is how the reader derives names rather than guessing a scheme per version.
-* **The table mixes two kinds of content.** Of 3 371 rows, 3 345 are this server\u2019s own uploads and
-  26 have `url_cache` set: previews Synapse fetched for somebody else\u2019s link, stored dated by the day
+* **The table mixes two kinds of content.** Of 3 371 rows, 3 345 are this server’s own uploads and
+  26 have `url_cache` set: previews Synapse fetched for somebody else’s link, stored dated by the day
   they were fetched (`url_cache/2026-12-06/WKqfHPVeVQkeKDWb`) and belonging to the site the link names.
   Reporting those as lost content tells an operator that pictures are missing when nothing of theirs is,
   so they get their own reason line.
@@ -27,19 +75,19 @@ renamed. What the source measured once the walk existed:
   whose `Size` and `Blob` are both zero is read by the download path as an upload that has not arrived
   yet, which is a wrong answer about content that was deleted years ago.
 * **Thumbnails are not carried**: 152 MB of them, all derived, and Lattice generates its own.
-  `remote_content` (2.4 GB) and `remote_thumbnail` (1.6 GB) are other servers\u2019 content, which this
+  `remote_content` (2.4 GB) and `remote_thumbnail` (1.6 GB) are other servers’ content, which this
   server may cache on demand but was never entitled to serve as its own.
 * **A stopped Synapse is copied with `cp -a`, not `podman exec`** - the latter answers
   `can only create exec sessions on running containers`. Copy `homeserver.db`, `-wal` and `-shm`
   together (`pragma integrity_check` = ok after a clean stop, where the WAL is empty). A *running*
   Synapse still needs the online-backup API over a `mode=ro` connection; `cp` of a live WAL database is
   not a snapshot.
-* **The cost of Lattice\u2019s choice is now visible**: content lives in the database, so imported bytes
+* **The cost of Lattice’s choice is now visible**: content lives in the database, so imported bytes
   land in `lattice.db` and every backup follows them. `-media-max` exists for that reason, and a dry run
   prints the byte total before anything moves.
 
 **Measured on the real source with the built sections**: `avatars` picks **43 files / 1.6 MB** (the
-earlier count of "8 objects" asked one account\u2019s state; the build scans the state *and* the account data
+earlier count of "8 objects" asked one account’s state; the build scans the state *and* the account data
 of all five, and 40 of the 43 are PNGs), `recent 90d` picks 608 / 248 MB, `all` picks 1 057 / 380 MB -
 with 2 288 rows saying "its file is gone from the store" and 26 saying "a url_cache preview". One avatar
 the imported state points at has no bytes at all (`YGAVhVETPkNcAkColOkEbpZF`), which the report names

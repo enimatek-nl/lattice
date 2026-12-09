@@ -102,17 +102,19 @@ release tag goes in — and none of those are code.
 * [ ] **RD-6 — Lazy loading is recomputed per response** instead of remembered per device.
 
 ## Sync
-* [ ] **LI-1 - `limited` says "gap" for events this reader may never see.** The flag comes from
-      `TimelineCount(since)` - the unfiltered count - against `len(events)` after the sync filter,
-      the MSC2675 gate and the ignore list. Measured on the live server with `timeline.limit = 1`: one
-      event between syncs answers `limited: false`, two answer **`limited: true` with one event**, and
-      matrix-js-sdk turns a `limited` window into `resetLiveTimeline` (a whole-room reload) whenever it
-      does not already hold one of the delivered events - which it cannot for an event it just sent,
-      because its local copy still carries a `~` id. *Proof:* take `limit + 1` rows, filter them, and
-      set `limited` only when more than `limit` survive the filter - so an event the reader is not
-      entitled to can no longer claim a gap he can never close; plus the narrower rule for the sync
-      that carries the client's own just-sent event, where the reload costs the most and buys nothing.
-      A compat test per case, red first: today's answer has to be the red one.
+* [x] **LI-1 - `limited` said "gap" for events this reader may never see.**
+    A timeline window now holds `limit` events *this reader is allowed to see*: the read takes fifty
+    rows more than the window, the filters (ignore list, MSC2675 gate, the filter's own types and
+    senders) run over that page, and only what is left after them is counted against the window.
+    `Service.joinedRoomSync` and `tests/compat/timelinegap_test.go`, each half seen red before it was
+    green: an ignored sender used to produce `"events":[],"limited":true` - an empty timeline calling
+    itself incomplete - and five events from an ignored sender used to crowd a two-event window into
+    claiming a hole. What remains is the honest case, shared with Synapse: when a room writes more
+    *visible* events than the window holds, the flag is true, matrix-js-sdk looks for one delivered
+    event it already holds, and finding none calls `resetLiveTimeline` - so a sender whose own event
+    was the oldest of a busy burst still sees the room rebuild. Their `/context` now answers on `/v1`
+    as well, which is where that rebuild was dying with `M_UNRECOGNIZED`. Proof: sync a room whose
+    window ran out and read the client log for `Already have event … - not resetting`.
 
 * [ ] **SY-1 — `TestSync`:** the remaining deviations are presence (which this server does
       not have) and state events appearing where the filter says they should not.
@@ -274,6 +276,14 @@ release tag goes in — and none of those are code.
 * [ ] **ME-1 — `TestRoomImageRoundtrip`** and **ME-2 — `TestUrlPreview`** (previews come
       after the outbound-URL policy in FE-7, not before).
 * [ ] **ME-3 — `POST /_matrix/media/v1/report`.**
+* [x] **ME-7 — A version prefix is not enough: `/context`, `/messages` and `event/{id}` on `/v1`
+      too** (built 2026-12-08). Media taught us this and `/context` proved it again: the media routes
+      answer both prefixes, these three answered only `/v3`, so a caller on `/v1` got `M_UNRECOGNIZED`
+      - not `M_UNKNOWN_POS`, which a client knows what to do with. It matters because `Room
+      .refreshLiveTimeline` rebuilds a room through `/context`: when that answers nothing, the room is
+      left empty instead of reloaded. *Proof:* `TestContextMessagesAndEventAnswerAtV1Too`
+      (`tests/compat/history_test.go`) asks all three at both prefixes, with an unauthenticated call
+      still reaching the authentication layer at each.
 * [x] **ME-4 — Carry the media under its own id** (plan: `docs/IMPORT-PLAN.md` M11; built 2026-12-06).
       `-media none|avatars|recent|all` with `-media-store`, `-media-since 90d` and `-media-max 500MB`.
       Bytes are written under the id the old server gave them, so every `mxc://` inside imported state
