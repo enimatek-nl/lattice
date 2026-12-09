@@ -71,6 +71,25 @@ func TestEventContext(t *testing.T) {
 		t.Errorf("the context carries no state: %s", resp.Raw)
 	}
 
+	// Revision v1 spells the same read under its own prefix, and a client rebuilding a timeline asks
+	// for it there: matrix-js-sdk's `Room.refreshLiveTimeline` empties the live timeline and resolves
+	// the newest event through `/context`. Answering 404 for that spelling is what turns a cheap
+	// refresh into a room that shows nothing until it paginates.
+	v1 := server.MustDo(http.MethodGet, "/_matrix/client/v1/rooms/"+roomID+"/context/"+ids[2],
+		bob.Token, nil, http.StatusOK)
+	if event, _ := v1.Body["event"].(map[string]any); event["event_id"] != ids[2] {
+		t.Errorf("the v1 context centre event = %v, want %s", event["event_id"], ids[2])
+	}
+	for _, spelling := range []string{
+		"/_matrix/client/v1/rooms/" + roomID + "/messages?dir=b&limit=3&from=" + tokenOf(resp.Body["start"]),
+		"/_matrix/client/v1/rooms/" + roomID + "/event/" + ids[2],
+	} {
+		if resp := server.Do(http.MethodGet, spelling, bob.Token, nil); resp.Status == http.StatusNotFound {
+			t.Errorf("%s answers 404: the v1 spelling of a history read has to reach the same handler (%s)",
+				spelling, resp.Raw)
+		}
+	}
+
 	// A limit narrows both sides.
 	limited := server.MustDo(http.MethodGet,
 		"/_matrix/client/v3/rooms/"+roomID+"/context/"+ids[2]+"?limit=1", bob.Token, nil, http.StatusOK)
@@ -1308,4 +1327,10 @@ func TestPaginatingBackwardsStopsAtTheStartOfTheRoom(t *testing.T) {
 	if walked[0] != sent-1 {
 		t.Fatalf("the walk started at message %d instead of the newest (%d): %v", walked[0], sent-1, walked)
 	}
+}
+
+// tokenOf reads a pagination token off a history answer, tolerating the absence of one.
+func tokenOf(value any) string {
+	token, _ := value.(string)
+	return token
 }

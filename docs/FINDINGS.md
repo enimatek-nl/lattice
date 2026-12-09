@@ -3990,3 +3990,54 @@ inert en kan met het DNS-record mee.
 vlakke noemer faalt: 463 rijen, waarvan **460 voor één peer** die niets antwoordt (well-known en
 `:8448` geven beide geen verbinding, ter vergelijking een andere peer geeft 200), één voor een peer die
 voor altijd weg is. Zie TODO FL-1.
+
+## `limited: true` is het signaal waarmee een cliënt het hele kanaal leegveegt (2026-12-09)
+
+**Wat de persoon ziet.** Bericht komt binnen, kanaal openen, groene lijn zichtbaar, een reactie typen en
+versturen - en het kanaal laadt opnieuw. Onder Synapse: de groene lijn verdween en je bericht schoof eronder.
+
+**Wat de cliënt doet met het signaal.** matrix-js-sdk (`src/sync.ts`, develop 2026-12-07) kent één
+ingang die dit verklaart:
+
+```ts
+} else if (joinObj.timeline.limited) {
+    for (…timelineEvents…) if (room.getTimelineForEvent(eventId)) { limited = false; break }
+    if (limited) { room.resetLiveTimeline(prev_batch, …); client.resetNotifTimelineSet() }
+}
+```
+
+Een `limited`-antwoord betitelt de window als **gat**: de cliënt gooit zijn live-timeline weg en bouwt
+hem_from_scratch. De redding is de lus ervoor - heeft hij *één* van de geleverde events al, dan wordt
+het gewoon aanvullen. **En die redding faalt op een verse reactie**: lokaal heet die `$pending…`, de
+echte id kent hij nog niet. Dus juist bij "ik verstuur iets" zet `limited` een reset in plaats van een
+aanvulling. De tweede weg is `Room.refreshLiveTimeline()` (`src/models/room.ts`), wat
+`resetLiveTimeline(null, null)` doet en het nieuwste event via **`/context`** opzoekt - een 404 daar
+laat een kamer met een lege timeline achter.
+
+**Gemeten op de live-server, met een Element-achtig filter (`timeline.limit = 1`).**
+
+| wat er tussen twee syncs gebeurde | ons antwoord |
+|---|---|
+| één event (je reactie alleen) | `limited=false`, 1 event |
+| twee events (bericht + jouw reactie) | **`limited=true`**, 1 event, het andere weg |
+
+Daarnaast uitgesloten, met metingen in plaats van vermoedens:
+
+* **de volgorde van ons window is het niet.** `TimelineFor` schotelt het *einde van de grafiek* voor
+  (`topo_pos desc`), niet het einde van de aankomstlog. Nagekeken op alle 21 kamers met een lid van
+  dit account: voor `since` = laatste tien events is de verzameling rijen bij limit 1, 5 en 20 in
+  **0 van 21** kamers anders dan bij aankomstvolgorde. (Voor platte chatkamers is dat ook zo: gelijke
+  `depth` maakt `topo desc, stream desc` aan `stream desc` gelijk.)
+* **de afgeleverde reactie is correct**: `m.relates_to` met `rel_type/event_id/key`, `unsigned` met
+  `transaction_id`, `age`, `membership: join`; `/relations` op het doel geeft 200 met de annotatie.
+* **`/context` bestond alleen op `/v3`** - op `/v1` antwoordde de server `404 M_UNRECOGNIZED`, terwijl
+  `/relations` wél op beide prefixen staat. Sinds deze beurt staan `context`, `messages` en `event`
+  ook op `/v1` (getest: dezelfde centrumpagina, en geen 404 op de twee andere lezingen).
+
+**Wat er nog open is (TODO LI-1).** `limited` zeggen we op basis van `TimelineCount(since)` - de *on-
+gefilterde* telling - tegen `len(events)` ná filter, MSC2675-gate en negeerlijst. Daarmee kan een event
+dat deze lezer nooit te zien mag krijgt, een gat claimen dat hij nooit kan dichten: de reset vindt het
+nooit, en de cliënt heeft wél zijn kanaal geleegd. De reparatie is de overschot-regel van Synapse
+(`limit + 1` halen, filteren, en `limited` alleen zetten als er na het filteren écht meer overbleef),
+met de eigen noot: een sync die zojuist het event van de cliënt zélf draagt, moet geen gat claimen
+zolang een wijder window het had meegekregen - daar is de reset het duurst en het nutteloosst.

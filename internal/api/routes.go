@@ -136,6 +136,14 @@ func (a *App) registerEventRoutes() {
 	a.authenticated("GET /_matrix/client/v1/rooms/{roomId}/relations/{eventId}", a.handleRelations)
 	a.authenticated("GET /_matrix/client/v1/rooms/{roomId}/relations/{eventId}/{relType}", a.handleRelations)
 	a.authenticated("GET /_matrix/client/v1/rooms/{roomId}/relations/{eventId}/{relType}/{eventType}", a.handleRelations)
+	// Revision v1 spells the three history reads the same way, and a client rebuilding a timeline
+	// asks for them under that prefix: matrix-js-sdk's `Room.refreshLiveTimeline` empties the live
+	// timeline and then resolves the newest event through `/context`, which is the whole-room reload
+	// a person sees as "the channel loaded again". A 404 there does not fail quietly - it leaves the
+	// room with an empty timeline and a scroll-to-bottom that never fills.
+	a.optionallyAuthenticated("GET /_matrix/client/v1/rooms/{roomId}/context/{eventId}", a.handleEventContext)
+	a.optionallyAuthenticated("GET /_matrix/client/v1/rooms/{roomId}/messages", a.handleMessages)
+	a.optionallyAuthenticated("GET /_matrix/client/v1/rooms/{roomId}/event/{eventId}", a.handleGetEvent)
 	a.authenticated("GET /_matrix/client/v1/room_summary/{roomIdOrAlias}", a.handleRoomSummary)
 	a.authenticated("POST /_matrix/client/v3/search", a.handleSearch)
 	a.authenticated("GET /_matrix/client/v1/rooms/{roomIdOrAlias}/hierarchy", a.handleRoomHierarchy)

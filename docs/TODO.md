@@ -102,6 +102,17 @@ release tag goes in — and none of those are code.
 * [ ] **RD-6 — Lazy loading is recomputed per response** instead of remembered per device.
 
 ## Sync
+* [ ] **LI-1 - `limited` says "gap" for events this reader may never see.** The flag comes from
+      `TimelineCount(since)` - the unfiltered count - against `len(events)` after the sync filter,
+      the MSC2675 gate and the ignore list. Measured on the live server with `timeline.limit = 1`: one
+      event between syncs answers `limited: false`, two answer **`limited: true` with one event**, and
+      matrix-js-sdk turns a `limited` window into `resetLiveTimeline` (a whole-room reload) whenever it
+      does not already hold one of the delivered events - which it cannot for an event it just sent,
+      because its local copy still carries a `~` id. *Proof:* take `limit + 1` rows, filter them, and
+      set `limited` only when more than `limit` survive the filter - so an event the reader is not
+      entitled to can no longer claim a gap he can never close; plus the narrower rule for the sync
+      that carries the client's own just-sent event, where the reload costs the most and buys nothing.
+      A compat test per case, red first: today's answer has to be the red one.
 
 * [ ] **SY-1 — `TestSync`:** the remaining deviations are presence (which this server does
       not have) and state events appearing where the filter says they should not.
