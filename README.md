@@ -24,20 +24,23 @@ written down as believed.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.56` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
-  Synapse to Lattice on 2026-12-06, and the project's own instance was decommissioned the next day, test data and all
-  ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. It takes a typing indicator **down** when its own timeout
-  passes - writes it as stopped with a position of its own, wakes the open long polls and tells the peers, because a
-  client that synced while the indicator was up had no way to learn otherwise; it also writes both unread counts on every sync, so a room that was read is told their number fell to zero instead of being left to wonder (reads already filtered expired rows, so
-  only the watching client was stuck). Earlier releases in this line carry the self-healing stream counter,
+| Version | `Lattice/0.2.57` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
+  Synapse to Lattice on 2026-12-06, and the project's own instance on `lab.example.org` was decommissioned the next
+  day, test data and all ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. A sync window holds the events
+  *its reader is allowed to see*, so a room stops reloading itself because somebody's ignore list or filter dug a
+  hole the client then believes (`limited` is the flag, matrix-js-sdk's `resetLiveTimeline` the consequence); and
+  `/context`, `/messages` and `event/{id}` answer at `/v1` too, which is where that rebuild used to die on
+  `M_UNRECOGNIZED` and leave the room empty. It takes a typing indicator **down** when its own timeout passes —
+  writes it as stopped with a position of its own, wakes the open long polls and tells the peers, because a client
+  that synced while the indicator was up had no way to learn otherwise — and it writes both unread counts on every
+  sync, so a room that was read is told their number fell to zero instead of being left to wonder.
+  Earlier releases in this line carry the self-healing stream counter,
   `lattice media-unspool -vacuum`, content bytes on the **filesystem** instead of inside the database
   (`-media-path`, `xx/yy/<key>`, streaming uploads and downloads, `GET /_lattice/media`), push notifications that a real
   push gateway accepts (`tweaks` is an object, not an action list), the late-joiner backfill, the `/send_join`
   state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the
   `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a
   first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
-  Synapse to Lattice on 2026-12-06, and the project's own instance on `lab.example.org` was decommissioned the
-  next day, test data and all ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. It carries a stream counter that **heals itself** when another process took its positions (an import run against a live server used to make every `/send` answer `500 duplicated key not allowed` until a restart), `lattice media-unspool -vacuum` (the run used to name `sqlite3`, which is not in the image), and content bytes on the **filesystem** instead of inside the database (`-media-path`, `xx/yy/<key>`, streaming uploads and downloads, `lattice media-unspool`, `GET /_lattice/media`), push notifications that a real push gateway accepts (`tweaks` is an object, not an action list), the late-joiner backfill, the `/send_join` state/chain fix, a call transport named twice so a client from the middle of MSC4195's rename can read it, the `canPublishData` grant LiveKit E2EE needs and MSC4195 forgot, a client position from a previous server served as a first sync instead of `M_UNKNOWN_POS`, and a federation well-known that names its port |
 | Shape | one binary, one SQLite database, **40 flags**, no Redis, no Postgres, no workers |
 | Client API | **130 paths** under `/_matrix/client/` (plus the well-known documents) and **10 media paths** |
 | Server-server API | **44 paths** — federation and server keys, registered only with `-federation`; without it those paths answer `M_UNRECOGNIZED`. Plus three operator routes under `/_lattice/` |
