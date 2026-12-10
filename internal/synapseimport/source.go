@@ -372,7 +372,7 @@ func (s *Source) LocalAccounts() ([]Account, error) {
 			selected = append(selected, "null as "+optional)
 		}
 	}
-	rows, err := s.db.Query(`select ` + strings.Join(selected, ", ") + ` from users order by name`)
+	rows, err := s.db.Query(`select ` + strings.Join(selected, ", ") + ` from users order by name`) // #nosec G202 -- the names are this package's own column constants, checked against the source catalog
 	if err != nil {
 		return nil, fmt.Errorf("reading the accounts of %s: %w", s.path, explainOpen(err))
 	}

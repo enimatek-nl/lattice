@@ -32,13 +32,24 @@ func TestRateLimitShape(t *testing.T) {
 			map[string]any{"msgtype": "m.text", "body": "hello"})
 	}
 
-	// createRoom took one write token, so one send fits and the next does not.
-	if resp := send("shape-1"); resp.Status != http.StatusOK {
-		t.Fatalf("the first send after creating the room = %d %s, want 200", resp.Status, resp.Raw)
+	// Empty the bucket by asking until it says no, rather than by counting requests. A bucket of two
+	// refilling at five a second puts a token back every 200 ms, so "the second send is the one that
+	// overflows" is a claim about how fast this machine runs - and it is false under `-race`, where
+	// creating the room alone takes longer than the refill. Asking until refused is true on a fast
+	// machine and a slow one, and it still pins the thing this test exists for.
+	var resp Response
+	refusedTxn := ""
+	for i := 0; i < 20; i++ {
+		txn := fmt.Sprintf("shape-%d", i)
+		resp = send(txn)
+		if resp.Status == http.StatusTooManyRequests {
+			refusedTxn = txn
+			break
+		}
 	}
-	resp := send("shape-2")
 	if resp.Status != http.StatusTooManyRequests {
-		t.Fatalf("an emptied bucket answered %d %s, want 429", resp.Status, resp.Raw)
+		t.Fatalf("twenty sends into a burst of two and none was refused: last was %d %s",
+			resp.Status, resp.Raw)
 	}
 	if resp.ErrCode() != "M_LIMIT_EXCEEDED" {
 		t.Errorf("errcode = %q, want M_LIMIT_EXCEEDED (%s)", resp.ErrCode(), resp.Raw)
@@ -54,10 +65,11 @@ func TestRateLimitShape(t *testing.T) {
 		t.Errorf("retry_after_ms = %d at a refill rate of 5/s, want a wait under a second", wait)
 	}
 
-	// Waiting out the stated pause makes room for the next event; the same
-	// transaction id is used so the retry is the client's retry, not new traffic.
+	// Waiting out the stated pause makes room for the next event. The transaction id replayed is the
+	// one that was refused - a transaction that was accepted would answer from its stored result, and
+	// the test would be watching a cache instead of a bucket.
 	time.Sleep(time.Duration(wait) * time.Millisecond)
-	if again := send("shape-2"); again.Status != http.StatusOK {
+	if again := send(refusedTxn); again.Status != http.StatusOK {
 		t.Fatalf("after retry_after_ms the send = %d %s, want 200", again.Status, again.Raw)
 	}
 }

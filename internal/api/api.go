@@ -346,7 +346,7 @@ func (a *App) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 	merr := matrix.ErrAs(err, isNotFound)
 	if merr.HTTPStatus() >= 500 {
-		log.Printf("%s %s: %v", r.Method, r.URL.Path, merr)
+		log.Printf("%s %s: %v", r.Method, matrix.LogSafe(r.URL.Path), matrix.LogSafe(merr.Error())) // #nosec G706 -- sanitised by matrix.LogSafe, pinned by tests/unit/logsafe_test.go
 	}
 	auth.WriteError(w, merr)
 }

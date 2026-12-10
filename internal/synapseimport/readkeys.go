@@ -376,6 +376,7 @@ func (s *Source) oneTimeTable(mxid, table string, fallback bool) ([]OneTimeObjec
 	if hasString(columns, "used") {
 		used = "coalesce(used, 0)"
 	}
+	// #nosec G201 G202 -- names come from this file, never from the source database; mxids travel as parameters
 	query := fmt.Sprintf(`select device_id, key_id, coalesce(algorithm, ''), key_json, %s, %s
 	                          from %s where user_id = ? order by device_id, key_id`, stored, used, table)
 	rows, err := s.db.Query(query, mxid)

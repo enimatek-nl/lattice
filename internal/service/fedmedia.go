@@ -50,7 +50,7 @@ func (s *Service) RemoteMedia(ctx context.Context, origin, mediaID string) (*per
 	// it it is willing to hold in memory rather than agreeing in advance to whatever arrives.
 	header, raw, err := askForMedia(ctx, transport, origin, mediaFetchPaths(origin, "download", mediaID, nil), s.MaxUploadSize())
 	if err != nil {
-		log.Printf("federation: asking %s for the media %s: %v", origin, mediaID, err)
+		log.Printf("federation: asking %s for the media %s: %v", matrix.LogSafe(origin), matrix.LogSafe(mediaID), err)
 		return nil, matrix.ErrNotFound("%s could not be asked for the media %s", origin, mediaID)
 	}
 	contentType, fileName, body, err := splitMediaMultipart(header, raw)
@@ -61,7 +61,7 @@ func (s *Service) RemoteMedia(ctx context.Context, origin, mediaID string) (*per
 	// row: a server that stores content on disk should not hold a cached copy anywhere else.
 	stored, err := s.content.Put(bytes.NewReader(body), s.maxUploadSize)
 	if err != nil {
-		log.Printf("federation: the copy of %s fetched from %s could not be stored: %v", mediaID, origin, err)
+		log.Printf("federation: the copy of %s fetched from %s could not be stored: %v", matrix.LogSafe(mediaID), matrix.LogSafe(origin), err)
 		return mediaAnswer(mediaID, origin, contentType, fileName, body), nil
 	}
 	media := &persist.Media{
@@ -81,7 +81,7 @@ func (s *Service) RemoteMedia(ctx context.Context, origin, mediaID string) (*per
 		// stays answerable for this one request from what was fetched, and a peer that asks twice
 		// is not owed a second fetch - the next request asks again and probably succeeds.
 		s.content.Remove(media)
-		log.Printf("federation: the copy of %s fetched from %s could not be stored: %v", mediaID, origin, err)
+		log.Printf("federation: the copy of %s fetched from %s could not be stored: %v", matrix.LogSafe(mediaID), matrix.LogSafe(origin), err)
 		// The content is still answerable for this one request from what was fetched.
 		return mediaAnswer(mediaID, origin, contentType, fileName, body), nil
 	}
@@ -118,7 +118,7 @@ func (s *Service) RemoteThumbnail(ctx context.Context, origin, mediaID string, w
 	}
 	header, raw, err := askForMedia(ctx, transport, origin, mediaFetchPaths(origin, "thumbnail", mediaID, query), s.MaxUploadSize())
 	if err != nil {
-		log.Printf("federation: asking %s for a thumbnail of %s: %v", origin, mediaID, err)
+		log.Printf("federation: asking %s for a thumbnail of %s: %v", matrix.LogSafe(origin), matrix.LogSafe(mediaID), err)
 		return nil, "", matrix.ErrNotFound("%s could not be asked for a thumbnail of %s", origin, mediaID)
 	}
 	contentType, _, body, err := splitMediaMultipart(header, raw)

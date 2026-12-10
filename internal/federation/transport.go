@@ -934,7 +934,7 @@ func LoadCAs(paths []string) (*x509.CertPool, error) {
 		pool = x509.NewCertPool()
 	}
 	for _, path := range paths {
-		blob, err := os.ReadFile(path)
+		blob, err := os.ReadFile(path) // #nosec G304 -- a path this server built from its own configuration
 		if err != nil {
 			return nil, fmt.Errorf("the certificate authority %s cannot be read: %w", path, err)
 		}

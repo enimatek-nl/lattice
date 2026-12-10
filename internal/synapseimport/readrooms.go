@@ -210,6 +210,7 @@ func (s *Source) RoomState(roomIDs []string) ([]StateEventRow, error) {
 	// The join is the shape of Synapse's own read: the state table names ids, the JSON table holds
 	// the event. A state row whose JSON is gone is skipped and reported by the writer, because a
 	// state entry without its event is a claim this server cannot honour.
+	// #nosec G202 -- names come from this file, never from the source database; mxids travel as parameters
 	query := selectIn(`select c.room_id, c.type, c.state_key, c.event_id,
 		coalesce(e.json, ''), `+internal+`
 		from current_state_events c join event_json e on e.event_id = c.event_id

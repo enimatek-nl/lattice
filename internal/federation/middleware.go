@@ -149,8 +149,11 @@ func requestTarget(r *http.Request) string {
 // a stale key, a proxy that rewrote the request target - and the reason is
 // invisible to the other side.
 func (t *Transport) refuse(w http.ResponseWriter, r *http.Request, err *matrix.Error) {
-	log.Printf("federation: refusing %s %s from %s: %s", r.Method, requestTarget(r),
-		orUnknown(r.Header.Get("Authorization")), err.Message)
+	// Every value here was chosen by the peer: the path it asked on, the origin it claims, the
+	// message it is given back. LogSafe keeps a `\n` in a path from becoming a log entry this server
+	// appears to have written itself.
+	log.Printf("federation: refusing %s %s from %s: %s", r.Method, matrix.LogSafe(requestTarget(r)), // #nosec G706 -- every value here goes through matrix.LogSafe, pinned by tests/unit/logsafe_test.go
+		matrix.LogSafe(orUnknown(r.Header.Get("Authorization"))), matrix.LogSafe(err.Message))
 	auth.WriteError(w, err)
 }
 

@@ -95,7 +95,7 @@ func runMediaUnspool(inv Invocation) error {
 		return reportSweep(inv, db, dir, *sweep)
 	}
 	if rows > 0 {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("creating %s: %w", dir, err)
 		}
 		store, err := mediastore.FileStore(dir)

@@ -194,6 +194,7 @@ func (s *Source) LocalMediaRows() (map[string]LocalMediaRow, error) {
 		fields = append(fields, "coalesce(user_id, '')")
 	}
 	fields = append(fields, selectURLCache)
+	// #nosec G202 -- names come from this file, never from the source database; mxids travel as parameters
 	query := "select " + strings.Join(fields, ", ") + " from local_media_repository"
 	dbRows, err := s.db.Query(query)
 	if err != nil {
@@ -271,6 +272,7 @@ func (s *Source) MediaReferencedIDs(origin string) (map[string]bool, error) {
 		} else if !ok {
 			continue
 		}
+		// #nosec G202 -- names come from this file, never from the source database; mxids travel as parameters
 		dbRows, err := s.db.Query(`select coalesce(content, '') from ` + table)
 		if err != nil {
 			return nil, fmt.Errorf("reading account data for its avatars: %w", explainOpen(err))

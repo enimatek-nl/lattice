@@ -52,6 +52,7 @@ func (s *Source) AccountData(mxid string) ([]AccountDataRow, error) {
 		if hasString(columns, "stream_id") {
 			stream = "coalesce(stream_id, 0)"
 		}
+		// #nosec G201 G202 -- names come from this file, never from the source database; mxids travel as parameters
 		query := fmt.Sprintf(`select %s, content, %s from %s where user_id = ? order by %s asc`,
 			table.columns, stream, table.name, stream)
 		found, err := s.db.Query(query, mxid)

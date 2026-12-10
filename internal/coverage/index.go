@@ -48,7 +48,7 @@ func Routes(patterns []string) []Endpoint {
 
 // ParseSpec reads the endpoint index table out of internal/coverage/SPECS.md.
 func ParseSpec(path string) ([]Endpoint, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- a development tool reading a path the operator typed
 	if err != nil {
 		return nil, err
 	}

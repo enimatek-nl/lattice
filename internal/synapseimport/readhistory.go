@@ -135,6 +135,7 @@ func (s *Source) HistoryScopePreview(mxids []string, since time.Duration) (rooms
 	if !hasString(columns, "origin_server_ts") {
 		return 0, 0, 0, nil
 	}
+	// #nosec G202 -- names come from this file, never from the source database; mxids travel as parameters
 	roomQuery := selectIn(`select distinct room_id from local_current_membership
 		where user_id`, len(mxids)) + ` and membership = 'join'`
 	roomRows, err := s.db.Query(roomQuery, roomArgs(mxids)...)

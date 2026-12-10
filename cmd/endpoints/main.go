@@ -42,7 +42,7 @@ func main() {
 	fmt.Println(coverage.Summary(done, missing, extra))
 
 	if *outPath != "" {
-		if err := os.WriteFile(*outPath, []byte(coverage.Report(done, missing, extra)), 0o644); err != nil {
+		if err := os.WriteFile(*outPath, []byte(coverage.Report(done, missing, extra)), 0o600); err != nil {
 			log.Fatalf("writing %s: %v", *outPath, err)
 		}
 	}

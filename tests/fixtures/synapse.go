@@ -193,6 +193,7 @@ func (s Synapse) Build(path string) error {
 			"account_data":        s.AccountDataStream,
 		} {
 			if position > 0 {
+				// #nosec G202 -- names come from this file, never from the source database; mxids travel as parameters
 				if _, err := db.Exec(`insert into stream_positions (stream_name, instance_name, "`+positionColumn+`") values (?, 'master', ?)`, name, position); err != nil {
 					return err
 				}
@@ -292,10 +293,10 @@ func buildMedia(db *sql.DB, dbPath string, skip map[string]bool, domain string, 
 			parts = []string{id[:2], id[2:]}
 		}
 		directory := filepath.Join(append([]string{store}, parts[:len(parts)-1]...)...)
-		if err := os.MkdirAll(directory, 0o755); err != nil {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(directory, parts[len(parts)-1]), []byte(item.Body), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(directory, parts[len(parts)-1]), []byte(item.Body), 0o600); err != nil {
 			return err
 		}
 	}

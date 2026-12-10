@@ -139,7 +139,7 @@ func (f File) Name() string { return "file:" + f.dir }
 // copied, and are renamed into place; nothing about the content is visible under its final name
 // before the last byte has arrived.
 func (f File) Put(r io.Reader, limit int64) (persist.Media, error) {
-	if err := os.MkdirAll(filepath.Join(f.dir, incomingDir), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(f.dir, incomingDir), 0o700); err != nil {
 		return persist.Media{}, err
 	}
 	key := matrix.NewMediaID()
@@ -164,7 +164,7 @@ func (f File) Put(r io.Reader, limit int64) (persist.Media, error) {
 		return persist.Media{}, ErrTooLarge
 	}
 	final := f.path(key)
-	if err := os.MkdirAll(filepath.Dir(final), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
 		_ = os.Remove(temp.Name())
 		return persist.Media{}, err
 	}
@@ -212,7 +212,7 @@ func (f File) Open(media *persist.Media) (io.ReadCloser, int64, error) {
 	if path == "" {
 		return nil, 0, fs.ErrNotExist
 	}
-	handle, err := os.Open(path)
+	handle, err := os.Open(path) // #nosec G304 -- path comes from File.path, which refuses to leave the store
 	if err != nil {
 		return nil, 0, err
 	}
@@ -286,7 +286,7 @@ func FileStore(dir string) (File, error) {
 	if cleaned == "." || cleaned == "" {
 		return File{}, errors.New("no content directory named")
 	}
-	if err := os.MkdirAll(cleaned, 0o755); err != nil {
+	if err := os.MkdirAll(cleaned, 0o700); err != nil {
 		return File{}, err
 	}
 	return File{dir: cleaned}, nil
@@ -337,7 +337,7 @@ func sweep(store File, repo persist.MediaRepo, grace time.Duration) (Sweep, erro
 			if info.ModTime().After(cutoff) {
 				return nil
 			}
-			if removeErr := os.Remove(path); removeErr == nil {
+			if removeErr := os.Remove(path); removeErr == nil { // #nosec G122 -- path is this store's own, built by File.path
 				result.Orphans++
 				result.OrphanBytes += info.Size()
 			}
@@ -346,7 +346,7 @@ func sweep(store File, repo persist.MediaRepo, grace time.Duration) (Sweep, erro
 		if claimed[key] || info.ModTime().After(cutoff) {
 			return nil
 		}
-		if removeErr := os.Remove(path); removeErr == nil {
+		if removeErr := os.Remove(path); removeErr == nil { // #nosec G122 -- path is this store's own, built by File.path
 			result.Orphans++
 			result.OrphanBytes += info.Size()
 		}
