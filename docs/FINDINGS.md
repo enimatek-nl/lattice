@@ -4,6 +4,44 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## A restart kills the process instead of stopping it: the shutdown budget is shorter than a sync long-poll (measured 2026-12-10, during the v0.2.59 rollout)
+
+`podman-compose up -d --force-recreate lattice-enimatek` reported, on every rollout:
+
+```
+StopSignal SIGTERM failed to stop container lattice-enimatek in 10 seconds, resorting to SIGKILL
+```
+
+Both halves of the cause are in `cmd/server/main.go`, and they line up badly:
+
+* `signal.NotifyContext(..., os.Interrupt, syscall.SIGTERM)` — the signal is caught, and the log says
+  `shutting down`;
+* `server.Shutdown(context.WithTimeout(context.Background(), 10*time.Second))` — and `Shutdown` waits
+  for **active requests**. A `GET /sync?timeout=30000` is an active request for thirty seconds.
+
+`Shutdown` does not cancel the contexts of the requests it is waiting for, and the servers here set no
+`BaseContext`, so cancelling the application context reaches neither a long-poll nor a handler. Ten
+seconds pass, podman's default stop timeout passes with them, and the process is killed. What that
+actually costs: `stopPush`, `stopTyping`, `stopLiveKit`, `stopOutbox`, `stopDelayed`,
+`stopMaintenance` and the database close never run. SQLite survives it — WAL is crash-safe, and
+`integrity_check` on the copy taken right after says ok — so this is not corruption, it is a server
+that has never once shut down cleanly, and every housekeeping loop is stopped by signal nine rather
+than by being asked.
+
+Two ways out, neither of them free, deliberately not taken mid-rollout:
+
+* **give it time**: `stop_grace_period: 35s` in the inventory and a matching budget in the code. A
+  restart then takes up to half a minute, and everything is asked politely. Cheap, no behaviour change
+  for clients.
+* **make cancellation reach the long polls**: `server.BaseContext = ctx`, so a request's context is
+  cancelled when the process is asked to stop and the thirty-second waits end at once. Honest, but it
+  also aborts queries that were midway and would otherwise have answered, so a shutdown hands out
+  errors where waiting hands out results — and a `/sync` that returns an error at the wrong moment is
+  exactly the kind of thing users notice.
+
+Worth knowing before either is chosen: `stop_grace_period` is per container, so it belongs in the
+inventory file beside the service, not in a runbook.
+
 ## A sliding-sync page past the end of a shrinking list answered with the last room (found by fuzzing, fixed 2026-12-10)
 
 `slidingRangeBounds` puts the window a client asked for against the rooms it has, and it did that with

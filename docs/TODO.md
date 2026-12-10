@@ -26,12 +26,18 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.58` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since the
+| Live | **`Lattice/0.2.59` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since the
  project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
- carries the sync window that counts only what its reader is allowed to see (so a room no longer
- reloads itself because somebody's ignore list dug a hole), `GET /event/{eventId}` at both prefixes,
- `/context` and `/messages` at `/v1`, the typing sweep, the self-healing stream counter and
- `media-unspool -vacuum`. Content left the database on 2026-12-07 and the file was vacuumed twice
+ carries the three refusals the fuzz targets earned - an event citing an empty event id is refused
+ rather than reaching its callers as a parent nobody can be asked about; a peer's declared media type
+ can no longer carry a header line into our response and our media row; a sliding-sync window beginning
+ past the end of a list selects nothing instead of handing back the last room as a new page - and
+ before them the sync window that counts only what its reader is allowed to see, `GET /event/{eventId}`
+ at both prefixes, `/context` and `/messages` at `/v1`, the typing sweep, the self-healing stream
+ counter and `media-unspool -vacuum`. Rolled out 2026-12-10 at image `064cff0470ef` (revision
+ `96ca1fc`), rollback image `e2876867ed45` (0.2.58); after the restart 10 events in 10 minutes,
+ `integrity_check` ok, zero heavy log lines, 675 pieces of content / 277 MB, queue 1 088 of which
+ 1 082 for one unreachable peer. Content left the database on 2026-12-07 and the file was vacuumed twice
  since (11 046 912 → 10 149 888, then 80 310 272 → 79 503 360 bytes after the content and history
  import), `freelist_count` 0; sampled downloads byte-equal against the row's `sha256`,
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
@@ -171,7 +177,16 @@ release tag goes in — and none of those are code.
       /_lattice/federation/queue` names destinations and their counts, not just a total), then
       `lattice federation-flush <destination> -yes`, which drops that destination's queued items and
       prints how many it removed and what the oldest was - so a flush is a decision with a receipt,
-      not an unremembered DELETE.
+      not an unremembered DELETE. *(Measured again 2026-12-10 after the v0.2.59 restart: 1 088 rows,
+      1 082 of them for one peer that answers nothing, two for a server this box decommissioned - those
+      two will never deliver and no code path forgets them on their own.)*
+* [ ] **ST-9 - Stop the process instead of killing it.** SIGTERM is caught, `server.Shutdown` gets ten
+      seconds, and a `/sync?timeout=30000` is an active request for thirty - so podman escalates to
+      SIGKILL on every rollout and the housekeeping stops and the database close never run. Measured,
+      both exits written up (docs/FINDINGS.md, 2026-12-10). *Proof:* a restart whose log ends in
+      `shutdown complete` rather than nothing, chosen between `stop_grace_period: 35s` + a matching
+      budget and `server.BaseContext = ctx` (which ends the waits at once but aborts queries that were
+      midway and would otherwise have answered).
 * [ ] **OPS-4 - What the old homeserver left on disk.** Nothing runs it and the inventory says so, but
       three things are still there: its config directory with signing keys (86 MB), its media store
       (4.7 GB - 606 files were imported 2026-12-07, the rest stayed behind on purpose), and two dead

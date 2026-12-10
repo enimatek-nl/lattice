@@ -40,9 +40,15 @@ a number in this file can be opened rather than taken on trust.
 
 | | |
 | --- | --- |
-| Version | `Lattice/0.2.58` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
+| Version | `Lattice/0.2.59` — live on `matrix.example.org`, the only homeserver this box serves: it moved from
   Synapse to Lattice on 2026-12-06, and the project's own instance on `lab.example.org` was decommissioned the next
-  day, test data and all ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. A sync window holds the events
+  day, test data and all ([docs/SWITCHOVER.md](docs/SWITCHOVER.md)). `NRestarts=0`. Twelve fuzz targets run on
+  every push and found three real bugs on the way to this release: an event citing an **empty event id** is now
+  refused instead of arriving at about twenty callers as a parent no backfill can ask anybody about; a peer's
+  declared **media type** can no longer carry a header line into this server's response and its media row, where it
+  was replayed to every client asking for that cached content; and a **sliding-sync window** that begins past the end
+  of a list now selects nothing, where it used to answer with the last room in the list as the new page — which a
+  client paging forward over a list that is shrinking hits constantly. A sync window holds the events
   *its reader is allowed to see*, so a room stops reloading itself because somebody's ignore list or filter dug a
   hole the client then believes (`limited` is the flag, matrix-js-sdk's `resetLiveTimeline` the consequence); and
   `/context`, `/messages` and the rooms-scoped event read answer at `/v1` too, and `GET
