@@ -420,10 +420,12 @@ release tag goes in — and none of those are code.
       which is how many concurrent `/sync`s a server serves before it stops being quick, and what a
       `/messages` page costs a room of 40 000 events. *Proof:* a number per path, measured twice on the
       same build, with the regression it catches named.
-* [ ] **QA-7 — Fuzz the surfaces a peer's bytes reach that these eight do not**: the sliding-sync
-      operation list, the federation media multipart body, and the importer reading a database it did
-      not write. *Proof:* a target each, with its invariant seen red once and any finding kept as a
-      corpus file.
+* [ ] **QA-7 — Fuzz the three surfaces a peer's bytes reach that nothing covers yet**: the
+      sliding-sync operation list, the federation media multipart body, and the importer reading a
+      database it did not write. *Proof:* a target each, with its invariant seen red once and any
+      finding kept as a corpus file. *(Ten live now: the eight above plus event identity in
+      `internal/eventcrypto` - 37,5 M inputs, clean - and the push-rule matcher in `internal/push`
+      - 32,0 M inputs, clean.)*
 * [ ] **QA-5 — `grep` the `omitempty` class by construction**, not by report: an absent
       field and an empty one are different answers in this API.
 

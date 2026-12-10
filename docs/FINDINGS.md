@@ -4,6 +4,38 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## What names an event, per room version - checked field by field against Synapse's own tables (measured 2026-12-09)
+
+A fuzz target aimed at event identity claimed a collision: at room version 9 an event and a copy with
+`redacts` changed had the *same* id, and at version 11 so did one with `origin` changed. Both are
+correct, and the only way to know that was to read the peer's code instead of arguing from memory.
+Synapse (`synapse/crypto/event_signing.py`) computes the reference hash as `prune_event(event)` - the
+version's redacted form - then drops `signatures`, `age_ts` and `unsigned` and hashes the canonical
+bytes. Lattice does the same thing: `ReferenceHash = hashWithout(Redact(asPublished(event, version)),
+"signatures", "unsigned")`. So an event is named by exactly the fields its version's redaction keeps.
+
+What that settles for the fields people argue about:
+
+* **`redacts`** is not in the redacted form below room version 12, so it never takes part in an id
+  there. From version 12 it lives *inside* `content`, where the content filter of `m.room.redaction`
+  keeps it - which is what `contentKeysV11[matrix.TypeRedaction] = {"redacts"}` already does, and what
+  Synapse's Rust redaction rules do too (`add_content_field(redaction_field::REDACTS)`).
+* **`origin` and `prev_state`** leave the event, and with it the id, from version 11 on; versions 1
+  through 10 still protect them.
+* **`event_id`** is removed before hashing from version 3 on (`asPublished`), which is the same rule
+  that forbids an `event_id` inside a room v11 invite (the federation fix of 2026-12-05).
+
+The fuzz target states the contract in both directions, which is the part worth keeping: changing a
+field the version keeps must move the id, and changing one the version drops must not. The second half
+is why a signature survives a redaction. A target asserting only the first half calls correct code a
+collision - the mistake to remember is that "two documents, two hashes" is not the invariant; "the
+hash covers the redacted form" is.
+
+Two surfaces are covered from today, both clean: event identity (name stable, sign then verify,
+redaction reaching a fixed point, an absent `content_hash` never verifying) over **37,5 million**
+inputs, and the push-rule matcher (the same rule and event answer the same way twice, matching
+finishes inside a second) over **32,0 million**.
+
 ## A 21 MB build binary sat in the published tree since the first commit; the blob stays, the tree does not (measured and cleaned 2026-12-09)
 
 `.complement-build/lattice` - 21 868 706 bytes of statically linked server, plus its revision stamp -
