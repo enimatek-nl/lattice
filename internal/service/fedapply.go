@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/enimatek-nl/lattice/internal/authcheck"
@@ -75,6 +76,15 @@ func (s *Service) applyIncomingPDU(ctx context.Context, pdu matrix.Object, versi
 	roomID := roomOfPDU(pdu, version, "")
 	if eventID == "" || roomID == "" {
 		return OutcomeRejected, "the event names no id or no room", nil
+	}
+	// An event that cites an empty id cites nothing. This is refused rather than cleaned because the
+	// id lists below feed the auth chain, the graph, the room's place in the DAG and its forward
+	// extremities: a `""` in one of them is looked up, missed, and then reported as a parent this
+	// server has never seen - a hole no backfill walk can fill and no operator can explain. Found by
+	// the fuzz target in this package, whose corpus keeps it red if it returns.
+	if fields := emptyCitedIDs(pdu); len(fields) > 0 {
+		return OutcomeRejected, fmt.Sprintf("the event cites an empty event id in %s",
+			strings.Join(fields, ", ")), nil
 	}
 	// Applying an event can mean asking the peer that delivered it for the events the
 	// chain cites, and a context that belongs to the inbound request has that asking - and
@@ -752,22 +762,60 @@ func objectOf(pdu matrix.Object, field string) matrix.Object {
 
 // idsOfPDUList reads a list of event ids out of a PDU, in either of the two shapes the
 // specification allows: a bare id, or the v1/v2 pair of id and origin.
+//
+// An entry that is empty is not an id and is dropped: every caller treats what comes back as events
+// that exist, and passing an empty one on turns a malformed document into a parent nobody can find.
+// The judgement refuses such an event outright (see [Service.applyIncomingPDU]); this is the same rule
+// for the paths that read a document without judging it, like the prototypes a join or knock is built
+// from.
 func idsOfPDUList(pdu matrix.Object, field string) []string {
 	list, _ := pdu[field].([]any)
 	ids := make([]string, 0, len(list))
 	for _, entry := range list {
 		switch value := entry.(type) {
 		case string:
+			if value == "" {
+				continue
+			}
 			ids = append(ids, value)
 		case []any:
 			if len(value) > 0 {
-				if id, ok := value[0].(string); ok {
+				if id, ok := value[0].(string); ok && id != "" {
 					ids = append(ids, id)
 				}
 			}
 		}
 	}
 	return ids
+}
+
+// emptyCitedIDs names the id-list fields of a PDU that hold an entry which is not an id. Each field is
+// named once, because the answer is a sentence for the operator and a reason to refuse a peer, not a
+// count of keystrokes.
+func emptyCitedIDs(pdu matrix.Object) []string {
+	var fields []string
+	for _, field := range []string{"auth_events", "prev_events", "prev_state"} {
+		list, ok := pdu[field].([]any)
+		if !ok {
+			continue
+		}
+		for _, entry := range list {
+			bare := ""
+			switch value := entry.(type) {
+			case string:
+				bare = value
+			case []any:
+				if len(value) > 0 {
+					bare, _ = value[0].(string)
+				}
+			}
+			if bare == "" {
+				fields = append(fields, field)
+				break
+			}
+		}
+	}
+	return fields
 }
 
 // numberField reads an integer field of a PDU.

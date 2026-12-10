@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"auth_events\":[\"\"]}")
+string("11")
+string("")
