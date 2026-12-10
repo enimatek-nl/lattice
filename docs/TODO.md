@@ -455,6 +455,28 @@ release tag goes in — and none of those are code.
 * [ ] **QA-5 — `grep` the `omitempty` class by construction**, not by report: an absent
       field and an empty one are different answers in this API.
 
+* [ ] **SEC-1 - Support a reverse proxy, honestly.** The rate limiter keys on `r.RemoteAddr` and the
+      comment says it is "not a spoofable header" - true, and the consequence is that behind Caddy every
+      client in the house arrives as the proxy address, so one person's flood exhausts the bucket for
+      everyone and an audit line can never name who acted. *Proof:* a `-trusted-proxy <CIDR>` flag; when
+      the connection comes from a trusted proxy the address taken is the last hop `X-Forwarded-For` added
+      and not the first, plus a test that a client-supplied `X-Forwarded-For` through an untrusted
+      connection changes nothing.
+* [ ] **SEC-2 - The access-control suite.** No tool writes this one and it is the largest gap: a homeserver
+      is one object-level-authorisation question asked 400 times. Two accounts and a table of the endpoint
+      shapes asserting B cannot read A's room state, `/messages` after leaving, `/keys/query` details,
+      media of a room B is not in, or an admin route - and that a token minted for A never acts as B.
+      *Proof:* one row per endpoint, each red against a server that leaked and green after; today six of
+      57 compat files touch cross-user access at all.
+* [ ] **SEC-3 - Sign the image and ship an SBOM.** A visitor today pulls `:latest` on trust: no signature,
+      no provenance, no package list. *Proof:* `cosign sign` on the tag from the release workflow with the
+      keyless certificate recorded, `syft` SBOM attached to the release, and a pinned digest in README that
+      `podman pull`s to the same image id the CI run printed.
+* [ ] **SEC-4 - Give the limiter an injected clock.** It can only be tested against wall time, and that is
+      how `TestRateLimitShape` came to assert a machine-speed property and fail under `-race` (fixed as a
+      test, not as a design). *Proof:* the limiter takes a `now func() time.Time` like the sweep loops do,
+      and a test drives refill, burst and pruning without sleeping.
+
 ## Questions to measure, not to guess
 
 The `retry` audit's open T-numbers. Each one is a question with an experiment attached, and

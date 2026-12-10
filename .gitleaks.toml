@@ -1,0 +1,114 @@
+# What this repository considers a secret, and what it does not.
+#
+# gitleaks' default rules are written for application source in general. Run here they report 71
+# "leaks" in the working tree, every one of them a fixture: the tests of a homeserver are full of fake
+# access tokens, fake ed25519 keys and fake LiveKit secrets, and they have to be - a test that asserts
+# a server refuses a bad token has to hold something shaped like one. A check that is red 71 times
+# about things that are not secrets is a check nobody opens, so this file does not soften the question:
+# it names the credential shapes that would be a leak *here*.
+#
+# The shapes were written from what this project and the machine it runs on actually use: the `syt_`
+# tokens a Matrix homeserver mints, the JWTs of signed federation requests, the LiveKit key-and-secret
+# pair, bcrypt hashes (somebody's real password, in bytes), private key blocks, and the usual cloud
+# and GitHub tokens. A credential that is none of these shapes - a password in a prose comment, a key
+# from a service nobody thought of - is not caught here. That trade is written down, and it is why this
+# check is worth running on every commit instead of never.
+
+title = "Lattice secret rules"
+
+# The generic rules are off for the reason above: they fire on fixtures and would bury the ones below.
+[extend]
+useDefault = false
+
+[[rules]]
+id = "matrix-access-token"
+description = "A live Matrix access token, the syt_ form a homeserver mints"
+regex = '''\bsyt_[A-Za-z0-9_]{20,}'''
+keywords = ["syt_"]
+
+[[rules]]
+id = "jwt-bearer"
+description = "A JSON web token: a signed federation request or a delegation token"
+regex = '''\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'''
+keywords = ["eyJ"]
+
+[[rules]]
+id = "livekit-credential"
+description = "A LiveKit API key id or the 40-character secret that goes with it"
+regex = '''\bAPI[A-Za-z0-9]{13}\b|\b[A-Za-z0-9]{40}\b(?i)[\s\S]{0,40}?(livekit|api[_-]?key|secret)|(?i)(livekit|api[_-]?key|secret)[\s\S]{0,40}?\b[A-Za-z0-9]{40}\b'''
+keywords = ["livekit", "apikey", "API"]
+
+[[rules]]
+id = "private-key-block"
+description = "A private key handed over as text"
+regex = '''-----BEGIN [A-Z ]*PRIVATE KEY-----'''
+keywords = ["private key"]
+
+[[rules]]
+id = "bcrypt-hash"
+description = "A password hash - somebody's real password, in bytes"
+regex = '''\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}'''
+keywords = ["$2a$", "$2b$", "$2y$"]
+
+[[rules]]
+id = "cloud-access-key"
+description = "An AWS-style access key id"
+regex = '''\b(AKIA|ASIA)[0-9A-Z]{16}\b'''
+keywords = ["akia", "asia"]
+
+[[rules]]
+id = "github-token"
+description = "A GitHub token"
+regex = '''\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{40,}'''
+keywords = ["ghp_", "gho_", "github_pat_"]
+
+[[rules]]
+id = "slack-token"
+description = "A Slack token"
+regex = '''\bxox[baprs]-[A-Za-z0-9-]{16,}\b'''
+keywords = ["xoxb", "xoxp"]
+
+[[rules]]
+id = "secret-assigned-inline"
+description = "A pepper or registration/JWT secret written where it belongs in an environment file"
+regex = '''(?i)(pepper|registration[-_]?secret|jwt[-_]?secret)[^\n]{0,4}?[=:][^\n]{0,3}?[A-Za-z0-9+/.\-_]{16,}'''
+keywords = ["pepper", "secret"]
+
+# A value that says it is a placeholder is a placeholder. This is not leniency about secrets; it is the
+# admission that a runbook and an environment example have to show where a secret goes, and the only
+# honest way to let them is to say which words mean "nothing here".
+[[allowlists]]
+description = "placeholders that name themselves"
+regexTarget = "secret"
+regexes = [
+  '''(?i)redacted''',
+  # the redaction map's own stand-ins: API<word><digits> shaped, deliberately not real key ids
+  '''(?i)API(other|redacted|key)[0-9]{4,}''',
+  '''(?i)replace[-_]?me''',
+  '''(?i)chang(e|ing)[-_]?me''',
+  '''(?i)example''',
+  '''(?i)placeholder''',
+  '''(?i)yours?[-_]?here''',
+  '''<[^>]{2,64}>''',
+  '''\$\{?[A-Z][A-Z0-9_]{3,}\}?''',
+]
+
+# The fixtures, named rather than patterned: each file here has to hold something shaped like a
+# credential to test that the server refuses it. A new fixture is allowed by adding its path here, in
+# the commit that adds it - so the list is a record of who decided, not a way to look away.
+[[allowlists]]
+description = "test fixtures that must look like credentials"
+paths = [
+  # working files of the machine this repository lives on, never published: the assistant's session
+  # transcripts and build leftovers. A fresh checkout on a runner contains neither.
+  '''\.pi-session/.*''',
+  '''\.complement-build/.*''',
+  '''tests/fixtures/synapse.go''',
+  '''tests/compat/livekit_test.go''',
+  '''tests/compat/todevice_test.go''',
+  '''tests/compat/import_synapse_test.go''',
+  '''tests/unit/logging_test.go''',
+  '''internal/service/livekit_test.go''',
+  '''internal/api/auth_test.go''',
+  '''internal/auth/auth_test.go''',
+]

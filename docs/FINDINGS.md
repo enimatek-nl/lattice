@@ -4,6 +4,58 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## The security sweep of 2026-12-10: what the tools said, and the four decisions they forced
+
+Three tools were run against the tree and are now in CI on every push (`deploy/ci/security-scan.sh`,
+reported beside the tests and fuzz tables):
+
+* **`govulncheck` v1.11.0** — 0 vulnerabilities reachable from our code, over a graph of **27 modules**.
+  One module advisory existed (`GO-2026-5932`: `golang.org/x/crypto/openpgp` is unmaintained and unsafe
+  by design); we import `x/crypto/bcrypt` only, and `go list -deps | grep -c openpgp` answered **0**.
+  `x/crypto` was raised to v0.61.0 anyway, because an advisory costs nothing to remove. Note what the
+  tool is for: it resolves *symbols*, so "vulnerable package present" and "vulnerable function
+  reachable" are different claims and only the second one is ours to act on.
+* **`gitleaks` v8.30.1** — 0 credentials in the published tree. Two findings came out of the run itself:
+  **the default rules are unusable here** (71 hits on the working tree, all fixtures — a homeserver's
+  tests must hold things shaped like tokens to test that the server refuses them), so `.gitleaks.toml`
+  turns them off and names the credential shapes that would be a leak *here*: `syt_` access tokens, JWTs,
+  LiveKit key-and-secret pairs, bcrypt hashes, private-key blocks, cloud and GitHub tokens. A credential
+  shaped like none of those is not caught, and the file says so rather than implying otherwise.
+  The second finding is about scope: a directory scan sweeps `.git/` internals and this machine's
+  untracked 25 MB chat transcript, so the check now scans **`git archive HEAD`** — exactly what a
+  checkout and a release contain. That makes the claim precise ("nothing we publish holds a
+  credential") and makes it impossible for a local run to upload a transcript into a security artifact.
+  A history scan was run once as an audit: 11 findings across 570 commits, **none of them a credential**
+  — four were the LiveKit *key id* (the public half, 15 characters) in a runbook, two docs and a
+  fixture, and the redaction pass of 2026-12-07 already removed those from the tree.
+* **`gosec` v2.30.0** — 45 findings at the start, **0 after triage**. What was real and is fixed:
+  **log injection** (two sites logged a peer-chosen path, origin and error message; a `\n` in a media id
+  is a new journald entry carrying this server's program name), now behind `matrix.LogSafe` and pinned by
+  `tests/unit/logsafe_test.go`; and **directory and file permissions** (`0o755` → `0o700` for the content
+  store, `0o644` → `0o600` for generated output) in a directory that holds password hashes and tokens.
+  What was triaged rather than changed: 8 "SQL concatenation" hits are all in `internal/synapseimport`
+  and a test fixture, where the interpolated text is this package's own column constants and the mxids go
+  as bound parameters against a source opened `mode=ro` — each got a `#nosec` *with the reason on the
+  line*, not a blanket suppression; `G115` (21× the uint64 stream position into an int64 column, wrapping
+  needs 9,2e18 events) and `G101` (2× a fake token in a fixture) are excluded in the script with the
+  reason written beside the exclusion so it stays arguable.
+
+Two things the run taught about the test suite, both worth more than the findings:
+
+* **`-race` was never in CI** (`make test` had it since the start). Running it found no data race and one
+  broken assumption: `TestRateLimitShape` asserted that the *second* send into a burst-of-two bucket at
+  5 tokens/second must be refused, which is a claim about the machine finishing three requests inside
+  200 ms. Under `-race` the clock wins and the test failed with a 200. It now asks until refused, which
+  is true on a fast machine and a slow one, and it replays the *refused* transaction id — replaying an
+  accepted one would answer from the idempotency cache and watch nothing.
+* **Time-based code needs an injected clock.** The limiter can only be tested against the wall clock, and
+  that is the class of bug the test just had. Recorded as an open item rather than fixed in passing.
+
+Finally, what no scanner here does and none will: **access control**. A homeserver's security is one
+object-level-authorisation question asked 400 times, and the answer is a suite of two accounts and a
+list of endpoints, written by a person. That is the largest remaining gap, larger than any of the tool
+output above.
+
 ## A restart kills the process instead of stopping it: the shutdown budget is shorter than a sync long-poll (measured 2026-12-10, during the v0.2.59 rollout)
 
 `podman-compose up -d --force-recreate lattice-enimatek` reported, on every rollout:

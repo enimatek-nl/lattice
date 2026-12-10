@@ -27,12 +27,27 @@ written down as believed.
 | Tests, on every commit | [![tests](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=tests&label=tests)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
 | Fuzzing, on every commit | [![fuzz](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=fuzz&label=fuzz)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
 | Complement (advisory, on `main`) | [![complement](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=complement&label=complement)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
+| Security checks, on every commit | [![security](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=security&label=security)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
+| Race detector, on every commit | [![race](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=race&label=race)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
 | Release image | [![image](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/image.yml?branch=main&label=image)](https://github.com/enimatek-nl/lattice/actions/workflows/image.yml) |
 
 Every run publishes its own report on the run's page: a table of packages with what passed, failed
 and skipped and the names of the failures, and a table of fuzz targets with how many inputs each
 tried and what it made of them. The fuzz inputs and logs are kept as an artifact for thirty days, so
 a number in this file can be opened rather than taken on trust.
+
+The security lane asks three questions the tests do not, and reports its table beside theirs
+(`deploy/ci/security-scan.sh`):
+
+| check | what it asks | measured 2026-12-10 |
+|---|---|---|
+| `govulncheck` | a published CVE in a library this code can actually reach | 0, over 27 modules (it resolves symbols, so "package present" and "reachable" are different claims) |
+| `gitleaks` | a credential in what we publish — scanned from `git archive HEAD`, the tree a release contains | 0, with the credential shapes named in `.gitleaks.toml`; a one-time history audit over 570 commits found no credential either |
+| `gosec` | a dangerous Go pattern | 45 findings triaged to 0; the two real ones were log injection from peer-chosen values and `0o755` on a directory holding password hashes |
+
+A repository's real security gap is usually neither of those: it is **access control** — whether user B
+can read user A's room through some endpoint nobody thought to test. That is a suite a person writes, and
+writing it is the next item in `docs/TODO.md` (`SEC-2`).
 
 ---
 

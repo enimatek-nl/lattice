@@ -232,3 +232,64 @@ jobs:
           path: ${{ runner.temp }}/fuzz/
           retention-days: 30
           if-no-files-found: warn
+
+  # Security checks that are not tests of behaviour. The tests answer "does the server do what the
+  # specification says"; these three answer "is anything in this tree dangerous to run", and they ask
+  # it of a published CVE database, of the credential shapes this project actually uses, and of the
+  # code patterns static analysis knows to be dangerous.
+  #
+  # All three gate. They are at zero today (measured 2026-12-10: 0 reachable CVEs over 27 modules, 0
+  # credentials in the published tree, 0 gosec findings after triage), and a check allowed to be red is
+  # a check nobody opens - the same reasoning that makes the Complement job advisory is the reasoning
+  # that says a job with nothing outstanding should stay shut. The rules gosec excludes are excluded
+  # in the script with the reason beside each, so the exceptions are arguable.
+  #
+  # It also runs on the weekly schedule: a CVE is published against code that did not change, so a
+  # check that only runs on a commit answers a question nobody asked.
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: govulncheck, gitleaks and gosec
+        env:
+          SECURITY_OUT: ${{ runner.temp }}/security
+        run: deploy/ci/security-scan.sh
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-report-${{ github.run_number }}
+          path: ${{ runner.temp }}/security/
+          retention-days: 30
+          # The gitleaks report is written with --redacted; nothing here is a secret, and the
+          # uploaded tree is the committed tree rather than a working directory.
+          if-no-files-found: warn
+
+  # The race detector, on its own job. `make test` has always run it and CI never did, which meant the
+  # one class of bug that cannot be seen by reading - two goroutines on one map - was caught by the
+  # production log or not at all. It is a separate job rather than a flag on `tests` because the suites
+  # take about half an hour under it (22 minutes for the client-API suite, 8 for federation, measured
+  # 2026-12-10) and a developer waiting on the two-minute gate should not pay for that. Separate also
+  # means it does not delay the other lanes, and the concurrency rule cancels an old round when a new
+  # commit lands - which is the right shape for a public repository, where the minutes are free and the
+  # scarce thing is attention.
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: The suites under -race
+        run: |
+          set -o pipefail
+          go test -race ./tests/... ./internal/... -count=1 -timeout=45m -json \
+            | python3 deploy/ci/test-report.py
