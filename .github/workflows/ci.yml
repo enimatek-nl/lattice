@@ -20,6 +20,11 @@ name: ci
 # is worth six minutes and a hundred and ten containers when the question is actually being asked - not
 # on every commit (docs/COMPLEMENT.md).
 #
+# What the page shows: both jobs publish a report of their own on the run's page - a table of packages
+# with what passed, failed and skipped and the names of the failures (`deploy/ci/test-report.py`), and a
+# table of fuzz targets with the number of inputs each tried (`deploy/ci/fuzz-sweep.sh`) - and the fuzz
+# inputs and logs are kept as an artifact. A number claimed in README.md should be openable.
+#
 # What the suite has already earned: `TestUploadKey`, `TestRoomSummary`, `TestThreadReceiptsInSyncMSC4102`,
 # `TestMessagesWindow` and `TestSendJoinPartialStateResponse` left the blocked lists because Complement
 # answered green; `TestNetworkPartitionOrdering` and `TestThreadedReceipts` were found red and stay
@@ -29,6 +34,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A longer look, once a week, so that the number a visitor sees next to "fuzzing" came from a round
+  # longer than what a commit can afford. Ninety seconds a target costs about twenty minutes of one
+  # runner and runs while nobody is waiting for it.
+  schedule:
+    - cron: '17 4 * * 1'
   workflow_dispatch:
     inputs:
       suites:
@@ -40,7 +50,7 @@ on:
         required: false
         default: ''
       fuzz:
-        description: 'Fuzz every target for this many seconds (60 is a fair round). Empty skips the fuzz job.'
+        description: 'Seconds of fuzzing per target (20 on a push, 90 weekly). Empty keeps the default.'
         required: false
         default: ''
 
@@ -91,7 +101,13 @@ jobs:
           "$(go env GOPATH)/bin/golangci-lint" run ./...
 
       - name: The repository's own suites
-        run: go test ./tests/... -count=1 -timeout=25m
+        run: |
+          set -o pipefail
+          # -json goes through a reporter so the run's page carries counts and the names of what
+          # failed, and not only a wall of text somebody has to scroll. The reporter prints; it does
+          # not judge - go test's own status is what gates the job.
+          go test ./tests/... ./internal/... -count=1 -timeout=25m -json \
+            | python3 deploy/ci/test-report.py
 
   # The upstream suite, on the one condition that makes its price reasonable: somebody asked. A
   # release candidate deserves to be measured against the specification rather than against our own
@@ -181,19 +197,17 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # Fuzzing, on the same condition as Complement: somebody asked. The distinction that makes it cheap
-  # is what a fuzz run leaves behind. When an input breaks an invariant, Go minimises it and writes it
-  # into `testdata/fuzz/<target>/` beside the code, and `go test` replays every one of those files
-  # forever - so the `tests` job above already re-runs each finding on every push, at the cost of
-  # running it once. What this job adds is the *search*, and a search is only worth its minutes while
-  # somebody is asking what else is in here.
+  # Fuzzing runs on every push, and the shape that makes that reasonable is that the search is bounded
+  # while the findings are not. An input that breaks an invariant is minimised by Go and written to
+  # `testdata/fuzz/<target>/` beside the code, and the `tests` job replays every one of those files on
+  # every push forever - so a finding costs one run to make and one call to keep. What this job buys
+  # is twenty seconds of looking per target, which is what found the empty event id in `auth_events`,
+  # the peer media type that reached a response header, and the sliding-sync window that answered a
+  # page nobody asked for (docs/FINDINGS.md).
   #
-  # The eight targets and what each one holds to: a content path that may not leave its directory, a
-  # canonical form that is the same document twice and does not care in which key order it was typed,
-  # a signature that only proves the bytes it was made over, the field readers of an arriving PDU that
-  # must refuse what they cannot read rather than answer zero, and push-rule matching that finishes.
+  # The targets are discovered from the source by deploy/ci/fuzz-sweep.sh, not listed here: a list a
+  # person has to remember is a list that quietly stops covering the newest target.
   fuzz:
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.fuzz != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -202,28 +216,19 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Each target, for as long as was asked
+      - name: Search every target once
         env:
-          SECONDS: ${{ github.event.inputs.fuzz }}
-        run: |
-          set -euo pipefail
-          targets=(
-            'tests/unit:FuzzContentPathNeverLeavesTheStore'
-            'internal/matrix:FuzzCanonicalFormIsAFixedPoint'
-            'internal/matrix:FuzzCanonicalOrderIsTheDocumentsOwn'
-            'internal/matrix:FuzzASignatureOnlyProvesTheBytesSigned'
-            'internal/matrix:FuzzKeyAndSignatureDecodingRefuseAnything'
-            'internal/service:FuzzPDUFieldReadersRefuseWhatTheyCannotRead'
-            'internal/service:FuzzStoredIDsAndFilterBodiesNeverPanic'
-            'tests/unit:FuzzPushPatternMatchingFinishes'
-          )
-          for entry in "${targets[@]}"; do
-            pkg=${entry%%:*}
-            name=${entry##*:}
-            echo "::group::$name"
-            # -run '^$' keeps the suites out of it: this is the search, not the replay. The corpus in
-            # testdata is still read as seeds, so a target starts from every finding before it.
-            go test "./$pkg" -run '^$' -fuzz "^${name}\$" -fuzztime="${SECONDS}s" \
-              -fuzzminimizetime=30s
-            echo "::endgroup::"
-          done
+          # A push gets twenty seconds a target, the weekly round ninety, and a dispatch whatever was
+          # typed - which is the knob for "look harder at this tree today".
+          FUZZ_SECONDS: ${{ github.event.inputs.fuzz || (github.event_name == 'schedule' && '90' || '20') }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: deploy/ci/fuzz-sweep.sh
+
+      - name: Keep the report and the inputs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-report-${{ github.run_number }}
+          path: ${{ runner.temp }}/fuzz/
+          retention-days: 30
+          if-no-files-found: warn

@@ -20,6 +20,22 @@ written down as believed.
 
 ---
 
+## What CI says
+
+| | |
+| --- | --- |
+| Tests, on every commit | [![tests](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=tests&label=tests)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
+| Fuzzing, on every commit | [![fuzz](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=fuzz&label=fuzz)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
+| Complement (advisory, on `main`) | [![complement](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/ci.yml?branch=main&event=push&job=complement&label=complement)](https://github.com/enimatek-nl/lattice/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush) |
+| Release image | [![image](https://img.shields.io/github/actions/workflow/status/enimatek-nl/lattice/image.yml?branch=main&label=image)](https://github.com/enimatek-nl/lattice/actions/workflows/image.yml) |
+
+Every run publishes its own report on the run's page: a table of packages with what passed, failed
+and skipped and the names of the failures, and a table of fuzz targets with how many inputs each
+tried and what it made of them. The fuzz inputs and logs are kept as an artifact for thirty days, so
+a number in this file can be opened rather than taken on trust.
+
+---
+
 ## Status, measured 2026-12-06
 
 | | |
@@ -48,7 +64,7 @@ written down as believed.
 | Server-server API | **44 paths** — federation and server keys, registered only with `-federation`; without it those paths answer `M_UNRECOGNIZED`. Plus three operator routes under `/_lattice/` |
 | Specification | `/versions` answers **v1.0 → v1.11**, plus unstable: `msc3026` `msc3440` `msc3890` `msc4140` `msc4143.stable` `msc4195.stable` `msc4222` `msc4508.stable` `msc4538.stable` `msc4543.stable` `msc4551.stable` |
 | Own tests | **543** under `tests/` plus **16** inside the packages themselves (`go test ./tests/... ./internal/...`), 2 skipped on purpose with their reason above the skip |
-| Fuzzing | **11 targets**, each holding one invariant: a content path that may not leave its directory, a canonical JSON form that is the same document twice and indifferent to key order, a signature that proves only the bytes it was made over, the two key and signature decoders, the field readers of an arriving PDU, stored id lists and the filter grammar, push-rule matching that answers once and answers in time, event identity - an event is named by exactly the fields its room version's redaction keeps, checked in both directions - and a peer's media answer staying a value rather than becoming one of our headers. A finding is minimised and kept in `testdata/fuzz/<target>/`, so `go test` replays it on every push: the search costs a dispatch, its findings cost nothing. Over 116 million inputs so far, two real bugs refused - an empty event id in `auth_events`, and a peer's declared media type carrying a header line (docs/FINDINGS.md) |
+| Fuzzing | **12 targets**, each holding one invariant: a content path that may not leave its directory, a canonical JSON form that is the same document twice and indifferent to key order, a signature that proves only the bytes it was made over, the two key and signature decoders, the field readers of an arriving PDU, stored id lists and the filter grammar, push-rule matching that answers once and answers in time, event identity - an event is named by exactly the fields its room version's redaction keeps, checked in both directions - a peer's media answer staying a value rather than becoming one of our headers, and a sliding-sync window selecting a page of rooms that exists. A finding is minimised and kept in `testdata/fuzz/<target>/`, so `go test` replays it on every push: a push pays twenty seconds of looking per target (ninety on the weekly round), and keeping a finding forever costs one call. Over 153 million inputs so far, three real bugs refused - an empty event id in `auth_events`, a peer's declared media type carrying a header line, and a sliding-sync page past the end of a shrinking list answering with a room nobody asked for (docs/FINDINGS.md) |
 | Upstream suite | Complement `e3fcff1`, run 47623677684: **client API 89 green / 15 red / 2 skipped of 106**, **federation 77 green / 14 red of 91** — and **no red outside a block list** |
 | CI | `ci.yml` gates every push: `go vet`, `gofmt -s`, `golangci-lint 2.15.0` and the suites (~90 s), with Complement advisory on `main`. The two expensive questions are asked, not assumed: Complement on `workflow_dispatch` (~110 containers, ~4 min) and the fuzz search on the same button (`fuzz`, seconds per target) |
 | Maturity | **beta for people you invite.** Not open registration: device-key objects are stored without verifying their signatures, so an account can present keys it did not sign. See [PLAN.md](docs/PLAN.md#identity-and-devices) |
