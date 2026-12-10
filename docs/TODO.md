@@ -439,7 +439,18 @@ release tag goes in — and none of those are code.
       does the same for the suites from `go test -json`: counts per package, the names of the failures
       with their file and line, and a loud line when nothing ran at all. `README.md` carries a badge per
       job so a visitor sees green without opening anything.
-* [ ] **QA-6 — The load harness for the read paths** (T-4040, T-4096b): the half fuzzing cannot answer,
+* [x] **QA-9 - The security lane** (built 2026-12-10). `deploy/ci/security-scan.sh` runs `govulncheck`,
+      `gitleaks` and `gosec` on every commit and publishes one table beside the test and fuzz reports,
+      with the three reports as a thirty-day artifact. What it took to get to zero is written in
+      `docs/FINDINGS.md`: gitleaks' default rules are off (71 fixture hits - a homeserver's tests must
+      hold things shaped like tokens) and `.gitleaks.toml` names the credential shapes that count here,
+      saying plainly that a shape outside the list is not caught; it scans `git archive HEAD` so the claim
+      is about what we publish; gosec's 45 findings triaged to 0, two of them real (log injection from
+      peer-chosen values, now `matrix.LogSafe`, and `0o755` on a tree holding password hashes); and the
+      first `govulncheck` run caught CVE-2026-97054 in CI's own toolchain, which sent `go.mod` and the
+      Dockerfile to a shared, named `go1.26.12`. `SEC-1` to `SEC-4` below are what the sweep showed it
+      cannot see.
+* [ ] **QA-6 - The load harness for the read paths** (T-4040, T-4096b): the half fuzzing cannot answer,
       which is how many concurrent `/sync`s a server serves before it stops being quick, and what a
       `/messages` page costs a room of 40 000 events. *Proof:* a number per path, measured twice on the
       same build, with the regression it catches named.
@@ -452,9 +463,11 @@ release tag goes in — and none of those are code.
       The importer reading a foreign database is **not** fuzzed, on the operator's word: fuzzing a
       SQLite file tests SQLite. A row-shape target (arbitrary column values from a source table never
       inventing an identity) remains possible if that surface ever wants it.
-* [ ] **QA-5 — `grep` the `omitempty` class by construction**, not by report: an absent
-      field and an empty one are different answers in this API.
-
+* [ ] **QA-5 - Audit the `omitempty` tags on sync and room-state responses.** Every optional field a
+      homeserver can omit is a signal a client may be waiting for: the mention badge stayed on screen for
+      weeks because `notification_count: 0` was dropped and the client read "absent" as "unchanged"
+      (fixed for the two unread counters on 2026-12-09). *Proof:* one table of every response struct with
+      an `omitempty`, saying for each which client waits for its absence and what it does then.
 * [ ] **SEC-1 - Support a reverse proxy, honestly.** The rate limiter keys on `r.RemoteAddr` and the
       comment says it is "not a spoofable header" - true, and the consequence is that behind Caddy every
       client in the house arrives as the proxy address, so one person's flood exhausts the bucket for
