@@ -20,7 +20,13 @@
 # platform the image is being assembled for (TARGETOS/TARGETARCH are supplied by
 # BuildKit). That is what makes an arm64 image on an amd64 runner a compile rather
 # than an emulated compile.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+# The patch number is written, not floated. `golang:1.26-alpine` meant the compiler that built the
+# shipped binary depended on the day the image was assembled - and GO-2026-6859 (CVE-2026-97054, an
+# HTTP/1 server that uses MaxBytesReader can panic on a racing "Connection: close") was fixed in
+# go1.26.11, so "1.26" was not an answer to "is our upload path built against the patched runtime?".
+# This line now names it, and go.mod's `go` line names the same number, so CI tests the toolchain
+# production uses instead of one of its own choosing.
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
 
 WORKDIR /src
 

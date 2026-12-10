@@ -42,6 +42,17 @@ reported beside the tests and fuzz tables):
 
 Two things the run taught about the test suite, both worth more than the findings:
 
+* **The gate caught a difference between CI's toolchain and production's, and it was a vulnerable one.**
+  `govulncheck` on the runner reported **GO-2026-6859 / CVE-2026-97054** reachable - an HTTP/1 server that
+  uses `MaxBytesReader` can panic when the automatic `"Connection: close"` races with a header the handler
+  writes, and Lattice is an HTTP/1 server that wraps every upload body in `MaxBytesReader`. It was not a
+  finding about our code at all: `go.mod` said `go 1.26.10` and `actions/setup-go` honours that exact
+  patch, while the image is built from a `golang:1.26-alpine` base that had moved on. Measured from the
+  deployed binary (`strings` on `/usr/local/bin/lattice` inside the published image reads
+  `GOVERSION=go1.26.12`), **production was never affected** - the CI runner was the only place compiling
+  against the unpatched runtime, and it stayed red until the number matched. Both places now name
+  `1.26.12`: `go.mod` and `FROM golang:1.26.12-alpine`, because "1.26" is not an answer to "was the
+  binary we ship built against the fixed runtime?".
 * **`-race` was never in CI** (`make test` had it since the start). Running it found no data race and one
   broken assumption: `TestRateLimitShape` asserted that the *second* send into a burst-of-two bucket at
   5 tokens/second must be refused, which is a claim about the machine finishing three requests inside

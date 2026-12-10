@@ -41,7 +41,7 @@ The security lane asks three questions the tests do not, and reports its table b
 
 | check | what it asks | measured 2026-12-10 |
 |---|---|---|
-| `govulncheck` | a published CVE in a library this code can actually reach | 0, over 27 modules (it resolves symbols, so "package present" and "reachable" are different claims) |
+| `govulncheck` | a published CVE in a library this code can actually reach | 0, over 27 modules (it resolves symbols, so "package present" and "reachable" are different claims). Its first run was red and right: GO-2026-6859 / CVE-2026-97054, an `MaxBytesReader` panic in HTTP/1 servers, was reachable — but in the toolchain CI had installed (`go.mod` pins the patch and `setup-go` obeys it), not in the shipped binary, which is built with go1.26.12. Both numbers are now the same |
 | `gitleaks` | a credential in what we publish — scanned from `git archive HEAD`, the tree a release contains | 0, with the credential shapes named in `.gitleaks.toml`; a one-time history audit over 570 commits found no credential either |
 | `gosec` | a dangerous Go pattern | 45 findings triaged to 0; the two real ones were log injection from peer-chosen values and `0o755` on a directory holding password hashes |
 
