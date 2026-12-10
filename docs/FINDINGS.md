@@ -4,6 +4,32 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## A 21 MB build binary sat in the published tree since the first commit; the blob stays, the tree does not (measured and cleaned 2026-12-09)
+
+`.complement-build/lattice` - 21 868 706 bytes of statically linked server, plus its revision stamp -
+was tracked and published. It came in with the repository's **first** commit (`51e6a57`, 2026-11-09),
+which swept an agent working directory in alongside it; `.agent-work/` was removed later and this was
+the part nobody noticed for a month. My first guess was my own `git add -A` during a Complement
+hand-run, and checking was cheap and wrong-me: one commit in all of history ever touched the path.
+
+Nothing reads it. `grep` across the scripts, `Makefile`, `docs/` and `.github/` returns zero
+references, because the Complement image is built from source by the Dockerfile and by the workflow.
+So its whole cost was clone size and one surprise.
+
+Two decisions, recorded so neither is re-litigated:
+
+* **the tree**: `git rm -r --cached`, deleted locally, and `.gitignore` now ignores
+  `/.complement-build/` *and* any compiled binary at the root (`/lattice`, `/lattice-*`) - the
+  general rule rather than the one directory, because the class is "whatever a build left behind".
+* **the history**: left alone, on the operator's word. One blob, once, no secrets and no private
+  names in it - it is a build of exactly this published source. Removing it means `git filter-repo`,
+  a force-push, **59 tags with new ids** and 415 rewritten commits, which ages every clone and every
+  document that cites a commit sha. That is the same reasoning as `docs/REDACTION.md`'s rule about
+  the old names, applied to size instead of to names.
+
+The habit this buys: read `git status` before `git add -A`, and treat a binary appearing in the status
+list as a question rather than as content.
+
 ## A fuzz target earns its keep on the invariant, not on the crash (built 2026-12-09)
 
 The suite was 541 hand-written test functions and **zero** fuzz targets - every one of them a shape a

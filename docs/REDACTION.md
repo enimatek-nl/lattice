@@ -34,3 +34,9 @@ Wat deze redactie **niet** doet: de git-geschiedenis herschrijven. Commits en ta
 de oude namen nog. Dat is een aparte, dure keuze (force-push, hertaggen, image-revisies die naar een andere
 commit wijzen) en is hier niet gemaakt. Wie die schoonheid wil, moet een nieuwe, geschrapte geschiedenis
 bouwen en die publiek maken - niet deze overschrijven.
+
+Die keuze is op 2026-12-09 nog eens gemaakt, toen een ander restant opdook: `.complement-build/lattice`,
+een gebouwd binary van 21 MB uit de allereerste commit (`51e6a57`). Het is uit de werkboom gehaald en
+voortaan genegeerd, maar de blob blijft in de historie staan: één object, één keer, inhoudelijk een build
+van precies deze publieke bron. De geschiedenis herschrijven zou 59 tags nieuwe id's geven en elke kloon
+- en elk document dat een commit-sha citeert - verouderen; daar weegt die 20,9 MB niet tegenop.
