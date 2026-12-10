@@ -4,6 +4,52 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## A fuzz target earns its keep on the invariant, not on the crash (built 2026-12-09)
+
+The suite was 541 hand-written test functions and **zero** fuzz targets - every one of them a shape a
+well-behaved peer sends. Eight targets later (`Fuzz…` in `internal/matrix`, `internal/service` and
+`tests/unit`), the round was ~19 million inputs and it earned one real finding and three lessons.
+
+**The finding.** `{"auth_events":[""]}` - an empty string in an id list - was handed to every caller
+of `idsOfPDUList`, and there are about twenty: the auth chain walk, the graph, `topoPosition`, the
+forward extremities, the missing-parent queue. An empty id is not an unknown event: it is looked up,
+missed, and then reported as *a parent this server has never seen*, which no backfill can fill because
+there is no id to ask a peer about. Fixed in two places, deliberately both: `applyIncomingPDU` refuses
+such an event with the field named, and the reader drops the entry for the paths that read a document
+without judging it (the prototypes a join or a knock is built from). The minimised input is committed
+at `internal/service/testdata/fuzz/FuzzPDUFieldReadersRefuseWhatTheyCannotRead/peer-cites-an-empty-id`
+and `go test` replays it on every push, which is the whole economy of this: the search is expensive,
+its findings are not.
+
+**Three reds that were mine, each a trap for the next target.**
+
+* *Two names that are one name.* A document with a key twice holds one key and the **last** value wins,
+  decided by `encoding/json` before this server sees it. "The same document typed in another key order"
+  therefore has to require two different names, or the target is red on JSON's own rule.
+* *A name that is not valid UTF-8 is one name too.* `` and `¥` both arrive as the replacement
+  character, so a target that splices raw bytes between two quotes is comparing one document with
+  itself. Escape the names as a client's JSON does, then skip the pairs that collapse on the way in.
+* **`ed25519.GenerateKey` has ignored its `rand` argument since Go 1.20.** Seeding it per input is a
+  superstition; my second key pair came from `len(mutation)` and the first from `len(objectRaw)`, both
+  2, so one signature "verified two different keys". Make the pairs once, and compare them when the
+  property depends on them differing.
+
+The rule these three add up to: the invariant has to be the property the **code** owes. A reader may
+return a string with spaces in it (`storedIDsOf` was flagged for that by a target of mine and was not
+wrong); if the property belongs to a writer, test the writer.
+
+**What the clean half says.** The content path refused everything the fuzzer could name (`..` in six
+spellings, nul bytes, names that are only separators, 1.27 million inputs): a row may name content, it
+may not name a file, and `File.path` holds that line. The canonical form is a fixed point over 1.9
+million documents and does not care in which order their keys were typed. A signature proved exactly
+the bytes it was made over: not another key, not one added field. Push-rule matching finished inside
+its budget. Those are not proofs, they are coverage bought cheaply - and they are the coverage the
+hand-written suite structurally cannot have, because hand-written cases are written from the shapes we
+already knew.
+
+**Process, once.** Undoing an experiment with `git checkout <file>` throws away the *uncommitted* work
+in that file, which is how I lost this fix ten seconds after writing it. Copy the file aside first.
+
 ## A timeline window holds what its reader may see, because `limited` is the word that reloads a room (measured 2026-12-08)
 
 A person's own session, their own filter, their own room. Their filter (`filter=3`) is

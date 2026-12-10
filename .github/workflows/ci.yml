@@ -39,6 +39,10 @@ on:
         description: '-test.run regexp over those suites. Empty, or the word "all", runs every test in them.'
         required: false
         default: ''
+      fuzz:
+        description: 'Fuzz every target for this many seconds (60 is a fair round). Empty skips the fuzz job.'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -176,3 +180,50 @@ jobs:
           path: ${{ runner.temp }}/complement/
           retention-days: 14
           if-no-files-found: warn
+
+  # Fuzzing, on the same condition as Complement: somebody asked. The distinction that makes it cheap
+  # is what a fuzz run leaves behind. When an input breaks an invariant, Go minimises it and writes it
+  # into `testdata/fuzz/<target>/` beside the code, and `go test` replays every one of those files
+  # forever - so the `tests` job above already re-runs each finding on every push, at the cost of
+  # running it once. What this job adds is the *search*, and a search is only worth its minutes while
+  # somebody is asking what else is in here.
+  #
+  # The eight targets and what each one holds to: a content path that may not leave its directory, a
+  # canonical form that is the same document twice and does not care in which key order it was typed,
+  # a signature that only proves the bytes it was made over, the field readers of an arriving PDU that
+  # must refuse what they cannot read rather than answer zero, and push-rule matching that finishes.
+  fuzz:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.fuzz != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Each target, for as long as was asked
+        env:
+          SECONDS: ${{ github.event.inputs.fuzz }}
+        run: |
+          set -euo pipefail
+          targets=(
+            'tests/unit:FuzzContentPathNeverLeavesTheStore'
+            'internal/matrix:FuzzCanonicalFormIsAFixedPoint'
+            'internal/matrix:FuzzCanonicalOrderIsTheDocumentsOwn'
+            'internal/matrix:FuzzASignatureOnlyProvesTheBytesSigned'
+            'internal/matrix:FuzzKeyAndSignatureDecodingRefuseAnything'
+            'internal/service:FuzzPDUFieldReadersRefuseWhatTheyCannotRead'
+            'internal/service:FuzzStoredIDsAndFilterBodiesNeverPanic'
+            'tests/unit:FuzzPushPatternMatchingFinishes'
+          )
+          for entry in "${targets[@]}"; do
+            pkg=${entry%%:*}
+            name=${entry##*:}
+            echo "::group::$name"
+            # -run '^$' keeps the suites out of it: this is the search, not the replay. The corpus in
+            # testdata is still read as seeds, so a target starts from every finding before it.
+            go test "./$pkg" -run '^$' -fuzz "^${name}\$" -fuzztime="${SECONDS}s" \
+              -fuzzminimizetime=30s
+            echo "::endgroup::"
+          done

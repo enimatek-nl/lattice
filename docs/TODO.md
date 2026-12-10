@@ -403,8 +403,27 @@ release tag goes in — and none of those are code.
       endpoints behind it, or keep it and say why.
 * [ ] **QA-3 — A scheduled full Complement run**, if the cost can be bounded, so upstream
       drift is caught before a release rather than during one.
-* [ ] **QA-4 — Fuzz targets for PDU parsing**, and a load harness for the read paths
-      (T-4040, T-4096b).
+* [x] **QA-4 — Fuzz targets for the parsing paths** (built 2026-12-09). Eight: a content path that
+      may not leave its directory, a canonical form that is the same document twice and indifferent to
+      key order, a signature that proves only the bytes it was made over, the two key/signature
+      decoders, the field readers of an arriving PDU, the stored id lists and the filter grammar, and
+      push-rule matching. The first round (~19 million inputs) earned one real finding and it is fixed:
+      `{"auth_events":[""]}` handed an empty event id to about twenty callers, where it reads as a
+      parent this server has never seen and no backfill can ask anybody about. Refused in
+      `applyIncomingPDU`, dropped in `idsOfPDUList`, pinned by
+      `internal/service/testdata/fuzz/FuzzPDUFieldReadersRefuseWhatTheyCannotRead/peer-cites-an-empty-id`
+      — which `go test` replays on every push, the property that makes fuzzing affordable here.
+      Running the search: the `fuzz` input on `ci.yml`'s dispatch (seconds per target; empty skips it).
+      Why the round's reds were mostly mine: docs/FINDINGS.md, including `ed25519.GenerateKey` ignoring
+      its `rand` argument since Go 1.20.
+* [ ] **QA-6 — The load harness for the read paths** (T-4040, T-4096b): the half fuzzing cannot answer,
+      which is how many concurrent `/sync`s a server serves before it stops being quick, and what a
+      `/messages` page costs a room of 40 000 events. *Proof:* a number per path, measured twice on the
+      same build, with the regression it catches named.
+* [ ] **QA-7 — Fuzz the surfaces a peer's bytes reach that these eight do not**: the sliding-sync
+      operation list, the federation media multipart body, and the importer reading a database it did
+      not write. *Proof:* a target each, with its invariant seen red once and any finding kept as a
+      corpus file.
 * [ ] **QA-5 — `grep` the `omitempty` class by construction**, not by report: an absent
       field and an empty one are different answers in this API.
 
