@@ -71,3 +71,13 @@ ENDPOINTS.md
 
 # Workspace instructions - private to this machine, never published
 AGENTS.md
+
+# Build output of the Complement hand-run: the statically linked server the test
+# containers start, plus the revision stamp beside it. Regenerated per run, and a
+# 21 MB ELF has no business being in a source repository - it got in with the first
+# commit of this repo (51e6a57) and nobody noticed for a month.
+/.complement-build/
+
+# Compiled binaries at the repository root, whichever build dropped them there
+/lattice
+/lattice-*
