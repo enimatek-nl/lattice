@@ -4,6 +4,25 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## A sliding-sync page past the end of a shrinking list answered with the last room (found by fuzzing, fixed 2026-12-10)
+
+`slidingRangeBounds` puts the window a client asked for against the rooms it has, and it did that with
+`min(range_[0], total-1), min(range_[1], total-1)`. Both ends clamped is right for a window that starts
+inside the list and runs off it, and wrong for one that starts past it: `range: [10,12]` over five rooms
+became `4..4`, so the response carried **the room at index 4** - a room the client did not ask for,
+delivered as the new page. A client that pages forward while the list shrinks under it (a leave, a
+filter change, a room the user was kicked from) hits this constantly, and what it sees is a duplicate
+room landing at the bottom of its list.
+
+The rule now written into the function: a window that begins at or past the end selects nothing, which
+is what the empty answer already looked like for an empty list (`0, -1`, and the caller loops
+`for i := from; i <= to`).
+
+Worth noting where this came from. Nothing about it is a crash, and no hand-written test wrote
+`range: [10, 12]` over five rooms, because a person writing a test about windows writes ones that
+fit. The seed that found it was the third line of a fuzz target, typed as the obvious nasty case: *what
+if the client pages past a list that shrank?*
+
 ## A peer's media answer could write a line into our response header - found by fuzzing, fixed at the boundary (measured 2026-12-10)
 
 `FuzzAPeersMediaAnswerStaysAValue` handed `splitMediaMultipart` a peer's media answer whose JSON

@@ -416,17 +416,27 @@ release tag goes in — and none of those are code.
       Running the search: the `fuzz` input on `ci.yml`'s dispatch (seconds per target; empty skips it).
       Why the round's reds were mostly mine: docs/FINDINGS.md, including `ed25519.GenerateKey` ignoring
       its `rand` argument since Go 1.20.
+* [x] **QA-8 — Fuzzing in the pipeline, not on request** (built 2026-12-10). `deploy/ci/fuzz-sweep.sh`
+      discovers the targets from the source - a hand-kept list stops covering the newest target the day
+      one is added - runs each for `FUZZ_SECONDS` (20 on a push, 90 on the weekly round, whatever is
+      typed on a dispatch) and publishes a table of target, package, inputs tried and verdict to the
+      run's page, with the logs and any minimised input as a thirty-day artifact. `deploy/ci/test-report.py`
+      does the same for the suites from `go test -json`: counts per package, the names of the failures
+      with their file and line, and a loud line when nothing ran at all. `README.md` carries a badge per
+      job so a visitor sees green without opening anything.
 * [ ] **QA-6 — The load harness for the read paths** (T-4040, T-4096b): the half fuzzing cannot answer,
       which is how many concurrent `/sync`s a server serves before it stops being quick, and what a
       `/messages` page costs a room of 40 000 events. *Proof:* a number per path, measured twice on the
       same build, with the regression it catches named.
-* [ ] **QA-7 — Fuzz the two surfaces a peer's bytes reach that nothing covers yet**: the
-      sliding-sync operation list, and the importer reading a database it did not write. *Proof:* a
-      target each, with its invariant seen red once and any finding kept as a corpus file.
-      *(Eleven live now: the eight above, plus event identity in `internal/eventcrypto` - 37,5 M
-      inputs, clean; the push-rule matcher in `internal/push` - 32,0 M, clean; and the peer's media
-      multipart in `internal/service` - 27,3 M, which found one real bug and now holds it: a declared
-      media type carrying `\r\n` reached our response header and the media row.)*
+* [x] **QA-7 — Fuzz the sliding-sync window** (built 2026-12-10, 36,9 M inputs). It earned its keep on
+      the third seed: `slidingRangeBounds([10,12], 5)` clamped both ends with `min` and answered `4..4`,
+      so a client paging past a list that had shrunk got **the last room in the list**, presented as the
+      new page. A window that begins at or past the end now selects nothing. The target holds four
+      things: validation refuses and names what it refused, what it accepts stays inside the caps, the
+      folded window covers every pair it was made from, and the page is a piece of the list.
+      The importer reading a foreign database is **not** fuzzed, on the operator's word: fuzzing a
+      SQLite file tests SQLite. A row-shape target (arbitrary column values from a source table never
+      inventing an identity) remains possible if that surface ever wants it.
 * [ ] **QA-5 — `grep` the `omitempty` class by construction**, not by report: an absent
       field and an empty one are different answers in this API.
 

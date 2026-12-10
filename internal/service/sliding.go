@@ -462,6 +462,12 @@ func slidingRangeBounds(range_ []int, total int) (int, int) {
 	if len(range_) == 0 {
 		return 0, total - 1
 	}
+	if range_[0] >= total {
+		// A window that begins at or past the end of the list names no rooms. Clamping it to the
+		// last room instead - which is what min on both ends does - hands a client that paged past a
+		// list that has since shrunk one room it never asked for, dressed up as the new page.
+		return 0, -1
+	}
 	return min(range_[0], total-1), min(range_[1], total-1)
 }
 
