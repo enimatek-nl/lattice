@@ -4,6 +4,45 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## A peer's media answer could write a line into our response header - found by fuzzing, fixed at the boundary (measured 2026-12-10)
+
+`FuzzAPeersMediaAnswerStaysAValue` handed `splitMediaMultipart` a peer's media answer whose JSON
+first part declared `{"media_type":"text/plain\r\nX-Hostile: 1"}`. That string is what
+`RemoteMedia` stores in `persist.Media.ContentType`, and `internal/api/media.go` writes
+`w.Header().Set("Content-Type", media.ContentType)` for every client that asks for that cached
+content afterwards. A peer's words, in our header, on repeat.
+
+What Go actually does with such a value was measured rather than assumed, because the two candidate
+answers lead to very different severities: it is **not** response splitting. Go writes
+`Content-Type: text/plain  X-Hostile: 1` - the CR and LF become spaces, so no second header line
+appears - while a NUL passes through unchanged. So the damage is a header that carries peer text and
+is not a valid media type (clients then fall back to guessing about the content), not a request
+smuggled past a proxy.
+
+The fix is at the boundary, in the one function that reads the answer:
+
+* `peerMediaType` keeps a declared type only while it holds no control character at all; a type that
+  cannot be trusted counts as not declared, so the type comes from the content part's own header and
+  finally `application/octet-stream`.
+* `peerName` strips the control characters instead of dropping the name - the name is what a client
+  offers as a save name, and losing it over one byte is a worse outcome than cleaning it.
+* the non-multipart leniency (a peer answering with plain media, no multipart at all) now refuses an
+  unusable type instead of passing it through, and still passes `image/png` through unchanged.
+
+Two details worth keeping, both measured:
+
+* **the bytes have to arrive as JSON escapes.** JSON forbids a literal control character inside a
+  string, and Lattice's parser refuses one (`invalid character '\r' in string`). It was my own test
+  that first wrote the raw CR and got refused - the strictness is correct, and `\r\n` in the document
+  is what becomes the real thing.
+* **a refusal must return nothing.** The target asserts that when `splitMediaMultipart` errors it
+  hands back no type, no name and no body, so a caller can never read "the peer answered nothing"
+  as "the peer answered with empty content". The first hostile seed stayed green for exactly this
+  reason: the answer had no second part, was refused, and leaked nothing.
+
+Pinned by `TestAMediaTypeThatSpeaksAsAHeaderIsNotPassedOn` and
+`TestAMediaTypeOfNothingUsableIsARefusal`, each seen red against the code before the fix.
+
 ## What names an event, per room version - checked field by field against Synapse's own tables (measured 2026-12-09)
 
 A fuzz target aimed at event identity claimed a collision: at room version 9 an event and a copy with

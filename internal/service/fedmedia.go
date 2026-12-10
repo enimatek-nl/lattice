@@ -138,9 +138,9 @@ func (s *Service) RemoteThumbnail(ctx context.Context, origin, mediaID string, w
 func splitMediaMultipart(header http.Header, raw []byte) (contentType, fileName string, body []byte, err error) {
 	mediaType, params, err := mime.ParseMediaType(header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/mixed" {
-		contentType := header.Get("Content-Type")
+		contentType := peerMediaType(header.Get("Content-Type"))
 		if contentType == "" {
-			return "", "", nil, fmt.Errorf("the answer carries neither a multipart boundary nor a media type")
+			return "", "", nil, fmt.Errorf("the answer carries neither a multipart boundary nor a usable media type")
 		}
 		return contentType, "", raw, nil
 	}
@@ -162,12 +162,16 @@ func splitMediaMultipart(header http.Header, raw []byte) (contentType, fileName 
 	// upload_name, a thumbnail names content_type. Reading both spellings is not leniency, it is
 	// the fact that they are different endpoints.
 	for _, field := range []string{"media_type", "content_type"} {
-		if value, ok := object[field].(string); ok && value != "" {
-			contentType = value
+		if value, ok := object[field].(string); ok {
+			// A peer's type is a value, not a header: it is stored in this server's media row and
+			// written into the response of every client that asks for the content afterwards.
+			if declared := peerMediaType(value); declared != "" {
+				contentType = declared
+			}
 		}
 	}
 	if value, ok := object["upload_name"].(string); ok {
-		fileName = value
+		fileName = peerName(value)
 	}
 	second, err := reader.NextPart()
 	if err != nil {
@@ -179,12 +183,42 @@ func splitMediaMultipart(header http.Header, raw []byte) (contentType, fileName 
 		return "", "", nil, fmt.Errorf("reading the content part: %w", err)
 	}
 	if contentType == "" {
-		contentType = second.Header.Get("Content-Type")
+		contentType = peerMediaType(second.Header.Get("Content-Type"))
 	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
 	return contentType, fileName, body, nil
+}
+
+// peerMediaType keeps a media type a peer declared only while it is something this server can write
+// into a header of its own. A type carrying a control character is not a type but text aimed at the
+// header line: Go's server does not let it start a second header - it turns the CR and LF into
+// spaces, measured 2026-12-10 - yet the peer's words still arrive in our response, and here they
+// would also be stored and repeated to every client that asks for the cached content. A type that
+// cannot be trusted is treated as not declared, which leaves the answer's own header and finally
+// application/octet-stream.
+func peerMediaType(value string) string {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return value
+}
+
+// peerName keeps a file name a peer declared with the characters a header value may not hold taken
+// out. The name is worth keeping - it is what a client offers as a save name - and a name with a
+// control character in it is either hostile or a mistake, neither of which is a reason to lose it.
+func peerName(value string) string {
+	out := make([]rune, 0, len(value))
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // maxMediaDescription caps the JSON part of a peer's media answer. It describes a file, so a
