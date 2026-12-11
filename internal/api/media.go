@@ -187,10 +187,26 @@ func (a *App) handleMediaConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a.svc.MediaConfig())
 }
 
-// handleMediaPreviewURL implements GET /_matrix/media/v3/preview_url. URL
-// previews need an outbound fetcher, which Lattice does not have.
+// handleMediaPreviewURL implements GET /_matrix/media/v3/preview_url: it fetches the page the
+// client linked, answers what the page says about itself, and stores the page's picture as this
+// server's own content so the client can load it from here.
+//
+// The endpoint is off unless the operator asked for it, because it is the one place where this
+// server goes out to an address a user chose. What that costs, and where the guard sits, is written
+// in internal/urlpreview.
 func (a *App) handleMediaPreviewURL(w http.ResponseWriter, r *http.Request) {
-	a.writeError(w, r, matrix.ErrNotImplemented("url previews"))
+	target := r.URL.Query().Get("url")
+	if strings.TrimSpace(target) == "" {
+		a.writeError(w, r, matrix.ErrMissingParam("url is required"))
+		return
+	}
+	userID := auth.GetUserID(r)
+	preview, err := a.previews.Preview(r.Context(), userID, target)
+	if err != nil {
+		a.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, preview)
 }
 
 // readUploadBody reads an upload body, enforcing the configured size limit.

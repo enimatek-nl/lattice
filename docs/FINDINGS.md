@@ -4,6 +4,51 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## URL previews: what a page says, what a wall says, and where a guard has to sit (measured 2026-12-10)
+
+`GET /_matrix/media/v3/preview_url` had been announced in this README as "answers, the oEmbed half
+does not". It answered nothing: the handler was a stub returning `M_NOT_IMPLEMENTED`. The correction is
+worth recording because the claim was *generous in the direction that hides work*, and because the
+oEmbed half it promised is not in the specification at all - `grep oembed` over the Client-Server API
+returns nothing, while Synapse has `synapse/media/oembed.py` and 15 related files. So: the specification
+defines an endpoint with a 200 and a 429, and everything interesting is a server's own decision.
+
+Four things the build settled, three of them by measurement rather than by opinion.
+
+**A preview guard has to sit below the resolver.** The URL is the user's choice, so the question is not
+"does this URL look internal" but "will this process open a socket to an internal address". A check on
+the parsed URL is waved through by a DNS record that answers `example.org` with `169.254.169.254`;
+`net.Dialer.Control` receives the address after resolution and is the only hook where that is visible,
+so that is where the rule lives, and each redirect hop is checked because each hop dials again. Two
+ranges Go itself calls public are refused by name: carrier-grade NAT `100.64.0.0/10` and IPv6
+unique-local `fc00::/7`, both inside somebody's network by definition.
+
+**Measured what happens without it**, by deleting the check in a throwaway copy of the tree: the same
+preview request that the policy had refused with `M_INVALID_PARAM` came back `200` and read this
+server's own API as a preview of itself. The guard is not decoration, and the demonstration is the
+reason the flag `-url-preview-allow-private` is named to be uncomfortable rather than short.
+
+**A consent wall and an error page are not previews.** Taken from asaroton's `url_preview.rs` and worth
+the rule: a page on another host whose address names where to send the visitor back to is a gate, and a
+firewall's 406 has a title too. Answering either with what it says puts a card about a wall under the
+article's name, which is worse than no card - so both answer an empty object, which the specification
+permits, with the reason in the log.
+
+**Two silent parser bugs, found because the test was written red first.** The self-description of a page
+is read with `golang.org/x/net/html`, and the first version of the loop was wrong twice in the same
+direction - it found *nothing* and raised *no error*, which is how a preview feature appears broken
+rather than broken. First, `for tokenizer.Next() == StartTagToken` ends at the first non-tag token,
+which on a real page is the newline after `<html>`: every tag after that is unread. Second,
+`<meta property="og:title" content="…" />` - how most of the web writes an empty element - is reported
+as `SelfClosingTagToken`, not `StartTagToken`, so reading only start tags reads a head full of metadata
+and returns an empty document. Both are pinned by `TestBothSpellingsOfAnEmptyElementAreRead`, and the
+walk now hands every tag over a fully drained attribute map, so the tokenizer cannot be left mid-tag by
+a future branch.
+
+A rule this file did not have and now does: **an empty result is a suspicious result**. Anything that
+parses, matches or filters and comes back empty on input that plainly contains something is treated as a
+failure of the reader until proven otherwise - the code almost never reports "I understood nothing".
+
 ## The security sweep of 2026-12-10: what the tools said, and the four decisions they forced
 
 Three tools were run against the tree and are now in CI on every push (`deploy/ci/security-scan.sh`,

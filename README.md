@@ -14,7 +14,7 @@
 
 Lattice is a Matrix homeserver written in Go: **one binary, one SQLite file, no external services**.
 
-- **Small to run.** No Redis, no PostgreSQL, no workers, no message bus — 40 flags and one file to back
+- **Small to run.** No Redis, no PostgreSQL, no workers, no message bus — 43 flags and one file to back
   up.
 - **Spec-first.** 180 of the 234 endpoints in the specification index are implemented, plus 59 routes
   clients ask for that the index does not name. Where the specification can be read, it is read.
@@ -75,6 +75,7 @@ Measured on `main`, 2026-12-10.
 | --- | --- |
 | Version | `Lattice/0.2.59`, live on `matrix.example.org` since 2026-12-06, `NRestarts=0` |
 | API surface | **231 routes**: 165 client, 10 media, 45 server-server and key distribution (registered only with `-federation`), 4 operator routes under `/_lattice/`, plus the well-known documents and the `_synapse/admin` shapes Element asks for |
+| Flags | **43**, listed by `./lattice -h`, generated from the same table the server reads |
 | Specification | `/versions` answers **v1.0 → v1.11** plus 11 unstable flags; the MSC4143 and MSC4195 flags appear only when calling is configured |
 | Room versions | **1–12**, new rooms default to **11** — so derived event ids are hashed, verified, sent and read |
 | Own tests | **555 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
@@ -113,7 +114,7 @@ Measured on `main`, 2026-12-10.
 | Threads | Relations, per-thread counts and thread receipts work; MSC3856 bundling and thread pagination do not |
 | Ignored users | Not honoured where history is read: `/messages`, `/context`, `/search` and `/relations` still show what an ignored person wrote |
 | Search | Substring, with correct AND-ing and paging; no stemming, no real ranking |
-| URL previews | `preview_url` answers, the oEmbed half does not |
+| URL previews | **off by default**, on with `-url-previews`. A page's Open Graph (or `oEmbed`, mapped as Synapse maps it) answered from the page itself, its picture re-hosted here; non-public addresses are refused at the dial, and a consent wall or an error page yields no card. See [PLAN.md](docs/PLAN.md#media) |
 | Partial-state joins | `omit_members` is honoured when a peer asks; this server never asks, so a big room still pulls its whole member list |
 | Observability | Logs only. No metrics, no tracing, no HA |
 

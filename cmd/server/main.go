@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -69,6 +70,12 @@ func main() {
 		mediaEnabled = flag.Bool("media", true, "enable the media endpoints")
 		mediaPath    = flag.String("media-path", "",
 			"where content bytes are kept; empty means a media directory beside -db; use the same value for `lattice import-synapse`")
+		urlPreviews = flag.Bool("url-previews", false,
+			"answer GET /_matrix/media/v3/preview_url by fetching the linked page; off by default, because previewing means this server goes out to an address a user chose")
+		urlPreviewPrivate = flag.Bool("url-preview-allow-private", false,
+			"let URL previews also fetch loopback and private addresses; makes this machine's own ports previewable, so only on purpose")
+		urlPreviewNetworks = flag.String("url-preview-networks", "",
+			"comma-separated CIDRs or addresses URL previews may also fetch, for a host inside your own network")
 		maintenancePeriod = flag.Duration("maintenance-interval", service.MaintenancePeriod,
 			"how often to prune expired to-device messages, transactions and typing rows; 0 disables it")
 		registrationSecrets = flag.String("registration-secret", "",
@@ -240,6 +247,9 @@ func main() {
 		FederationRootCAs:   federationCAs,
 
 		FederationKeyPerspectives: splitList(*keyPerspectives),
+		URLPreviews:               *urlPreviews,
+		URLPreviewAllowPrivate:    *urlPreviewPrivate,
+		URLPreviewNetworks:        previewNetworks(*urlPreviewNetworks),
 	})
 
 	if *federationOn {
@@ -485,4 +495,18 @@ func resolveMediaPath(flagValue, database string) string {
 		return trimmed
 	}
 	return service.DefaultMediaDir(database)
+}
+
+// previewNetworks reads -url-preview-networks. A bad entry stops the server rather than being
+// skipped: a rule that was meant to allow one host and was typed wrong must not quietly become a
+// rule that allows a range, or no rule at all.
+func previewNetworks(value string) []*net.IPNet {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	networks, err := service.ParsePreviewNetworks(splitList(value))
+	if err != nil {
+		log.Fatalf("configuration: -url-preview-networks holds %q, which is neither a CIDR nor an address", value)
+	}
+	return networks
 }

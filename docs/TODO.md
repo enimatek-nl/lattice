@@ -314,8 +314,23 @@ release tag goes in — and none of those are code.
 
 ## Media
 
-* [ ] **ME-1 — `TestRoomImageRoundtrip`** and **ME-2 — `TestUrlPreview`** (previews come
-      after the outbound-URL policy in FE-7, not before).
+* [x] **ME-2 — `TestUrlPreview`: URL previews, built with an address policy** (built 2026-12-10).
+      `GET /_matrix/media/v3/preview_url` was a stub answering `M_NOT_IMPLEMENTED`; the README claimed
+      "preview_url answers, the oEmbed half does not", which was too generous twice over: nothing
+      answered, and oEmbed is in no specification at all - it is Synapse behaviour (`synapse/media/
+      oembed.py`), carried here because the previews people saw before a migration were built that way.
+      `internal/urlpreview` fetches the page, reads its Open Graph tags (both spellings of an empty
+      element), falls back to `<title>` and `description`, follows an oEmbed pointer and maps its
+      fields as Synapse does, stores the picture as this server's own content with its byte size and
+      pixel dimensions, caches per URL with a cap, and logs a host and a reason rather than a user's
+      URL. Off by default (`-url-previews`), because the URL is the user's choice: the guard refuses
+      every non-public address **at the dial**, below the resolver, so a DNS record that answers
+      `example.org` with `169.254.169.254` is checked as the address it dials. Measured with the guard
+      deliberately removed: the same request then read this server's own API back as a preview.
+      `-url-preview-allow-private` and `-url-preview-networks <CIDR>` exist for an operator who means
+      it; the Complement entrypoint now passes both, because the suite's web server is on a private
+      network - the same reason Synapse's own Complement config enables previews.
+* [ ] **ME-1 — `TestRoomImageRoundtrip`.**
 * [ ] **ME-3 — `POST /_matrix/media/v1/report`.**
 * [x] **ME-7 — A version prefix is not enough: `/context`, `/messages` and `event/{id}` on `/v1`
       too** (built 2026-12-08, live in v0.2.58). Media taught us this and `/context` proved it again: the media routes

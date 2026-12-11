@@ -101,7 +101,6 @@ skipped tests, each assertion seen red before it was skipped.
 when it joins, still pulls every member of a room that may have thousands.
 
 **Later.** Stemming and a rank that is not a word count in `/search`; the oEmbed half of
-URL previews (`preview_url` answers, `TestUrlPreview` wants more);
 `/relations` aggregations (edit history and polls as the client expects them).
 
 ---
@@ -215,8 +214,44 @@ rewrites the row. Uploads and downloads stream, so a server's memory is a buffer
 the largest file it was ever sent. `GET /_lattice/media` answers where bytes live, how many
 downloads met a file that is gone, and what the start-time sweep removed.
 
-**Next.** `TestRoomImageRoundtrip` and `TestUrlPreview`, and a thumbnail cache on disk
-(now that content is a file, a scaled copy can be one too).'
+**Next.** `TestRoomImageRoundtrip`, and a thumbnail cache on disk
+(now that content is a file, a scaled copy can be one too).
+
+**Built: URL previews, with an address policy.** `GET /_matrix/media/v3/preview_url` reads what a page
+says about itself and re-hosts its picture, so the client loads the image from here rather than from a
+site that never agreed to be an image host. It is switched off until an operator switches it on, and
+that is not shyness: the URL comes from whoever can paste a link, and behind an ordinary homeserver
+proxy lies the operator's own network.
+
+* **The guard is a dial rule, not a string rule.** Non-public addresses are refused where the socket is
+  opened, below the resolver, because a name is whatever its DNS record says tonight: `example.org`
+  pointing at `169.254.169.254` is the oldest trick in this book, and a check on the URL would wave it
+  through. Every redirect hop dials again, so every hop is checked. Go's own `IsGlobalUnicast` is not
+  enough on its own - it calls carrier-grade NAT `100.64.0.0/10` and IPv6 unique-local `fc00::/7`
+  "global" - so both are refused by name.
+* **Two refusals a news site teaches you.** A consent wall is not the article: a page on another host
+  whose address names where to send the visitor back to is a gate, and its title and picture are its
+  own. A refusal is not a page either: a WAF's "406 Forbidden" has a title too, and quoting it under a
+  journalist's name is worse than showing nothing. Both answer an empty preview, which shows no card.
+* **What a page says beats what a page contains**, and what a page *points at* beats both: an oEmbed
+  pointer (`<link rel="alternate" type="application/json+oembed">`) is the site telling us what the
+  preview is, so its answer wins, mapped field for field the way Synapse maps it - including the odd
+  corners (a photo uses the full image, a video becomes `video.other`, titles are unescaped because a
+  widely used plugin double-escapes them). Its `cache_age` is obeyed as a lifetime and never appears in
+  the answer.
+* **Limits, because the page is somebody else's.** A page is read up to a megabyte and *not refused* for
+  being larger (its head is at the front); an image over the limit is dropped rather than half stored,
+  because half a picture is not a smaller picture. A preview is cached for an hour and a "no preview"
+  for five minutes, with a cap, because a link pasted into a busy room is rendered by every client that
+  sees it.
+* **The log names a host, never a URL.** A user's link can carry a token in its query; a Go transport
+  error can carry a proxy, a port or a DNS server. Both are ours to keep and nobody else's to read.
+
+Two known edges, written down rather than fixed quietly. The gate test compares host *names*, so a
+redirect that stays within one machine addressed by two names is read as leaving it - which is why
+`-url-preview-allow-private` and `-url-preview-networks <CIDR>` exist as the operator's explicit yes.
+And a refused preview is cached for five minutes, so a site that was briefly down stays unpreviewed for
+five minutes: cheap to hold and cheaper than a retry storm on somebody's dead link.
 
 
 **Later.** Server-side virus scanning hooks, a media-retention policy you can set, quarantining.

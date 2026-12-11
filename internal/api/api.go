@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 	"github.com/enimatek-nl/lattice/internal/matrix"
 	"github.com/enimatek-nl/lattice/internal/persist"
 	"github.com/enimatek-nl/lattice/internal/service"
+	"github.com/enimatek-nl/lattice/internal/urlpreview"
 )
 
 // Config holds the runtime options of the API layer. Values come from flags or
@@ -83,6 +85,18 @@ type Config struct {
 	// keys while it lived those rooms can never be verified again. Empty means the peer
 	// alone: faithful to the direct model, and unable to open such a room.
 	FederationKeyPerspectives []string
+	// URLPreviews turns GET /_matrix/media/v3/preview_url from a stub into a fetcher. It is
+	// off by default, and off for a reason: previewing means this server goes out to an address
+	// a user chose, and the person who chose it may be choosing an address that only exists
+	// inside the operator's network. Synapse's default is the same, for the same reason.
+	URLPreviews bool
+	// URLPreviewAllowPrivate also fetches loopback and private addresses. It is a wide door
+	// and only worth walking through on purpose: it makes the admin port of the machine this
+	// server runs on previewable, which is exactly the request a hostile link makes.
+	URLPreviewAllowPrivate bool
+	// URLPreviewNetworks additionally allows named networks (CIDR or a single address) for an
+	// operator who does want previews of something inside their own network.
+	URLPreviewNetworks []*net.IPNet
 }
 
 // App owns the HTTP handlers and their dependencies.
@@ -100,6 +114,9 @@ type App struct {
 	// federation talks to peer homeservers and verifies what they send back. It is
 	// nil while the federation routes are off.
 	federation *federation.Transport
+	// previews answers GET /_matrix/media/v3/preview_url. It exists even when previews are
+	// switched off, so the route can answer with the reason rather than a bare 501.
+	previews *urlpreview.Previewer
 }
 
 // New builds the API application.
@@ -120,6 +137,15 @@ func New(svc *service.Service, store *auth.Store, cfg Config) *App {
 		limiter:    newLimiter(cfg.RateLimits),
 		rejections: &rejections{},
 	}
+	// The previewer is built whether previews are on or not: the route exists either way, and a
+	// disabled previewer is the thing that says "not enabled" instead of a handler that forgot it
+	// had a feature.
+	app.previews = svc.NewPreviewer(urlpreview.Options{
+		Enabled:      cfg.URLPreviews,
+		AllowPrivate: cfg.URLPreviewAllowPrivate,
+		Allow:        cfg.URLPreviewNetworks,
+		UserAgent:    "Lattice/" + cfg.Version,
+	}, func(format string, args ...any) { app.logger.Printf(format, args...) })
 	if cfg.Federation {
 		app.federation = federation.NewTransport(svc, federation.Config{
 			PeerBaseURLs:    cfg.FederationPeers,

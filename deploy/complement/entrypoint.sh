@@ -67,6 +67,13 @@ fi
 # M_LIMIT_EXCEEDED is failed for a reason the harness never asked for. Synapse gets the same
 # treatment from complement's own config, and its rate-limit cases run in a deployment that
 # switches limiting back on; Lattice is asked the same way, with the flag an operator would use.
+# URL previews are switched on here, and that says something about the suite rather than about
+# defaults: TestUrlPreview runs a web server of its own on the network Complement created and hands
+# the homeserver its address, which is a private address. A previewer that refuses private addresses
+# - the only kind that is safe to ship as a default - cannot reach it. Synapse is configured the same
+# way for the same test, for the same reason.
+PREVIEW_ARGS="-url-previews -url-preview-allow-private"
+
 RATE_ARGS="-no-rate-limit"
 case "${LATTICE_RATE_LIMITING_ENABLED:-}" in
 	true | TRUE | 1) RATE_ARGS="" ;;
@@ -82,4 +89,5 @@ exec /usr/local/bin/lattice \
 	$TLS_ARGS \
 	$CA_ARGS \
 	$RATE_ARGS \
+	$PREVIEW_ARGS \
 	${LATTICE_ARGS:-}

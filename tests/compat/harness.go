@@ -365,6 +365,10 @@ func (s *Server) MustFields(resp Response, keys ...string) {
 	}
 }
 
+// Sessions hands the sessions this test's server remembers, so a test that asks the same question
+// more than once can reuse one account instead of registering the same localpart twice.
+func (s *Server) Sessions() map[string]*Session { return s.users }
+
 // SessionFor returns the remembered session of a localpart.
 func (s *Server) SessionFor(localpart string) *Session {
 	s.t.Helper()
