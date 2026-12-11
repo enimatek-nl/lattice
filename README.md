@@ -33,8 +33,6 @@ This does **not** mean:
   signatures, so an account can present keys it did not sign.
 - It has no application services (so no bridges), no OIDC/SSO, no 3PIDs or email, no
   high-availability mode, no `/metrics`, and its backup-and-restore procedure has never been rehearsed.
-- Presence is told, not asked: a server that joins a room late is handed what is known, and the
-  query endpoint answers only inside a shared room. Presence *filters* are accepted and ignored.
 
 ## Requirements
 
@@ -95,13 +93,15 @@ Measured on `main`, 2026-12-12.
 | Reading a room | `/messages`, `/context`, `/relations`, `/search`, `/event`, `/hierarchy`, `/timestamp_to_event` |
 | Late joiners | The state a join hands over **and the past**: a page that runs out locally asks a peer over `/backfill` |
 | Sync | v2 `/sync` with filters, lazy loading and room summaries; sliding sync `/v4/sync` with acknowledged long-polls |
-| Presence | Derived from activity on Synapse's clock (online 60 s, unavailable 5 min), streamed in `/sync` to the people who share a room — the reader themself included — and told to peers as `m.presence`: a server arriving late is handed who is there, a peer that goes quiet is repeated at 25 min and forgotten at 30 |
+| Presence | Derived from activity on Synapse's clock (online 60 s, unavailable 5 min), streamed in `/sync` to the people who share a room — the reader themself included — and told to peers as `m.presence`: a server arriving late is handed who is there, a peer that goes quiet is repeated at 25 min and forgotten at 30. A `presence` section of a filter is accepted and ignored: nobody can ask for less of it yet |
 | Reads and receipts | Keyed by room, user, type **and thread**; `/read-markers`, fully-read markers |
+| Typing | `PUT /typing` both ways, and the indicator ends on its own: a sweep writes the lapse and wakes the open long-polls, so a name does not sit "typing" until the client reloads |
 | Notifications | Specification default push rules, overrides and conditions, pushers, real `notify` requests with retries and a worker per gateway |
 | Encryption plumbing | `/keys/upload·query·claim`, one-time and fallback keys, cross-signing with self-signature checks, server-side key backup, `/send-to-device`, device-list announcements |
 | Federation | Signed `X-Matrix` both ways, per-destination queues with backoff, joins/leaves/knocks, state v1/v2/v3, key sharing, federated media, server keys with rotation |
 | Calls (MatrixRTC) | LiveKit behind three flags: MSC4143/MSC4195 tokens, slot naming that matches the SFU, a reconciler that cannot seat someone twice, MSC4140 delayed events |
 | Media | Upload, download, thumbnails, remote media through the local server, bytes on the filesystem under `-media-path`, streaming both ways |
+| URL previews | A page's Open Graph — or `oEmbed`, mapped as Synapse maps it — answered from the page itself, its picture re-hosted here, `cache_age` as its lifetime. **Off until `-url-previews`**, and then only for a signed-in caller: non-public addresses are refused at the dial (CGNAT and unique-local included), and a consent wall or an error page yields no card |
 | Operators | `add-user · remove-user · users · set-admin · import-synapse · media-unspool`, a readable federation queue, a legacy-usage ledger, start-time repairs |
 | Migration from Synapse | `lattice import-synapse` carries accounts, passwords, devices, keys, cross-signing, account data, SSSS, key backup, push rules, pushers, filters, live sessions, rooms, media and history — built and measured, not yet certified ([docs/MIGRATE.md](docs/MIGRATE.md)) |
 
@@ -109,7 +109,6 @@ Measured on `main`, 2026-12-12.
 
 | Domain | Word |
 | --- | --- |
-| Presence | Only the filters: a `presence` section of a filter is accepted and ignored, so a client cannot ask for less of it |
 | Application services | Absent, so **no bridges** |
 | OIDC / SSO | Absent. Passwords and tokens only |
 | 3PIDs and email | Absent: no verification, no password reset by email |
@@ -117,7 +116,6 @@ Measured on `main`, 2026-12-12.
 | Threads | Relations, per-thread counts and thread receipts work; MSC3856 bundling and thread pagination do not |
 | Ignored users | Not honoured where history is read: `/messages`, `/context`, `/search` and `/relations` still show what an ignored person wrote |
 | Search | Substring, with correct AND-ing and paging; no stemming, no real ranking |
-| URL previews | **off by default**, on with `-url-previews`, and only for a signed-in caller. A page's Open Graph (or `oEmbed`, mapped as Synapse maps it) answered from the page itself, its picture re-hosted here; non-public addresses are refused at the dial, and a consent wall or an error page yields no card. See [PLAN.md](docs/PLAN.md#media) |
 | Partial-state joins | `omit_members` is honoured when a peer asks; this server never asks, so a big room still pulls its whole member list |
 | Observability | Logs only. No metrics, no tracing, no HA |
 
