@@ -337,3 +337,21 @@ func mustSyncOnce(t *testing.T, server *Server, who *Session, since string) matr
 	}
 	return sync
 }
+
+// TestASyncTellsAPersonWhatTheyThemselvesAre is the dot next to your own name. The audience of the
+// presence section was built as "the other people in my rooms", which leaves out the one person
+// every client wants to paint: the reader. Synapse is not that narrow - its visibility rule asks
+// whether the observer and the observed share a room, and a person shares their rooms with
+// themselves - so under Synapse a client learned its own state from the sync stream and Element Web
+// coloured your own dot, while here it had nothing to colour it from.
+func TestASyncTellsAPersonWhatTheyThemselvesAre(t *testing.T) {
+	server := NewServer(t)
+	alice, _, _, _ := twoInARoom(t, server)
+
+	// A fresh sync is where a client learns who is who, and it has to include the one asking.
+	next := mustSeePresence(t, server, alice, alice.UserID, "online", "")
+
+	// Told once, like everybody else: your own activity is recorded on every sync, and a server that
+	// answered it every time would never let a long-poll wait - the client would ask again at once.
+	mustSeeNoPresence(t, server, alice, next)
+}

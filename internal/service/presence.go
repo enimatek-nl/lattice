@@ -438,10 +438,15 @@ func (s *Service) presenceEventsForSync(ctx context.Context, reader string, sinc
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}
-	if len(peers) == 0 {
+	// The reader is one of the people in these rooms. Leaving them out was the narrow reading of
+	// "who shares a room with me", and it costs the one dot a client most expects to paint: your
+	// own. Synapse's visibility rule compares shared rooms between observer and observed, and a
+	// person shares their rooms with themselves, so it answers this question about you too.
+	people := append([]string{reader}, peers...)
+	if len(people) == 0 {
 		return nil, nil
 	}
-	rows, err := s.db.PresenceRepo.ForUsers(peers)
+	rows, err := s.db.PresenceRepo.ForUsers(people)
 	if err != nil {
 		return nil, matrix.ErrInternal(err)
 	}

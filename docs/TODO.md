@@ -163,6 +163,17 @@ release tag goes in — and none of those are code.
       `PASS TestPresence` en `PASS TestPresenceSyncDifferentRooms`; de suites eindigden
       **csapi 92 groen / 0 rood / 2 overgeslagen van 94 gevraagde** en **fed 77 / 0 van 77**.
       Veldbewijs op `matrix.example.org` in dezelfde release (rij "Live" bovenaan).
+      Navraag dezelfde middag: de bolletjes van de andere server werkten, het **eigen** bolletje
+      van de operator kleurde niet. De publieksregel was "de andere mensen in mijn kamers"
+      (`CoResidents` somde `user_id <> ?`), terwijl Synapse' zichtbaarheidsregel de kamers van
+      waarnemer en waargenomene snijdt — en een persoon deelt zijn kamers met zichzelf. Een client
+      die zijn eigen stip wil schilderen had dus niets in zijn eigen sync om uit te schilderen. De
+      lezer staat nu zelf in de lijst; `TestASyncTellsAPersonWhatTheyThemselvesAre` was rood gezien
+      ("@alice never learned anything about @alice"). Wat wij over hem wisten was intussen juist en
+      aan de peers verteld (`announced = online`, `federated_ms` gevuld), dus dit was de enige
+      ontbrekende kant — en de overgang telt voor hem zoals voor iedereen: je eigen activiteit wordt
+      bij élke sync genoteerd, dus een repeat die elke ronde meegaat zou een long-poll nooit laten
+      wachten; de test eist daarom ook "de tweede sync zegt niets meer".
       Restant: `TestRemotePresence` (fed) — dat is PR-2 hieronder.
 * [x] **PR-2 — Presence over federation** — **live in 0.2.64** (gebouwd, getagd en uitgerold
       2026-12-12), naar aanleiding van de melding van een peer dat de bolletjes in een federated

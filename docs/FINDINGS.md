@@ -4659,3 +4659,23 @@ is a different sentence: `offline` is something their own server never said abou
   `sqlite3.Connection.backup` over a `mode=ro` connection is what produced the numbers above. Same
   lesson as the Synapse import, in the other direction - and it is why measurements that decide a
   fix get taken through the backup API.
+
+## De publiekslijst van een Presence vergeten jezelf (2026-12-12)
+
+The federation work went live and the operator reported the good half working - the people on the
+peer's server have dots now - and the missing half was themselves: "mijn bolletje is niet groen".
+
+* What we knew about them was right: `announced = "online"`, `federated_ms` filled, and the EDU for
+  it delivered. The word we give a peer was never the problem.
+* The problem was our own sync. `presenceEventsForSync` asks who shares a room with the reader and
+  `CoResidents` answers that with `user_id <> ?` - the natural reading of "the other people in my
+  rooms", and it drops the one person every client paints a dot for: the reader themself.
+* Synapse's rule is a room intersection, not a name comparison: `is_visible(observed, observer)`
+  returns true when `get_rooms_for_user(a) & get_rooms_for_user(b)` is non-empty - and a person shares
+  all of their rooms with themselves. So Synapse answers this question about you, and a client that
+  learned your own state from the sync stream under Synapse had nothing to learn it from here.
+* The reader is now the first name in the list. The test (`TestASyncTellsAPersonWhatTheyThemselvesAre`)
+  asks for two things: a fresh sync names you, and the next one says nothing more - because your own
+  activity is recorded on every sync, and a server that answered it every time would never let a
+  long-poll wait. Red before green: "@alice:test.server never learned anything about
+  @alice:test.server".
