@@ -80,7 +80,7 @@ Measured on `main`, 2026-12-10.
 | Flags | **43**, listed by `./lattice -h`, generated from the same table the server reads |
 | Specification | `/versions` answers **v1.0 → v1.11** plus 11 unstable flags; the MSC4143 and MSC4195 flags appear only when calling is configured |
 | Room versions | **1–12**, new rooms default to **11** — so derived event ids are hashed, verified, sent and read |
-| Own tests | **555 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
+| Own tests | **578 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
 | Upstream suite | Complement `e3fcff1`: client API **89 green / 15 red / 2 skipped of 106**, federation **77 green / 14 red of 91**, and no red outside a block list. `TestUrlPreview` joined the green side on 2026-12-11 with the previewer; the tally above predates it ([docs/COMPLEMENT.md](docs/COMPLEMENT.md)) |
 | Maturity | beta, invite-only — see the two lists above |
 
@@ -129,7 +129,7 @@ Five jobs run on every push, and each publishes its report on the run's page.
 
 | Job | Asks |
 | --- | --- |
-| `tests` | `go vet`, `gofmt -s`, `golangci-lint 2.15.0`, and 555 tests: unit, compat over real HTTP, and a two-server federation cluster |
+| `tests` | `go vet`, `gofmt -s`, `golangci-lint 2.15.0`, and 578 tests: unit, compat over real HTTP, and a two-server federation cluster |
 | `race` | The same suites under `-race` — the one bug class you cannot see by reading |
 | `fuzz` | Every fuzz target once, 20 s each (90 s weekly). Over 153 million inputs so far, three real bugs refused: an empty event id in `auth_events`, a peer's declared media type carrying a header line into our own response, and a sliding-sync page past the end of a shrinking list answering with a room nobody asked for |
 | `security` | `govulncheck`, `gitleaks`, `gosec` — see below |

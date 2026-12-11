@@ -26,7 +26,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.60` on `matrix.example.org`**, `NRestarts=0` — previews aan - one homeserver, since the
+| Live | **`Lattice/0.2.61` on `matrix.example.org`** (rolled out 2026-12-12) — previews aan, **presence live**: `m.presence` in every `/sync` for the people who share a room, derived from activity, `GET /presence/{userId}/status` behind a token - one homeserver, since the
  project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
  carries the three refusals the fuzz targets earned - an event citing an empty event id is refused
  rather than reaching its callers as a parent nobody can be asked about; a peer's declared media type
@@ -43,14 +43,10 @@ release tag goes in — and none of those are code.
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
  Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
  picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
-| `main` | **presence, unreleased**: `/sync` carries `m.presence` for the people who share a room —
- derived from activity (60 s online, 5 min unavailable, offline past that, Synapse's own intervals),
- announced on transitions only, a statement of one's own allowed to lower the answer and overtaken by
- the next piece of work, reads counted as nothing, a two-second sweep for what the clock changes, and
- `GET /presence/{userId}/status` needs a token (it answered `curl` before). Plus the anonymous-token
- fix on `/preview_url`. Findings: FINDINGS 2026-12-12 |
+| `main` | nothing unreleased — **v0.2.61** is that content: presence (above) and the anonymous-token
+ fix on `/preview_url` (SEC-5). Findings: FINDINGS 2026-12-12 |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
-| Own tests | **535**, 2 skipped on purpose (the MSC3023 expectations) |
+| Own tests | **578** (560 in `tests/`, 18 in `internal/`), 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; advisory run on `0baf1b0` (48770812341, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 77/0 of 77** — the two presence names came off the list and passed; block lists **14 + 14**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
 
@@ -353,7 +349,7 @@ release tag goes in — and none of those are code.
       signs, which is what separates "their claim ended" from "we never seated them". Only the
       reconcile pass reads it; an operator view of the seats per room is the next use.
 
-- **SEC-5** A preview is a fetch, so an anonymous preview was an open fetch: `/_matrix/media/v3/preview_url` answered without a token on v0.2.60, live for about half an hour. **Gefixt op main** (both spellings now 401 `M_MISSING_TOKEN`, pinned with a fetch-count of zero); the fix has to reach the live box, which is one release and one restart. Proof closed when `curl` without a header answers 401 on `matrix.example.org`. The interim alternative is one environment line: `LATTICE_URL_PREVIEWS` out, restart, previews off again.
+- [x] **SEC-5** A preview is a fetch, so an anonymous preview was an open fetch: `/_matrix/media/v3/preview_url` answered without a token on v0.2.60, live for about half an hour. **Live gefixt in v0.2.61** (2026-12-12): beide spellingen antwoorden 401 `M_MISSING_TOKEN` en het aantal uitgaande haals blijft nul voor een vrager zonder token — dat is de assertie, vastgelegd in `tests/compat/urlpreview_test.go`. Aanwezigheid van dezelfde klasse, nu ook dicht: `GET /presence/{userId}/status` antwoordde `curl` met `"presence":"online"` en onderscheidde bestaande accounts (200) van onbestaande (404); het is een `a.authenticated`-route, gepind in `tests/compat/presence_test.go`. De staande les: audit de ongeautoriseerde routes voordat iemand het vraagt.
 
 - **ME-8** v0.2.60 carries the three refusals fuzzing earned (an event citing an empty event id, a peer's media type that could carry a header line, a sliding-sync window starting past the end) **and** the URL previewer. Live with `-url-previews` on `matrix.example.org`; private addresses stay refused, so a link to something inside the house yields no card by design. Proof still owed: `TestUrlPreviewCantGet` if a refused source ever matters, and thumbnails of preview images.
 
