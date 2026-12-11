@@ -57,6 +57,10 @@ type Presence struct {
 	// moment, so a lapse would look like no transition at all and the dot would never go out.
 	// Empty means nobody was ever told anything.
 	Announced string `json:"announced"`
+	// FederatedMS is when another server was last told about this account. Presence is ephemeral
+	// and a peer forgets what it was heard after half an hour of silence, so an account that stays
+	// online has to be repeated; this is the only record of when it last was.
+	FederatedMS int64 `json:"federated_ms"`
 
 	gorm.Model
 }
@@ -73,6 +77,15 @@ type PresenceRepo interface {
 	// message that went with it. It is the only place presence changes are remembered, which is
 	// what lets the next sync tell news from a rerun.
 	Announce(userID, state, statusMsg string, pos, nowMS int64) error
+	// ApplyRemote stores the sentence another server said about one of its own accounts, and says
+	// whether that moved the answer. A foreign row is not derived from anything here: it is their
+	// server's word, kept until a newer word or silence replaces it.
+	ApplyRemote(userID, state, statusMsg string, lastActiveMS, pos, nowMS int64) (moved bool, err error)
+	// MarkFederated notes that the other servers were told about these accounts at nowMS.
+	MarkFederated(userIDs []string, nowMS int64) error
+	// StaleFederations lists accounts announced online whose last word to peers is from before
+	// beforeMS, oldest first and at most limit of them: the accounts a peer is about to forget.
+	StaleFederations(beforeMS int64, limit int) ([]*Presence, error)
 	// ForUsers lists the rows of the given accounts. An account nobody has seen has no row,
 	// which is the same answer as "offline" and cheaper than a row per account.
 	ForUsers(userIDs []string) ([]*Presence, error)
@@ -157,5 +170,52 @@ func (r *PresenceRepoImpl) Candidates(limit int) ([]*Presence, error) {
 	}
 	var rows []*Presence
 	err := r.db.Order("changed_ms asc").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
+// ApplyRemote implements [PresenceRepo].
+func (r *PresenceRepoImpl) ApplyRemote(userID, state, statusMsg string, lastActiveMS, pos, nowMS int64) (bool, error) {
+	previous, err := r.Get(userID)
+	// A row that does not exist yet has never been told to anybody, so any sentence about it is a
+	// move. "Moved" is asked of what was announced and not of the timestamps: the peer's clock is
+	// theirs, and the only thing this server's clients care about is whether the word changed.
+	moved := IsNotFound(err) || previous.Announced != state
+	record := &Presence{
+		UserID: userID, Declared: state, StatusMsg: statusMsg,
+		LastActiveMS: lastActiveMS, Announced: state, SentTS: nowMS,
+		StreamPos: pos, ChangedMS: nowMS, CurrentlyActive: state == "online",
+	}
+	err = r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "user_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"presence":         state,
+			"status_msg":       statusMsg,
+			"last_active_ms":   lastActiveMS,
+			"announced":        state,
+			"sent_ts":          nowMS,
+			"stream_pos":       pos,
+			"changed_ms":       nowMS,
+			"currently_active": state == "online",
+		}),
+	}).Create(record).Error
+	return moved, err
+}
+
+// MarkFederated implements [PresenceRepo].
+func (r *PresenceRepoImpl) MarkFederated(userIDs []string, nowMS int64) error {
+	if len(userIDs) == 0 {
+		return nil
+	}
+	return r.db.Model(&Presence{}).Where("user_id IN ?", userIDs).Update("federated_ms", nowMS).Error
+}
+
+// StaleFederations implements [PresenceRepo].
+func (r *PresenceRepoImpl) StaleFederations(beforeMS int64, limit int) ([]*Presence, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows []*Presence
+	err := r.db.Where("announced = ? AND federated_ms <= ?", "online", beforeMS).
+		Order("federated_ms asc").Limit(limit).Find(&rows).Error
 	return rows, err
 }

@@ -131,10 +131,18 @@ sides of its own moment looks like no change at all, and the dot would never go 
 every `PresenceExpiryPeriod` writes the transitions the clock creates, so leaving a room
 unanswered is something a client is told about without being asked.
 
+**Built since, over federation.** Presence is told, never asked: a transition or a statement of a
+local account travels as an `m.presence` `push` EDU to every server that has a joined user in a room
+with it, and a server that has just arrived in a room is handed who is already there — without that
+handover a person who was online before the join has nothing left to announce and reads offline on
+that server until they happen to do something. A peer still holding somebody online is repeated every
+25 minutes and forgotten after 30 (Synapse's `FEDERATION_PING_INTERVAL` and `FEDERATION_TIMEOUT`),
+what arrives is stored as *their* sentence and never repeated onward, and it is refused unless the
+speaker's domain is the account's own.
+
 **Next.** The remaining `TestSync` deviations (state events arriving where the filter says
 they should not) and `TestSyncTimelineGap`; presence filters (a filter's `presence` section
-is accepted and ignored), and presence over federation (TODO PR-1) so a peer's people are
-not permanently grey here.
+is accepted and ignored).
 
 **Later.** The stable sliding-sync path (`/sync` with `pos`) once the clients in this
 deployment ask for it — tracked as ledger row L6, because until they do, dropping `/v4`

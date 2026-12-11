@@ -433,11 +433,7 @@ func (s *Service) applyEDU(ctx context.Context, peer string, edu matrix.Object) 
 	case "m.signing_key_update":
 		return s.applySigningKeyEDU(peer, content)
 	case "m.presence":
-		// Lattice keeps presence local. Accepting the message and doing nothing is the
-		// correct answer for an EDU whose semantics this server does not implement; a
-		// peer is not told it is unsupported, because the specification has no way to
-		// say so and a peer that is told tends to keep asking.
-		return nil
+		return s.applyPresenceEDU(peer, content)
 	default:
 		return fmt.Errorf("this server does not know the ephemeral message type %q", federation.EDUType(edu))
 	}

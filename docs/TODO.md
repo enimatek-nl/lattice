@@ -43,10 +43,13 @@ release tag goes in — and none of those are code.
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
  Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
  picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
-| `main` | **one commit unreleased**: the fuzz invariant that went red on a docs-only commit is fixed —
- a refusal quoting a client's own list name (`%!`) is not a formatting accident, and the helper now
- recognises Go's residue instead of a percent sign, pinned by `TestARefusalNamesTheListTheClientChose`
- plus the kept corpus input. Findings: FINDINGS 2026-12-12 (drie entries) |
+| `main` | **unreleased, two things**: (1) the fuzz invariant that went red on a docs-only commit —
+ a refusal quoting a client's own list name (`%!`) is not a formatting accident, pinned by
+ `TestARefusalNamesTheListTheClientChose`; (2) **PR-2, presence over federation** — transitions and
+ statements go out as `push` EDUs to the servers sharing a room, a server arriving in a room is told
+ who is already there, a peer is repeated at 25 min and forgotten at 30, and an incoming statement is
+ refused unless the speaker owns the account. `TestRemotePresence` came off the fed block list for
+ the run that proves it. Findings: FINDINGS 2026-12-12 (vier entries) |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **578** (560 in `tests/`, 18 in `internal/`), 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; advisory run on `0baf1b0` (48770812341, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 77/0 of 77** — the two presence names came off the list and passed; block lists **14 + 14**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
@@ -163,10 +166,22 @@ release tag goes in — and none of those are code.
       **csapi 92 groen / 0 rood / 2 overgeslagen van 94 gevraagde** en **fed 77 / 0 van 77**.
       Veldbewijs op `matrix.example.org` in dezelfde release (rij "Live" bovenaan).
       Restant: `TestRemotePresence` (fed) — dat is PR-2 hieronder.
-* [ ] **PR-2 — Presence over federation:** `m.presence` wordt nu naar geen enkele peer gestuurd en
-      een inkomende wordt geaccepteerd en weggegooid (`fedrecv.go`), dus dit huis is voor elke
-      peer permanent afwezig en ziet elke peer afwezig — `TestRemotePresence` (fed) is daar de
-      naam van. Synapse doet dit standaard en heeft er een plafond van 25 EDUs per verzoek op.
+* [x] **PR-2 — Presence over federation** — **gebouwd op main** (2026-12-12), naar aanleiding
+      van de melding van een peer dat de bolletjes in een federated kamer niet werkten. Klopte:
+      `m.presence` werd aangenomen en weggegooid en nooit outward gestuurd.
+      Nu: een overgang of een uitspraak gaat als `push`-EDU naar elke server die een kamer deelt
+      (`get_interested_remotes`-regel van Synapse), een server die een kamer **binnenkomt** krijgt
+      meteen wie er al is — anders heeft een persoon die al online was niets meer te melden en
+      blijft daar grijs tot hij iets doet —, een peer die 25 min niets herhaalt krijgt de herhaling
+      en een verhaal dat 30 min zwijgt is hier voorbij (`FEDERATION_PING_INTERVAL` /
+      `FEDERATION_TIMEOUT`, gemeten in Synapse' eigen handler), en inkomend geldt: alleen de server
+      van het account zelf spreekt, een staat is een van de drie, en één EDU zegt maximaal 250
+      dingen (Synapse stuurt er 50 per EDU; een peer die met tienduizend beweringen aankomt
+      schrijft hier niets). Buitenland rijen worden lokaal beëindigd en **nooit** doorgezonden —
+      dit server heeft ze niet gezien.
+      Bewijs: `tests/federation/presence_test.go` — vier tests, overgang én uitspraak die de grens
+      overgaan, de laat-erbij-komende server, de vervalsing die wordt geweigerd (andermans account,
+      ons eigen account, een onbekende staat) en de stilte die een antwoord beëindigt.
       *Proof:* die naam groen, plus dat een peer met één verzoek meer dan 25 wijzigingen niet
       ons hele uitzendpad volpropt.
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
@@ -572,9 +587,9 @@ Not work. Stated so a person hitting it reads a sentence instead of a 404.
 * **Application services** — so no bridges, in any form.
 * **OIDC / next-auth, SSO, external identity providers.**
 * **3PIDs** — email, phone, identity server, password reset by email.
-* **Presence to other servers** — nothing is sent, an incoming `m.presence` is dropped, and a
-  hand-made `PUT /presence` is the only thing that travels today, which it does not. Wanted, as
-  PR-2 above; not carried yet, stated so a person reads a sentence instead of a grey dot.
+* **Presence asked for** — presence is told, never polled: there is no federation query for it, so a
+  server that joins late is handed what is known and a server that says nothing expires. A filter
+  section for presence is still accepted and ignored (PR-3).
 * **Legacy calling**: the `/sfu/get` flow, pre-MatrixRTC 1:1 `m.call.*` state, and
   `LIVEKIT_FULL_ACCESS_HOMESERVERS`.
 

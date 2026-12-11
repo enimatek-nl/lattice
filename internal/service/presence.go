@@ -36,6 +36,20 @@ const (
 	// server with a few hundred clients syncing every thirty seconds would spend its writes
 	// on nothing else.
 	presenceWriteGranularity = 30_000
+	// presenceFederationPing and presenceFederationTimeout are Synapse's
+	// FEDERATION_PING_INTERVAL and FEDERATION_TIMEOUT, measured in its presence handler: a peer
+	// forgets what it was told after thirty minutes of silence, so an account that stays online is
+	// repeated every twenty-five minutes. Without the repeat, a person who has been talking for an
+	// hour goes grey on every other server in the room.
+	presenceFederationPing    = 25 * 60_000
+	presenceFederationTimeout = 30 * 60_000
+	// presencePushCap bounds how much one incoming m.presence EDU is allowed to say. Synapse caps
+	// what it *sends* at fifty states per EDU; a server is not obliged to believe a peer that
+	// arrives with ten thousand statements in one transaction.
+	presencePushCap = 250
+	// presenceStatesPerEDU is how many accounts one outgoing EDU speaks for - Synapse's
+	// MAX_PRESENCE_STATES_PER_EDU.
+	presenceStatesPerEDU = 50
 	// PresenceExpiryPeriod is how often the sweep looks for answers that time has changed -
 	// somebody who stopped talking and is now, on the clock, unavailable rather than online.
 	// Two seconds because a client long polls for thirty and a dot that is wrong for thirty
@@ -57,6 +71,34 @@ const (
 //     it is not older than the activity: somebody who chose "unavailable" and then kept typing is
 //     typing, and a value left in the row from last week says nothing about tonight. That second
 //     half is what stopped one account of a household reading as away forever.
+//
+// holdsThisAccount reports whether this server is the one that speaks for the account. It decides
+// which of the two ways of answering applies: an account of this server is measured here, an
+// account of another server is only ever reported by its own server.
+func (s *Service) holdsThisAccount(userID string) bool {
+	return matrix.DomainOf(userID) == s.serverName
+}
+
+// answerAt is the answer about an account at a moment, asked the right way for whose account it is.
+//
+// An account of this server is measured here from activity. An account of another server is *not*:
+// this server has no way to see what that person is doing, so the answer is the sentence their
+// server sent, kept whole until either a newer sentence arrives or thirty minutes pass in silence -
+// the point at which the peer has stopped repeating it and has probably stopped knowing. Deriving a
+// foreign account from its own activity would invent an answer nobody gave.
+func (s *Service) answerAt(record *persist.Presence, atMS int64) (state string, currentlyActive bool) {
+	if record == nil {
+		return "offline", false
+	}
+	if s.holdsThisAccount(record.UserID) {
+		return presenceAt(record, atMS)
+	}
+	if record.Announced == "" || (record.ChangedMS > 0 && atMS-record.ChangedMS > presenceFederationTimeout) {
+		return "offline", false
+	}
+	return record.Announced, record.Announced == "online" && record.CurrentlyActive
+}
+
 func presenceAt(record *persist.Presence, atMS int64) (state string, currentlyActive bool) {
 	state = "offline"
 	if record == nil {
@@ -112,7 +154,8 @@ func (s *Service) Presence(ctx context.Context, targetUserID, requester string) 
 			return nil, matrix.ErrInternal(err)
 		}
 	}
-	return PresenceAnswer(record, s.NowMS()), nil
+	state, currentlyActive := s.answerAt(record, s.NowMS())
+	return presenceObject(record, state, currentlyActive, s.NowMS()), nil
 }
 
 // PresenceAnswer builds the body of `GET /presence/{userId}/status` from what is stored, at the
@@ -123,6 +166,13 @@ func PresenceAnswer(record *persist.Presence, nowMS int64) matrix.Object {
 	// endpoint says about it, and the two have to agree or a client sees a dot in the room list and
 	// a different word when it asks.
 	state, currentlyActive := presenceAt(record, nowMS)
+	return presenceObject(record, state, currentlyActive, nowMS)
+}
+
+// presenceObject renders an answer that has already been decided. Split from the deciding so that
+// [Service.answerAt] - which knows that a foreign account's answer is not measured here - can render
+// through the same rules as the local one.
+func presenceObject(record *persist.Presence, state string, currentlyActive bool, nowMS int64) matrix.Object {
 	out := matrix.Object{
 		"presence":         state,
 		"currently_active": currentlyActive,
@@ -198,11 +248,16 @@ func (s *Service) presenceStatedInForce(userID string) bool {
 // and says it is online has added nothing to the state, but the moment it says so is the moment its
 // status message and its dot become something the room is allowed to see.
 func (s *Service) announcePresenceNow(record *persist.Presence) {
-	answer, _ := presenceAt(record, s.NowMS())
-	if err := s.db.PresenceRepo.Announce(record.UserID, string(answer), record.StatusMsg,
+	answer, _ := s.answerAt(record, s.NowMS())
+	if err := s.db.PresenceRepo.Announce(record.UserID, answer, record.StatusMsg,
 		int64(s.nextStreamPos()), s.NowMS()); err != nil {
 		log.Printf("presence: could not announce the answer for %s: %v", record.UserID, err)
+		return
 	}
+	// The rooms of an account span servers, and the people in them are in it too. Told locally is
+	// half of it; a server that shares the room is told the same sentence, in the shape every other
+	// homeserver speaks.
+	s.federatePresence(record.UserID)
 }
 
 // announcePresence tells the people who share a room with this account when the answer about it
@@ -221,8 +276,8 @@ func (s *Service) announcePresence(userID string) {
 		}
 		return
 	}
-	current, _ := presenceAt(record, s.NowMS())
-	if string(current) == record.Announced {
+	current, _ := s.answerAt(record, s.NowMS())
+	if current == record.Announced {
 		return
 	}
 	s.announcePresenceNow(record)
@@ -312,29 +367,48 @@ func (s *Service) ExpirePresence(ctx context.Context) int {
 	}
 	now := s.NowMS()
 	announced := 0
+	repeated := 0
 	for _, row := range rows {
 		if row.UserID == "" {
 			continue
 		}
-		if matrix.DomainOf(row.UserID) != s.serverName {
-			// Somebody else's account. Their server owns the sentence "they just went quiet";
-			// repeating an answer this server cannot verify, under its own name, is how a
-			// homeserver starts inventing presence. Whatever is stored for them stays stored.
+		// Foreign accounts are swept too, and what the sweep does for them is the one thing their
+		// silence decides here: thirty minutes without a word from their own server ends the answer,
+		// locally. Nothing of theirs is ever sent onward under this server's name.
+		// (the domain choice is made inside [Service.answerAt])
+		answer, _ := s.answerAt(row, now)
+		if answer == row.Announced {
 			continue
 		}
-		answer, _ := presenceAt(row, now)
-		if string(answer) == row.Announced {
-			continue
-		}
-		if err := s.db.PresenceRepo.Announce(row.UserID, string(answer), row.StatusMsg,
+		if err := s.db.PresenceRepo.Announce(row.UserID, answer, row.StatusMsg,
 			int64(s.nextStreamPos()), now); err != nil {
 			log.Printf("presence: could not announce that %s is %s: %v", row.UserID, answer, err)
 			continue
 		}
 		announced++
+		if s.holdsThisAccount(row.UserID) {
+			// The same sentence, one hop further. A foreign row is never repeated outward: this
+			// server did not witness it and would be passing on a rumour as its own.
+			s.federatePresence(row.UserID)
+		}
+	}
+	// A peer forgets what it was told about an online account after thirty minutes. Without a
+	// repeat, the person who has been typing for an hour goes grey in every room that spans a
+	// server - the exact complaint that made this feature worth building twice.
+	if due, err := s.db.PresenceRepo.StaleFederations(now-presenceFederationPing, presenceSweepBatch); err == nil {
+		for _, row := range due {
+			if !s.holdsThisAccount(row.UserID) {
+				continue
+			}
+			s.federatePresence(row.UserID)
+			repeated++
+		}
 	}
 	if announced > 0 {
 		s.Notify()
+	}
+	if repeated > 0 {
+		log.Printf("presence: %d online account(s) repeated to the servers that share their rooms", repeated)
 	}
 	return announced
 }
@@ -381,10 +455,13 @@ func (s *Service) presenceEventsForSync(ctx context.Context, reader string, sinc
 		if ignored[row.UserID] {
 			continue
 		}
-		_, currentlyActive := presenceAt(row, now)
-		state := row.Announced
-		if state == "" {
-			state, _ = presenceAt(row, now)
+		state, currentlyActive := s.answerAt(row, now)
+		if row.Announced != "" {
+			// What the room is told is what was announced, so two syncs never carry two different
+			// words for one moment. A row nobody has ever been told about - an imported account, an
+			// account that has not moved since this server learned to stream presence - reports the
+			// answer as of now.
+			state = row.Announced
 		}
 		content := matrix.Object{
 			"user_id":          row.UserID,
@@ -456,6 +533,209 @@ func announcePresenceJoinOf(tx *gorm.DB, roomID, joiner string, pos uint64, nowM
 		if err := presences.Announce(member.UserID, string(memberAnswer), row.StatusMsg, int64(pos), nowMS); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// federatePresence tells every server that shares a room with this account what the answer about it
+// is, in the `push` shape Synapse, Element and asaroton all read.
+//
+// It is called where the answer was just recorded, and by the sweep for the accounts a peer is about
+// to forget. The audience is the room list rather than the contact list: presence travels to the
+// servers that have a joined user in a room with this account, which is the specification's rule and
+// Synapse's (`get_interested_remotes`), and it is why a person on another server reads offline in a
+// room nobody shares.
+//
+// Nothing is sent for an account of another server, and nothing is ever asked for: presence is told,
+// not polled.
+func (s *Service) federatePresence(userID string) {
+	if !s.outboxWanted() || !s.holdsThisAccount(userID) {
+		return
+	}
+	record, err := s.db.PresenceRepo.Get(userID)
+	if err != nil || record.Announced == "" {
+		return
+	}
+	destinations, err := s.destinationsOfUserRooms(userID)
+	if err != nil || len(destinations) == 0 {
+		return
+	}
+	s.queueEDUForDestinations(destinations, "m.presence", "presence:"+userID,
+		matrix.Object{"push": matrix.Array{presencePushEntry(record, s.NowMS())}})
+	if err := s.db.PresenceRepo.MarkFederated([]string{userID}, s.NowMS()); err != nil {
+		log.Printf("presence: could not note that %s was told to the peers: %v", userID, err)
+	}
+}
+
+// pushPresenceToPeers tells the servers of a room who of this server's people is there right now.
+//
+// This is what a server that has just arrived in a room is owed, and the reason it is not enough to
+// send presence on a change: a person who was already online when the new server joined has nothing
+// left to announce, and would sit grey on that server until they happened to do something. It rides
+// the same moment as MSC4354's sticky-event push for the same reason - a join is when two sets of
+// people stop being strangers - and it says nothing about accounts that are already offline.
+func (s *Service) pushPresenceToPeers(ctx context.Context, roomID string) {
+	if !s.outboxWanted() {
+		return
+	}
+	destinations, err := s.destinationsOfRoom(ctx, roomID)
+	if err != nil || len(destinations) == 0 {
+		return
+	}
+	members, err := s.db.MembershipRepo.Members(roomID, matrix.MembershipJoin)
+	if err != nil {
+		return
+	}
+	now := s.NowMS()
+	var entries matrix.Array
+	for _, member := range members {
+		if !s.holdsThisAccount(member.UserID) {
+			continue
+		}
+		record, err := s.db.PresenceRepo.Get(member.UserID)
+		if err != nil {
+			continue
+		}
+		answer, _ := s.answerAt(record, now)
+		if answer == "offline" {
+			continue
+		}
+		entries = append(entries, presencePushEntry(record, now))
+		if len(entries) == presenceStatesPerEDU {
+			s.queueEDUForDestinations(destinations, "m.presence", "", matrix.Object{"push": entries})
+			entries = matrix.Array{}
+		}
+	}
+	if len(entries) > 0 {
+		// One de-duplication key for the whole room: a join that is delivered twice says the same
+		// thing twice, and an individual key per account would let a queue fill with statements a
+		// peer has already been given.
+		s.queueEDUForDestinations(destinations, "m.presence", "room-presence:"+roomID, matrix.Object{"push": entries})
+	}
+	if len(members) > 0 {
+		// The accounts this server just told are not due for a repeat for a full interval.
+		var told []string
+		for _, member := range members {
+			if s.holdsThisAccount(member.UserID) {
+				told = append(told, member.UserID)
+			}
+		}
+		if err := s.db.PresenceRepo.MarkFederated(told, now); err != nil {
+			log.Printf("presence: could not note the room's presence push: %v", err)
+		}
+	}
+}
+
+// presencePushEntry renders an account the way the EDU wants it: the state, how long ago the person
+// was last seen (an age, so a peer's clock stays its own), and what they said about it.
+func presencePushEntry(record *persist.Presence, nowMS int64) matrix.Object {
+	entry := matrix.Object{
+		"user_id":          record.UserID,
+		"presence":         record.Announced,
+		"currently_active": record.Announced == "online",
+	}
+	if record.LastActiveMS > 0 && nowMS >= record.LastActiveMS {
+		entry["last_active_ago"] = nowMS - record.LastActiveMS
+	}
+	if record.StatusMsg != "" {
+		entry["status_msg"] = record.StatusMsg
+	}
+	return entry
+}
+
+// destinationsOfUserRooms lists every server that has a joined user in a room with this account,
+// this server excluded. It is a union because a person's presence is one statement, and the servers
+// of their rooms are the people who are allowed to hear it.
+func (s *Service) destinationsOfUserRooms(userID string) ([]string, error) {
+	rooms, err := s.db.MembershipRepo.RoomsFor(userID, matrix.MembershipJoin)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, roomID := range rooms {
+		destinations, err := s.destinationsOfRoom(context.Background(), roomID)
+		if err != nil {
+			continue
+		}
+		for _, destination := range destinations {
+			if seen[destination] {
+				continue
+			}
+			seen[destination] = true
+			out = append(out, destination)
+		}
+	}
+	return out, nil
+}
+
+// applyPresenceEDU accepts what another server says about its own accounts.
+//
+// Three things are checked and each is refused with a line rather than an error, because an EDU is
+// not a request and a peer has no way to be told "unsupported": the account has to belong to the
+// server that sent it (a server speaking for another server's users is the forgery this message
+// makes possible), the state has to be one of the three, and the number of statements in one EDU is
+// bounded so that one transaction from a peer cannot become ten thousand writes here.
+//
+// What is accepted is stored as their sentence - see [Service.answerAt] - and told to the people
+// who share a room with that account when it moved the answer.
+func (s *Service) applyPresenceEDU(peer string, content matrix.Object) error {
+	raw, ok := content["push"].([]any)
+	if !ok {
+		// Nothing to do. An EDU with no push says nothing, and saying nothing is not an error.
+		return nil
+	}
+	now := s.NowMS()
+	moved := 0
+	for i, item := range raw {
+		if i >= presencePushCap {
+			log.Printf("presence: %s sent %d statements in one message; the rest of it is ignored", peer, len(raw))
+			break
+		}
+		push, ok := item.(matrix.Object)
+		if !ok {
+			continue
+		}
+		userID, _ := push["user_id"].(string)
+		state, _ := push["presence"].(string)
+		if userID == "" {
+			continue
+		}
+		if matrix.DomainOf(userID) != peer {
+			log.Printf("presence: refused the claim that %s is %s: %s speaks for %s, not for %s",
+				userID, state, matrix.LogSafe(peer), matrix.LogSafe(matrix.DomainOf(userID)), matrix.LogSafe(peer))
+			continue
+		}
+		switch state {
+		case "online", "unavailable", "offline":
+		default:
+			log.Printf("presence: %s called %s %q, which is not one of the three states",
+				matrix.LogSafe(peer), matrix.LogSafe(userID), matrix.LogSafe(state))
+			continue
+		}
+		// The age is the peer's, taken as told - up to a day. A larger number is not "a long time
+		// ago", it is a server that has lost the moment, and inventing one would show a client a
+		// precision that no one holds. With no usable age the row keeps none, and the state stands:
+		// for a foreign account it is the word that matters, not the timestamp.
+		lastActive := int64(0)
+		if ago, ok := numberFieldOK(push, "last_active_ago"); ok && ago >= 0 && ago <= 24*60*60_000 && ago <= now {
+			lastActive = now - ago
+		}
+		statusMsg, _ := push["status_msg"].(string)
+		changed, err := s.db.PresenceRepo.ApplyRemote(userID, state, statusMsg, lastActive,
+			int64(s.nextStreamPos()), now)
+		if err != nil {
+			log.Printf("presence: could not store what %s said about %s: %v", matrix.LogSafe(peer), matrix.LogSafe(userID), err)
+			continue
+		}
+		if changed {
+			moved++
+		}
+	}
+	if moved > 0 {
+		// Written first, woken second: a long poll that wakes before the row lands reads nothing and
+		// goes back to sleep for the length of its timeout.
+		s.Notify()
 	}
 	return nil
 }

@@ -33,8 +33,8 @@ This does **not** mean:
   signatures, so an account can present keys it did not sign.
 - It has no application services (so no bridges), no OIDC/SSO, no 3PIDs or email, no
   high-availability mode, no `/metrics`, and its backup-and-restore procedure has never been rehearsed.
-- Presence is local: the dots in a room work, and nothing is sent to or accepted from another
-  server, so people on a peer read offline here and the other way round.
+- Presence filters are accepted and ignored, and there is no presence *query*: presence is told, so a
+  server that joins a room late is handed what is known rather than asking for it.
 
 ## Requirements
 
@@ -108,7 +108,7 @@ Measured on `main`, 2026-12-10.
 
 | Domain | Word |
 | --- | --- |
-| Presence | Local only: derived from activity and streamed inside `/sync`; not federated, and filter sections for it are accepted and ignored |
+| Presence | Derived from activity, streamed inside `/sync`, and federated (`push` EDUs, join handover, 25-minute repeat). Filter sections for it are accepted and ignored |
 | Application services | Absent, so **no bridges** |
 | OIDC / SSO | Absent. Passwords and tokens only |
 | 3PIDs and email | Absent: no verification, no password reset by email |

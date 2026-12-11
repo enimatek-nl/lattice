@@ -4585,3 +4585,50 @@ Worth keeping beside this: the lane was red on `d6fb8fe`, a commit with no code 
 every push means a target can find something on a day nothing changed — which is the point of running
 it, and the reason a found input is only trusted once it is minimised, replayed and pinned by an
 ordinary test.
+
+## "The dots do not work in rooms that are not yours" (2026-12-12)
+
+Reported by the operator, diagnosed by the maker of the peer server, and correct in every part:
+`m.presence` was accepted and dropped (`fedrecv.go`), and nothing was ever sent. Local rooms lit up
+because everyone in them is this server's own; a room whose people live elsewhere could only ever
+answer *offline*, in both directions. The queue named it (PR-2) — what follows is what measuring the
+reference implementation added to the idea.
+
+Measured in Synapse's `handlers/presence.py` and `federation/sender/`:
+
+| what | value | where |
+| --- | --- | --- |
+| a peer is reminded of an online account after | 25 min | `FEDERATION_PING_INTERVAL` |
+| a remote account is forgotten after silence of | 30 min | `FEDERATION_TIMEOUT` |
+| states per outgoing EDU | 50 | `MAX_PRESENCE_STATES_PER_EDU` |
+| inbound shape | `{"push": [{user_id, presence, last_active_ago, status_msg, currently_active}]}` | `incoming_presence` |
+| whose accounts a server may speak of | its own only, by domain of `user_id` | `incoming_presence` |
+| audience | every server with a joined user in any room of the account | `get_interested_remotes` |
+
+Two gaps the peer's author found in *his* server are the two that a change-only rule always leaves,
+and they are the reason this is not one function:
+
+* **The late joiner.** Presence was sent when it changed, so a person online before a server arrived
+  in the room was never mentioned to it — that server held them offline until the next change. Fixed
+  on both sides now: whoever enters a room is handed the current non-offline answers of the local
+  accounts in it. It rides the same moment as MSC4354's sticky-event push, for the same reason: a join
+  is when two sets of people stop being strangers.
+* **The one who stays online.** A transition-only server goes silent about a person who does not
+  change, and a peer that forgets after 30 minutes therefore greys out an active person every half
+  hour. Hence the 25-minute repeat, driven by `federated_ms` on the row rather than by a new local
+  announcement — a repeat is not a change and must not wake the room or bump the stream.
+
+The rest is the shape of the trust:
+
+* An incoming statement is stored as *their* sentence (`announced`, `changed_ms`) and answered from
+  that, never re-derived from activity: this server cannot see what another server's person is doing,
+  so deriving an answer would be inventing one. What the sweep decides for a foreign row is the one
+  thing their silence settles here — 30 minutes without a word ends it, locally.
+* **Nothing foreign is repeated onward.** A server forwarding presence it did not witness turns a
+  rumour into a statement under its own name; the sweep and the join push both filter on the account's
+  domain, and a test asserts the queue stays empty for a statement received from elsewhere.
+* One EDU is bounded (`presencePushCap` = 250, five times what Synapse ever sends), because "accept
+  what a peer says" without a bound is a write-amplification door: one transaction, ten thousand rows.
+* `last_active_ago` is taken as told up to one day. A peer that claims five years is not saying "long
+  ago", it has lost the moment — so no age is stored, and the state stands. For a foreign account the
+  word is the fact; the timestamp never was.

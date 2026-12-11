@@ -707,6 +707,9 @@ func (s *Service) storeIncomingPDU(ctx context.Context, pdu matrix.Object, event
 	}
 	if joined != "" {
 		s.announceDeviceListsOnJoin(ctx, roomID, joined)
+		// The same moment in the other direction: whoever is here already has no change left to
+		// announce, so telling the arriving server is the only way they ever appear on it.
+		s.pushPresenceToPeers(ctx, roomID)
 	}
 	return nil
 }

@@ -231,6 +231,10 @@ func (s *Service) AppendEvent(ctx context.Context, draft *EventDraft) (*persist.
 			// this is the one sticky events exist for: somebody joining a room where a call is
 			// already running, and being shown an empty call.
 			s.pushStickyEventsToPeers(ctx, draft.RoomID)
+			// And the same for presence: whoever is already there when a server arrives has no
+			// change left to announce, so without this push they read offline on that server until
+			// they happen to do something.
+			s.pushPresenceToPeers(ctx, draft.RoomID)
 		} else if s.LiveKitEnabled() {
 			// MSC4195: a leave or a ban takes the person's LiveKit identities with it. Off this
 			// request, because an SFU that will not answer must not make a room's own state
