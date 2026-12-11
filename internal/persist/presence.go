@@ -83,9 +83,10 @@ type PresenceRepo interface {
 	ApplyRemote(userID, state, statusMsg string, lastActiveMS, pos, nowMS int64) (moved bool, err error)
 	// MarkFederated notes that the other servers were told about these accounts at nowMS.
 	MarkFederated(userIDs []string, nowMS int64) error
-	// StaleFederations lists accounts announced online whose last word to peers is from before
-	// beforeMS, oldest first and at most limit of them: the accounts a peer is about to forget.
-	StaleFederations(beforeMS int64, limit int) ([]*Presence, error)
+	// FederationsDue lists accounts whose answer is not "away is nowhere" - online or unavailable -
+	// and whose last word to peers is from before beforeMS, oldest first and at most limit of them:
+	// the accounts a peer is about to forget.
+	FederationsDue(beforeMS int64, limit int) ([]*Presence, error)
 	// ForUsers lists the rows of the given accounts. An account nobody has seen has no row,
 	// which is the same answer as "offline" and cheaper than a row per account.
 	ForUsers(userIDs []string) ([]*Presence, error)
@@ -209,13 +210,18 @@ func (r *PresenceRepoImpl) MarkFederated(userIDs []string, nowMS int64) error {
 	return r.db.Model(&Presence{}).Where("user_id IN ?", userIDs).Update("federated_ms", nowMS).Error
 }
 
-// StaleFederations implements [PresenceRepo].
-func (r *PresenceRepoImpl) StaleFederations(beforeMS int64, limit int) ([]*Presence, error) {
+// FederationsDue implements [PresenceRepo].
+//
+// Both "here" and "away" are repeated and only "offline" is left alone. That asymmetry is the
+// difference between a peer being right twice and being wrong in a way nobody notices: a peer that
+// stops hearing about an unavailable person sets them offline, and a client paints a dot that is
+// simply not what their own server said about them five minutes ago.
+func (r *PresenceRepoImpl) FederationsDue(beforeMS int64, limit int) ([]*Presence, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	var rows []*Presence
-	err := r.db.Where("announced = ? AND federated_ms <= ?", "online", beforeMS).
+	err := r.db.Where("announced IN (?, ?) AND federated_ms <= ?", "online", "unavailable", beforeMS).
 		Order("federated_ms asc").Limit(limit).Find(&rows).Error
 	return rows, err
 }

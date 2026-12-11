@@ -43,7 +43,7 @@ release tag goes in — and none of those are code.
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
  Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
  picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
-| `main` | nothing unreleased — **v0.2.62** is that content: presence over federation (above) and the
+| `main` | **v0.2.63 volgt**: herhaal ook een account dat "afwezig" zegt — de eerste versiefilterde alleen `online`, dus kieperde elke peer het eigen account van de operator na een halfuur om naar `offline`, een woord dat diens eigen server nooit zei. Synapse herhaalt alle staten behalve offline ("to ensure they don't timeout and set us to offline"), gemeten in `handlers/presence.py`; `FederationsDue` doet dat nu, en `TestAnAccountMarkedAwayIsRepeatedToo` was rood gezien met de oude query. Voor het restant: **v0.2.62** droeg presence over federation (hierboven) en de
  fuzz invariant that went red on a docs-only commit (a refusal quoting a client's own list name
  (`%!`) is not a formatting accident, pinned by `TestARefusalNamesTheListTheClientChose`).
  `TestRemotePresence` came off the fed block list for

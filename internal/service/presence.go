@@ -392,10 +392,12 @@ func (s *Service) ExpirePresence(ctx context.Context) int {
 			s.federatePresence(row.UserID)
 		}
 	}
-	// A peer forgets what it was told about an online account after thirty minutes. Without a
-	// repeat, the person who has been typing for an hour goes grey in every room that spans a
-	// server - the exact complaint that made this feature worth building twice.
-	if due, err := s.db.PresenceRepo.StaleFederations(now-presenceFederationPing, presenceSweepBatch); err == nil {
+	// A peer forgets what it was told after thirty minutes, so an account that does not change has
+	// to be said again: without the repeat the person typing away for an hour greys out in every
+	// room that spans a server, once per half hour, forever - and the same for somebody who is
+	// marked away, whose peers would otherwise quietly overwrite "away" with "offline". Synapse's
+	// own comment on this is "to ensure they don't timeout and set us to offline".
+	if due, err := s.db.PresenceRepo.FederationsDue(now-presenceFederationPing, presenceSweepBatch); err == nil {
 		for _, row := range due {
 			if !s.holdsThisAccount(row.UserID) {
 				continue

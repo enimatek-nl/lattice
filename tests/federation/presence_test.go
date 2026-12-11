@@ -267,3 +267,44 @@ func TestAnAccountThatStaysOnlineIsRepeated(t *testing.T) {
 		t.Errorf("the repeat arrived as %q, want online", foreign.Announced)
 	}
 }
+
+// TestAnAccountMarkedAwayIsRepeatedToo is the half the first version left out, and it was found by
+// reading the live server instead of the tests: the operator's own account sat "unavailable" and was
+// never repeated, so every peer that had been told about it flipped it to offline half an hour later.
+// That is worse than a stale dot - it says something their own server never said. Synapse repeats
+// every state but offline, for exactly this reason.
+func TestAnAccountMarkedAwayIsRepeatedToo(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "wonderland")
+	bob := two.register("bob", "rubduck")
+	shareRoomByJoin(t, one, two, alice, bob)
+
+	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/presence/"+alice.UserID+"/status",
+		alice.Token, matrix.Object{"presence": "unavailable", "status_msg": "even niet"})
+	flush(t, one)
+	foreign, err := two.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("%s was never told: %v", two.name, err)
+	}
+	heardFirst := foreign.ChangedMS
+
+	if err := one.db.GORM().Model(&persist.Presence{}).
+		Where("user_id = ?", alice.UserID).Update("federated_ms", int64(1)).Error; err != nil {
+		t.Fatalf("ageing the federation note: %v", err)
+	}
+	one.svc.ExpirePresence(context.Background())
+	flush(t, one)
+
+	foreign, err = two.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("reading the copy back: %v", err)
+	}
+	if foreign.ChangedMS <= heardFirst {
+		t.Errorf("%s let %s go quiet while it was still saying %q, so %s will call them offline",
+			one.name, alice.UserID, foreign.Announced, two.name)
+	}
+	if foreign.Announced != "unavailable" {
+		t.Errorf("the repeat arrived as %q, want unavailable", foreign.Announced)
+	}
+}

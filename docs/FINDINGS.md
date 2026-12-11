@@ -4632,3 +4632,24 @@ The rest is the shape of the trust:
 * `last_active_ago` is taken as told up to one day. A peer that claims five years is not saying "long
   ago", it has lost the moment — so no age is stored, and the state stands. For a foreign account the
   word is the fact; the timestamp never was.
+
+## Wat de levende server vertelde dat de tests niet zeiden (2026-12-12)
+
+After v0.2.62 went live, the presence rows were read from a copy of the database and one account
+stood out: the operator's own — `announced = "unavailable"`, `federated_ms` set once, never again. The
+repeat filter selected `announced = 'online'`, so an account that says "away" is never repeated, and a
+peer that stops hearing flips it to **offline** half an hour later. The result is not a stale dot, it
+is a different sentence: `offline` is something their own server never said about them.
+
+* Synapse repeats every state but offline. Its comment is the reason in one line: *"Need to send ping
+  to other servers to ensure they don't timeout and set us to offline."* Measured in
+  `handlers/presence.py`, in the branch that runs for local users before any state test.
+* `StaleFederations` is now `FederationsDue` and selects `online` **and** `unavailable`; "offline"
+  stays silent, because a peer that defaults an unheard-of account to offline is then simply right.
+* `TestAnAccountMarkedAwayIsRepeatedToo` pins it, red first with the old query ("let @alice go quiet
+  while it was still saying unavailable, so two.example will call them offline").
+* The reading itself nearly misled: a `cp` of a live WAL database is not a snapshot. The first
+  reading came from a copied `lattice.db` + `-wal` and showed an age that did not fit; the
+  `sqlite3.Connection.backup` over a `mode=ro` connection is what produced the numbers above. Same
+  lesson as the Synapse import, in the other direction - and it is why measurements that decide a
+  fix get taken through the backup API.
