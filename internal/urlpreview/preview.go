@@ -73,10 +73,12 @@ const (
 )
 
 // ErrDisabled says this server does not do previews at all - the operator did not ask for them.
-// The specification names no error for preview_url besides the rate limit, so this follows Synapse:
-// 502 with M_UNKNOWN, which a client already knows how to show as "no preview".
-var ErrDisabled = matrix.NewError(matrix.ErrCodeUnknown, http.StatusBadGateway,
-	"URL previewing is not enabled on this homeserver")
+// 403 M_FORBIDDEN with the word "disabled", which is what Synapse answers (preview_url_resource.py
+// reads the user, then the setting): a client that hears "this server has the feature off" stops
+// asking, while a 502 reads as "this one page could not be previewed" and invites a retry on every
+// link in the room.
+var ErrDisabled = matrix.NewError(matrix.ErrCodeForbidden, http.StatusForbidden,
+	"URL previews are disabled on this homeserver")
 
 // ErrDenied is a refusal by policy rather than by a site: a scheme we will not fetch, or an address
 // we will not connect to. It is a 400 because the request itself is what this server objects to, and

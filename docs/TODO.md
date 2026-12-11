@@ -312,6 +312,8 @@ release tag goes in — and none of those are code.
       signs, which is what separates "their claim ended" from "we never seated them". Only the
       reconcile pass reads it; an operator view of the seats per room is the next use.
 
+- **SEC-5** A preview is a fetch, so an anonymous preview was an open fetch: `/_matrix/media/v3/preview_url` answered without a token on v0.2.60, live for about half an hour. **Gefixt op main** (both spellings now 401 `M_MISSING_TOKEN`, pinned with a fetch-count of zero); the fix has to reach the live box, which is one release and one restart. Proof closed when `curl` without a header answers 401 on `matrix.example.org`. The interim alternative is one environment line: `LATTICE_URL_PREVIEWS` out, restart, previews off again.
+
 - **ME-8** v0.2.60 carries the three refusals fuzzing earned (an event citing an empty event id, a peer's media type that could carry a header line, a sliding-sync window starting past the end) **and** the URL previewer. Live with `-url-previews` on `matrix.example.org`; private addresses stay refused, so a link to something inside the house yields no card by design. Proof still owed: `TestUrlPreviewCantGet` if a refused source ever matters, and thumbnails of preview images.
 
 ## Media

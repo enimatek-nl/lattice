@@ -114,7 +114,7 @@ Measured on `main`, 2026-12-10.
 | Threads | Relations, per-thread counts and thread receipts work; MSC3856 bundling and thread pagination do not |
 | Ignored users | Not honoured where history is read: `/messages`, `/context`, `/search` and `/relations` still show what an ignored person wrote |
 | Search | Substring, with correct AND-ing and paging; no stemming, no real ranking |
-| URL previews | **off by default**, on with `-url-previews`. A page's Open Graph (or `oEmbed`, mapped as Synapse maps it) answered from the page itself, its picture re-hosted here; non-public addresses are refused at the dial, and a consent wall or an error page yields no card. See [PLAN.md](docs/PLAN.md#media) |
+| URL previews | **off by default**, on with `-url-previews`, and only for a signed-in caller. A page's Open Graph (or `oEmbed`, mapped as Synapse maps it) answered from the page itself, its picture re-hosted here; non-public addresses are refused at the dial, and a consent wall or an error page yields no card. See [PLAN.md](docs/PLAN.md#media) |
 | Partial-state joins | `omit_members` is honoured when a peer asks; this server never asks, so a big room still pulls its whole member list |
 | Observability | Logs only. No metrics, no tracing, no HA |
 

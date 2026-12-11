@@ -154,6 +154,37 @@ func previewAs(t *testing.T, server *Server, session *Session, target string) Re
 		"/_matrix/media/v3/preview_url?url="+url.QueryEscape(target), session.Token, nil)
 }
 
+// TestPreviewRequiresASignedInCaller is the reason this endpoint is not one of the media paths that
+// answer anonymously. A download needs no token because the content is already here; a preview is
+// the one media call that goes out to an address the caller typed. Left open, any visitor on the
+// internet could use this homeserver as their fetcher - to wear down a site that limits per address,
+// to have this box knock on the same door repeatedly, and to have the fetched picture stored under
+// nobody's name. The specification names an access token for both spellings, and Synapse reads the
+// user before it even looks at whether previews are switched on.
+func TestPreviewRequiresASignedInCaller(t *testing.T) {
+	site := newPreviewSite(t)
+	server := previewServer(t, true)
+
+	for _, path := range []string{
+		"/_matrix/media/v3/preview_url",
+		"/_matrix/client/v1/media/preview_url",
+	} {
+		response := server.Do(http.MethodGet, path+"?url="+url.QueryEscape(site.url("/test.html")), "", nil)
+		if response.Status != http.StatusUnauthorized || response.ErrCode() != "M_MISSING_TOKEN" {
+			t.Errorf("unsigned %s = %d %s, want 401 M_MISSING_TOKEN", path, response.Status, response.Raw)
+		}
+	}
+	if got := site.count(); got != 0 {
+		t.Errorf("an unsigned caller made this server go out %d time(s), want 0: the answer must not cost a fetch", got)
+	}
+
+	// And the same question with a token is still answered, so the gate is a gate and not a wall.
+	session := server.Register("curious", "wonderland")
+	if response := previewAs(t, server, session, site.url("/test.html")); response.Status != http.StatusOK {
+		t.Fatalf("signed preview = %d %s, want 200", response.Status, response.Raw)
+	}
+}
+
 // TestPreviewReadsWhatAPageSaysAboutItself is the upstream contract, carried here so it is debugged
 // in two seconds rather than in a container: the page's own Open Graph properties come back, its
 // picture comes back as this server's content with the byte size and pixel dimensions of the real
@@ -264,17 +295,24 @@ func TestPreviewRefusesASchemeThatIsNotHTTP(t *testing.T) {
 }
 
 // TestPreviewSwitchedOffSaysSo is what a client hears when the operator did not ask for this
-// feature. It follows Synapse: a 502 with M_UNKNOWN, which clients already show as "no preview"
+// feature. It follows Synapse: 403 M_FORBIDDEN with the word "disabled".
 // instead of treating it as a server that is broken.
 func TestPreviewSwitchedOffSaysSo(t *testing.T) {
 	site := newPreviewSite(t)
 	server := NewServerWith(t, api.Config{AllowGuests: true})
 
 	response := previewOf(t, server, "alice", site.url("/test.html"))
-	if response.Status != http.StatusBadGateway {
-		t.Fatalf("preview with the feature off = %d %s, want 502", response.Status, response.Raw)
+	// Synapse answers 403 M_FORBIDDEN "URL Previews are disabled" (its preview_url_resource reads
+	// the user first and then the setting), and a client that meets 403 stops asking. A 502 reads as
+	// "this page could not be previewed", which is a different sentence and invites retries.
+	if response.Status != http.StatusForbidden {
+		t.Fatalf("preview with the feature off = %d %s, want 403", response.Status, response.Raw)
 	}
-	if !strings.Contains(response.String("error"), "not enabled") {
+	if response.ErrCode() != "M_FORBIDDEN" {
+		t.Errorf("the refusal carries %s, want M_FORBIDDEN like the server this one replaces: %s",
+			response.ErrCode(), response.Raw)
+	}
+	if !strings.Contains(strings.ToLower(response.String("error")), "disabled") {
 		t.Errorf("the refusal says %q, which does not tell anyone that this is a setting", response.Raw)
 	}
 	if site.count() != 0 {

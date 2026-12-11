@@ -242,7 +242,13 @@ func (a *App) registerMediaRoutes() {
 	a.authenticated("GET /_matrix/client/v1/media/download/{serverName}/{mediaId}", a.handleMediaDownload)
 	a.authenticated("GET /_matrix/client/v1/media/thumbnail/{serverName}/{mediaId}", a.handleMediaThumbnail)
 	a.handle("GET /_matrix/media/v3/config", a.handleMediaConfig)
-	a.handle("GET /_matrix/media/v3/preview_url", a.handleMediaPreviewURL)
+	// A preview is asked for by a person, on both spellings. The deprecated v3 route sits among the
+	// media paths that need no token (download, thumbnail), but it is not one of them: it is the one
+	// endpoint where this server goes out to an address the caller typed. Left open, any visitor on
+	// the internet could use this homeserver as their fetcher and have the picture stored under
+	// nobody's name. The specification names an access token for it and Synapse reads the user before
+	// it even asks whether previews are on.
+	a.authenticated("GET /_matrix/media/v3/preview_url", a.handleMediaPreviewURL)
 	// Authenticated media in revision v1 uses the client API prefix.
 	a.authenticated("GET /_matrix/client/v1/media/config", a.handleMediaConfig)
 	a.authenticated("GET /_matrix/client/v1/media/preview_url", a.handleMediaPreviewURL)

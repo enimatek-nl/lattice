@@ -4441,3 +4441,39 @@ on despite the failure. Two lessons, both cheap and both recurring:
 
 The tag is not moved: the commit it points at contains exactly the code that should ship, and the note about
 the release belongs in this file, in the commit after it.
+
+## The live preview rollout, and the hole that only a running server shows (measured 2026-12-11)
+
+v0.2.60 was cut with the previewer and rolled to `matrix.example.org` with `LATTICE_URL_PREVIEWS=true`.
+The rollout itself is a footnote (image `ea7fb4825f4d`, `NRestarts=0`, start line `version 0.2.60`); what
+matters is that testing it live found something no test in the repository had found, because the test
+always asked with a token.
+
+* **A preview is a fetch, so an anonymous preview is an open fetch.** `GET /_matrix/media/v3/preview_url`
+  was registered with the media paths that answer without a token (`download`, `thumbnail`, `config`),
+  and the newer `/_matrix/client/v1/media/preview_url` was registered as authenticated. Proof from the
+  live box, with no `Authorization` header at all: a complete card came back, its picture re-hosted as
+  this server's content, and the test site counted two visits. The specification's entry for the route
+  names `security: accessTokenBearer`, and Synapse reads the user (`get_user_by_req`) before it even asks
+  whether previews are on. Both spellings now answer `401 M_MISSING_TOKEN` unsigned, and the number of
+  outbound fetches stays zero for an unsigned caller — that count is the assertion, because "nothing was
+  fetched" is the only thing worth protecting here.
+* **`cache_age` is not a gap.** The first live answer carried no `cache_age`, which reads like a missing
+  required field from the r0.6 text the upstream test quotes. It is not in the endpoint's response schema
+  today ("The OpenGraph data for the URL, **which may be empty**") and Synapse does not send it either:
+  its expiry lives in its own cache table (`expiration_ms`), never in the body. We match the reference
+  implementation, and the internal marker an oEmbed answer brings in is stripped before the answer leaves.
+* **"Only a title" is not a gap either.** `https://example.com` answered `{"og:title","og:url"}` with a 200.
+  That is what Synapse does with a page whose only statement is its title, and the spec allows a partial
+  or empty answer. The refusal that does exist is for the two cases where the answer would be a lie: a
+  site that answered non-2xx, and a redirect to another host that wants to let us in first. Both are
+  pinned by their own tests, and both were seen working on the live box (`https://127.0.0.1:8010/...`,
+  `169.254.169.254` and `100.64.0.1` all answered `M_INVALID_PARAM`, one log line each).
+* **"Follow Synapse" is a claim that has to be re-read at the source.** The old code comment said the
+  disabled answer is a 502 "like Synapse"; Synapse answers `403 M_FORBIDDEN, "URL Previews are disabled"`.
+  A 403 tells a client to stop asking; a 502 tells it this page failed, and every link in the room asks
+  again. Now 403, with the file and line in the comment.
+
+The lesson is not "the previewer was broken" — it is that a feature whose whole shape is *going out because
+someone asked* has to be tested with the credentials of someone who did not ask. The tokenless request is
+now a test, and it is the first thing to write for any future endpoint that reaches outward.
