@@ -49,10 +49,10 @@ release tag goes in — and none of those are code.
  statements go out as `push` EDUs to the servers sharing a room, a server arriving in a room is told
  who is already there, a peer is repeated at 25 min and forgotten at 30, and an incoming statement is
  refused unless the speaker owns the account. `TestRemotePresence` came off the fed block list for
- the run that proves it. Findings: FINDINGS 2026-12-12 (vier entries) |
+ the run that proves it — `TestRemotePresence` **green**, federation 78 of 78. Findings: FINDINGS 2026-12-12 (vijf entries) |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **578** (560 in `tests/`, 18 in `internal/`), 2 skipped on purpose (the MSC3023 expectations) |
-| Complement | pinned `e3fcff1`; advisory run on `0baf1b0` (48770812341, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 77/0 of 77** — the two presence names came off the list and passed; block lists **14 + 14**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
+| Complement | pinned `e3fcff1`; advisory run on `abc3809` (48786700398, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 78/0 of 78** — three presence names came off the lists since the day began and all three passed, `TestPresence`, `TestPresenceSyncDifferentRooms`, `TestRemotePresence`; block lists **14 + 13**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
 
 ## House rules that survive a rewrite
@@ -181,7 +181,9 @@ release tag goes in — and none of those are code.
       dit server heeft ze niet gezien.
       Bewijs: `tests/federation/presence_test.go` — vier tests, overgang én uitspraak die de grens
       overgaan, de laat-erbij-komende server, de vervalsing die wordt geweigerd (andermans account,
-      ons eigen account, een onbekende staat) en de stilte die een antwoord beëindigt.
+      ons eigen account, een onbekende staat) en de stilte die een antwoord beëindigt. En de naam
+      zelf: `TestRemotePresence` van de blokkeerlijst af en **groen in de run op deze commit**
+      (48786700398, 2026-12-12): **fed 78 groen / 0 rood van 78 gevraagde**, csapi 92/0/2 van 94.
       *Proof:* die naam groen, plus dat een peer met één verzoek meer dan 25 wijzigingen niet
       ons hele uitzendpad volpropt.
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
