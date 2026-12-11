@@ -51,7 +51,7 @@ release tag goes in — and none of those are code.
  fix on `/preview_url`. Findings: FINDINGS 2026-12-12 |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **535**, 2 skipped on purpose (the MSC3023 expectations) |
-| Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
+| Complement | pinned `e3fcff1`; advisory run on `0baf1b0` (48770812341, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 77/0 of 77** — the two presence names came off the list and passed; block lists **14 + 14**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
 
 ## House rules that survive a rewrite
@@ -159,8 +159,11 @@ release tag goes in — and none of those are code.
       een venster voorbij de eigen melding herhaalt niets, een vreemde met een token ziet niemand,
       `set_presence=offline` maakt niemand online, en een handgezet "afwevig" houdt tot er
       gewerkt wordt.
-      *Proof voor het restant:* de twee Complement-namen `TestPresence` en
-      `TestPresenceSyncDifferentRooms` groen in een hand-run (geblokt sinds dit ontbrak).
+      *Veldbewijs* — de twee Complement-namen die hierop wachtten zijn uit de blokkeerlijst
+      gehaald en draaiden mee in de advisory-run op deze commit (run 48770812341, 2026-12-12):
+      `PASS TestPresence` en `PASS TestPresenceSyncDifferentRooms`; de suites eindigden
+      **csapi 92 groen / 0 rood / 2 overgeslagen van 94 gevraagde** en **fed 77 / 0 van 77**.
+      Restant: `TestRemotePresence` (fed) — dat is PR-2 hieronder.
 * [ ] **PR-2 — Presence over federation:** `m.presence` wordt nu naar geen enkele peer gestuurd en
       een inkomende wordt geaccepteerd en weggegooid (`fedrecv.go`), dus dit huis is voor elke
       peer permanent afwezig en ziet elke peer afwezig — `TestRemotePresence` (fed) is daar de
