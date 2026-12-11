@@ -26,7 +26,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.61` on `matrix.example.org`**, image `9fc13fddbc5d`, `NRestarts=0`, rolled out 2026-12-12 (rollback image `ea7fb4825f4d` = 0.2.60) — previews aan, **presence live**: `m.presence` in every `/sync` for the people who share a room, derived from activity, `GET /presence/{userId}/status` behind a token. Veldbewijs diezelfde middag met twee wegwerp-accounts in een privé-kamer: een uitspraak `unavailable` kwam bij de ander aan met `status_msg` erbij (`currently_active: true`, `last_active_ago: 0`), één bericht van dezelfde persoon bracht hem terug op `online` zonder dat er een knop was ingedrukt, de volgende sync herhaalde niets, en `curl` zonder token kreeg op alle drie de deuren `401 M_MISSING_TOKEN` (`/presence/…/status`, `/_matrix/media/v3/preview_url`, `/_matrix/client/v1/media/preview_url`). De accounts zijn gedeactiveerd; de kamer `presence-proef` blijft als meetrest achter, voor niemand zichtbaar - one homeserver, since the
+| Live | **`Lattice/0.2.62` on `matrix.example.org`** (rolled out 2026-12-12; rollback image `9fc13fddbc5d` = 0.2.61) — **presence over federation live**: transitions and statements out as `push` EDUs, a server arriving in a room handed who is already there, a peer repeated at 25 min and forgotten at 30, an incoming statement kept as theirs and never forwarded. Proven by `TestRemotePresence` green (fed 78 of 78) before it shipped. No new flag: federation on is presence federated. Before it: previews aan, **presence live**: `m.presence` in every `/sync` for the people who share a room, derived from activity, `GET /presence/{userId}/status` behind a token. Veldbewijs diezelfde middag met twee wegwerp-accounts in een privé-kamer: een uitspraak `unavailable` kwam bij de ander aan met `status_msg` erbij (`currently_active: true`, `last_active_ago: 0`), één bericht van dezelfde persoon bracht hem terug op `online` zonder dat er een knop was ingedrukt, de volgende sync herhaalde niets, en `curl` zonder token kreeg op alle drie de deuren `401 M_MISSING_TOKEN` (`/presence/…/status`, `/_matrix/media/v3/preview_url`, `/_matrix/client/v1/media/preview_url`). De accounts zijn gedeactiveerd; de kamer `presence-proef` blijft als meetrest achter, voor niemand zichtbaar - one homeserver, since the
  project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
  carries the three refusals the fuzz targets earned - an event citing an empty event id is refused
  rather than reaching its callers as a parent nobody can be asked about; a peer's declared media type
@@ -43,12 +43,10 @@ release tag goes in — and none of those are code.
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
  Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
  picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
-| `main` | **unreleased, two things**: (1) the fuzz invariant that went red on a docs-only commit —
- a refusal quoting a client's own list name (`%!`) is not a formatting accident, pinned by
- `TestARefusalNamesTheListTheClientChose`; (2) **PR-2, presence over federation** — transitions and
- statements go out as `push` EDUs to the servers sharing a room, a server arriving in a room is told
- who is already there, a peer is repeated at 25 min and forgotten at 30, and an incoming statement is
- refused unless the speaker owns the account. `TestRemotePresence` came off the fed block list for
+| `main` | nothing unreleased — **v0.2.62** is that content: presence over federation (above) and the
+ fuzz invariant that went red on a docs-only commit (a refusal quoting a client's own list name
+ (`%!`) is not a formatting accident, pinned by `TestARefusalNamesTheListTheClientChose`).
+ `TestRemotePresence` came off the fed block list for
  the run that proves it — `TestRemotePresence` **green**, federation 78 of 78. Findings: FINDINGS 2026-12-12 (vijf entries) |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **578** (560 in `tests/`, 18 in `internal/`), 2 skipped on purpose (the MSC3023 expectations) |
