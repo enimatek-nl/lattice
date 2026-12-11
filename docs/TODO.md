@@ -177,9 +177,13 @@ release tag goes in — and none of those are code.
       dingen (Synapse stuurt er 50 per EDU; een peer die met tienduizend beweringen aankomt
       schrijft hier niets). Buitenland rijen worden lokaal beëindigd en **nooit** doorgezonden —
       dit server heeft ze niet gezien.
-      Bewijs: `tests/federation/presence_test.go` — vier tests, overgang én uitspraak die de grens
-      overgaan, de laat-erbij-komende server, de vervalsing die wordt geweigerd (andermans account,
-      ons eigen account, een onbekende staat) en de stilte die een antwoord beëindigt. En de naam
+      Bewijs: `tests/federation/presence_test.go` — vijf tests: overgang én uitspraak die de grens
+      overgaan (met statusbericht), de laat-erbij-komende server, de vervalsing die wordt geweigerd
+      (andermans account, ons eigen account, een onbekende staat) plus het bewijs dat een inkomend
+      verhaal hier niet opnieuw uitgaat, de stilte die een antwoord beëindigt, en de herhaling van
+      een account dat online blijft — die laatste is op de ontvangende kant assertie geworden, want
+      "iets gequeued" bewijst niets als het de grens niet haalt (rood gezien: `queuedPayload` was
+      leeg terwijl de herhaling al bezorgd was). En de naam
       zelf: `TestRemotePresence` van de blokkeerlijst af en **groen in de run op deze commit**
       (48786700398, 2026-12-12): **fed 78 groen / 0 rood van 78 gevraagde**, csapi 92/0/2 van 94.
       *Proof:* die naam groen, plus dat een peer met één verzoek meer dan 25 wijzigingen niet

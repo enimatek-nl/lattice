@@ -209,3 +209,61 @@ func TestSilenceFromAPeerEndsWhatTheySaid(t *testing.T) {
 	}
 	seePresence(t, two, bob, alice.UserID, "offline", bobSince)
 }
+
+// TestAnAccountThatStaysOnlineIsRepeated is the 25-minute half of the rule. A server that heard
+// somebody is online forgets it after thirty minutes of silence, so an account that does not change
+// has to be said again — otherwise the person typing away for an hour greys out on every other
+// server in the room, once per half hour, forever.
+func TestAnAccountThatStaysOnlineIsRepeated(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "wonderland")
+	bob := two.register("bob", "rubduck")
+	shareRoomByJoin(t, one, two, alice, bob)
+
+	// She is announced, and the peer is told.
+	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/presence/"+alice.UserID+"/status",
+		alice.Token, matrix.Object{"presence": "online"})
+	flush(t, one)
+	if _, err := one.db.PresenceRepo.Get(alice.UserID); err != nil {
+		t.Fatalf("no row for %s: %v", alice.UserID, err)
+	}
+	if record, err := one.db.PresenceRepo.Get(alice.UserID); err != nil || record.FederatedMS == 0 {
+		t.Fatalf("%s was not noted as told to the peers (federated_ms=%d, err %v)", one.name, record.FederatedMS, err)
+	}
+
+	// What the peer holds, and when it heard it: the repeat has to move *that*, not merely a queue.
+	foreign, err := two.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("%s holds nothing about %s after being told: %v", two.name, alice.UserID, err)
+	}
+	heardFirst := foreign.ChangedMS
+
+	// Nothing changes; only the interval passes. The sweep is what owes the repeat.
+	if err := one.db.GORM().Model(&persist.Presence{}).
+		Where("user_id = ?", alice.UserID).Update("federated_ms", int64(1)).Error; err != nil {
+		t.Fatalf("ageing the federation note: %v", err)
+	}
+	one.svc.ExpirePresence(context.Background())
+	flush(t, one)
+
+	record, err := one.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("reading the row back: %v", err)
+	}
+	if record.FederatedMS <= 1 {
+		t.Errorf("%s repeated nothing: federated_ms is still %d", one.name, record.FederatedMS)
+	}
+	foreign, err = two.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("reading %s's copy back: %v", two.name, err)
+	}
+	if foreign.ChangedMS <= heardFirst {
+		payload := queuedPayload(t, one, two.name)
+		t.Errorf("%s still heard %s's presence from %d and not again: queued now %q",
+			two.name, alice.UserID, heardFirst, payload)
+	}
+	if foreign.Announced != "online" {
+		t.Errorf("the repeat arrived as %q, want online", foreign.Announced)
+	}
+}
