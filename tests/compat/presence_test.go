@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +120,12 @@ func mustSeeNoPresence(t *testing.T, server *Server, watcher *Session, from stri
 	}
 	if sync.Presence == nil {
 		t.Fatalf("a sync without changes carries no `presence` key at all: %s - a client reads the key to learn the question was asked, and an absent one leaves its dots standing", response.Raw)
+	}
+	// Decoded into Go, `null` and `[]` are the same thing here (both have length zero), so the shape
+	// is checked in the bytes a client actually reads: matrix-js-sdk guards with
+	// `Array.isArray(data.presence?.events)` and walks an empty list, but walks past a null.
+	if !strings.Contains(string(response.Raw), `"presence":{"events":[]}`) {
+		t.Errorf("the empty presence section is not an empty list on the wire: %s", response.Raw)
 	}
 	if len(sync.Presence.Events) != 0 {
 		t.Errorf("a sync with nothing to tell carries %d presence event(s): %v", len(sync.Presence.Events), sync.Presence.Events)

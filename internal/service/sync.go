@@ -138,6 +138,13 @@ func (s *Service) buildSync(ctx context.Context, params SyncParams, filter *Sync
 	if err != nil {
 		return nil, false, err
 	}
+	// An empty list, never `null`. The specification calls `events` an array and Synapse sends
+	// `[]`, and the client that decides with `Array.isArray(data.presence?.events)` reads a null as
+	// "this server does not answer the question" - the same silence that left a whole house of dots
+	// grey once before, in `unread_notifications`.
+	if presenceEvents == nil {
+		presenceEvents = []matrix.Event{}
+	}
 	response.Presence = &matrix.Ephemeral{Events: presenceEvents}
 	changed = changed || len(presenceEvents) > 0
 

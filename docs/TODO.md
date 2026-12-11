@@ -204,6 +204,15 @@ release tag goes in — and none of those are code.
       accounts (met 5 resp. 1 kamer op een ander domein) waren aan die peers verteld. Uitgaand
       staan er nog vier `m.presence`-EDUs in de wachtrij, voor de vier bestemmingen die geen
       verbinding geven: dat is FL-1, niet PR-2.
+* [ ] **PR-2b — Een lege presence-sectie is een lege lijst, geen `null`** — **op main, nog niet live**
+      (2026-12-12, gevonden bij het live-bewijs van de eigen-stip-fix: de tweede sync droeg
+      `"presence":{"events":null}`). De specificatie noemt `events` een array en Synapse stuurt `[]`;
+      matrix-js-sdk bewaakt met `Array.isArray(data.presence?.events)` en **loopt dan om `null` heen**
+      — precies de klasse stilte die het huis een keer op grijze stippen zette (`unread_notifications`,
+      v0.2.56). Onschadelijk zolang er niets te melden is, duur zodra een cliënt `"geen antwoord"` en
+      `"niets te melden"` gelijk gaat lezen. `mustSeeNoPresence` checkt de vorm nu in de **bytes**
+      (in Go zijn `null` en `[]` beide lengte nul, dus daar was dit onzichtbaar): rood gezien met
+      `"presence":{"events":null}` in de output.
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
       genegeerd; `types`, `not_types` en `senders` moeten ook voor de `m.presence`-events van de
       toepassing worden.

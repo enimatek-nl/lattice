@@ -4679,3 +4679,16 @@ peer's server have dots now - and the missing half was themselves: "mijn bolletj
   activity is recorded on every sync, and a server that answered it every time would never let a
   long-poll wait. Red before green: "@alice:test.server never learned anything about
   @alice:test.server".
+
+## Een lege lijst is niet hetzelfde als niets (2026-12-12)
+
+Proving the own-presence fix on the live server, the *second* sync was the interesting one: it
+carried `"presence":{"events":null}`. A decoded Go test cannot see the difference — `nil` and
+`[]Event{}` both have length zero — so the shape had to be asserted in the bytes, which is now what
+`mustSeeNoPresence` does.
+
+* The client decides with `if (Array.isArray(data.presence?.events))` (matrix-js-sdk `sync.ts:1123`),
+  so a null is walked past in silence. The spec calls `events` an array and Synapse sends `[]`.
+* Same class as `unread_notifications` in v0.2.56: a field that means "here is the answer, it is
+  zero" must be *present and well-shaped*, because the guard a client writes for a missing field is
+  also the guard that swallows the answer.
