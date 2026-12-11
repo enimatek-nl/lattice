@@ -26,7 +26,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.59` on `matrix.example.org`**, `NRestarts=0` - one homeserver, since the
+| Live | **`Lattice/0.2.60` on `matrix.example.org`**, `NRestarts=0` — previews aan - one homeserver, since the
  project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
  carries the three refusals the fuzz targets earned - an event citing an empty event id is refused
  rather than reaching its callers as a parent nobody can be asked about; a peer's declared media type
@@ -311,6 +311,8 @@ release tag goes in — and none of those are code.
 * [ ] **RT-9 - Say who sits on the SFU.** `live_kit_seats` now records every join token this server
       signs, which is what separates "their claim ended" from "we never seated them". Only the
       reconcile pass reads it; an operator view of the seats per room is the next use.
+
+- **ME-8** v0.2.60 carries the three refusals fuzzing earned (an event citing an empty event id, a peer's media type that could carry a header line, a sliding-sync window starting past the end) **and** the URL previewer. Live with `-url-previews` on `matrix.example.org`; private addresses stay refused, so a link to something inside the house yields no card by design. Proof still owed: `TestUrlPreviewCantGet` if a refused source ever matters, and thumbnails of preview images.
 
 ## Media
 

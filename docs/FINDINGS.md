@@ -4425,3 +4425,19 @@ nooit, en de cliënt heeft wél zijn kanaal geleegd. De reparatie is de overscho
 (`limit + 1` halen, filteren, en `limited` alleen zetten als er na het filteren écht meer overbleef),
 met de eigen noot: een sync die zojuist het event van de cliënt zélf draagt, moet geen gat claimen
 zolang een wijder window het had meegekregen - daar is de reset het duurst en het nutteloosst.
+
+## v0.2.60: the release cut, and the shell mistake that cut it thin (2026-12-10)
+
+v0.2.60 is tagged on `269c8d8` and carries the URL previewer plus the three refusals fuzzing earned. The tag
+commit itself holds only the version stripe: the script that was to write the release note and the TODO line
+asserted an anchor in README that no longer exists — README was rewritten in the Dendrite style and its long
+release story moved here — and the git chain after that script was joined with `;` instead of `&&`, so it ran
+on despite the failure. Two lessons, both cheap and both recurring:
+
+* A docs layout is a set of anchors. If a document's shape changes, the scripts that write into it change
+  with it; measure the anchor before asserting on it.
+* `;` between a preparation step and `git commit && git push && git tag` is a way of saying "commit whatever
+  state you happen to be in". Chain the whole thing with `&&`, or check `git status` between the steps.
+
+The tag is not moved: the commit it points at contains exactly the code that should ship, and the note about
+the release belongs in this file, in the commit after it.
