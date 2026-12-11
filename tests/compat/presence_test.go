@@ -362,3 +362,37 @@ func TestASyncTellsAPersonWhatTheyThemselvesAre(t *testing.T) {
 	// answered it every time would never let a long-poll wait - the client would ask again at once.
 	mustSeeNoPresence(t, server, alice, next)
 }
+
+// TestAPresenceQuestionAboutAStrangerIsRefused closes the one door the streaming work left standing.
+// The sync stream only ever speaks of people who share a room, but the query endpoint answered about
+// any local account to any account holding a token - which turns it into a who-is-home list with an
+// enumeration bonus, usable by the first bot that gets an invite. Synapse asks its visibility rule
+// here and answers 403 "You are not allowed to see their presence"; the rule is the same room
+// intersection the stream uses, so the two doors cannot disagree.
+func TestAPresenceQuestionAboutAStrangerIsRefused(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "wonderland")
+	carol := server.Register("carol", "wonderland")
+
+	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat"})
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/join/"+roomID, carol.Token, nil, http.StatusOK)
+	// Bob exists and is caught up, and shares nothing with anybody here.
+	server.SyncSince(bob, 0)
+
+	// Asking about yourself is never the refused shape.
+	server.MustDo(http.MethodGet, "/_matrix/client/v3/presence/"+alice.UserID+"/status", alice.Token, nil, http.StatusOK)
+	// A roommate may ask.
+	server.MustDo(http.MethodGet, "/_matrix/client/v3/presence/"+alice.UserID+"/status", carol.Token, nil, http.StatusOK)
+
+	// A stranger is refused rather than answered - and refused, not "offline": an answer would
+	// still say something (that the account exists, and when it last moved).
+	response := server.MustDo(http.MethodGet, "/_matrix/client/v3/presence/"+alice.UserID+"/status", bob.Token, nil, http.StatusForbidden)
+	if !strings.Contains(string(response.Raw), "M_FORBIDDEN") {
+		t.Errorf("the stranger got %d: %s", response.Status, response.Raw)
+	}
+
+	// The same rule as the stream: forgetting the room ends the permission.
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/rooms/"+roomID+"/leave", carol.Token, nil, http.StatusOK)
+	server.MustDo(http.MethodGet, "/_matrix/client/v3/presence/"+alice.UserID+"/status", carol.Token, nil, http.StatusForbidden)
+}

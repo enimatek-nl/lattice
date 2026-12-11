@@ -213,6 +213,19 @@ release tag goes in — and none of those are code.
       `"niets te melden"` gelijk gaat lezen. `mustSeeNoPresence` checkt de vorm nu in de **bytes**
       (in Go zijn `null` en `[]` beide lengte nul, dus daar was dit onzichtbaar): rood gezien met
       `"presence":{"events":null}` in de output.
+* [x] **PR-2c — De enqueteur van presence deelt een kamer of zwijgt** — **op main, nog niet live**
+      (2026-12-12). `GET /presence/{userId}/status` was deuren-techniek al achter een token gezet
+      (P2), maar antwoordde over élk lokaal account aan élke ingelogde vrager: een
+      wie-is-thuis-lijst met een opsombonus, bruikbaar voor de eerste bot die een uitnodiging
+      krijgt. Synapse vraagt hier zijn `is_visible` — dezelfde kamersnede die de stream gebruikt —
+      en antwoordt `403 "You are not allowed to see their presence"`. De twee deuren kunnen nu niet
+      meer verschillen: dezelfde `CoResidents`-snede, een eigen vraag over jezelf wordt nooit
+      geweigerd, en een onbekende naam blijft 404 vóór de zichtbaarheidscheck (een naam die op geen
+      iemand antwoordt is geen persoon waarvan de zichtbaarheid ter discussie staat, en de directory
+      noemt de accounts van dit huis al aan elk lid). Rood gezien: `200
+      {"presence":"online","last_active_ago":0}` voor een vreemde. Het oude `TestPresence` deelde
+      géén kamer en moest dus op de klok: deelnemen is activiteit, dus de ledig-check laat de klok
+      negen minuten draaien — en het lezen van andermans presence blijft géén activiteit.
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
       genegeerd; `types`, `not_types` en `senders` moeten ook voor de `m.presence`-events van de
       toepassing worden.

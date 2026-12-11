@@ -4692,3 +4692,29 @@ carried `"presence":{"events":null}`. A decoded Go test cannot see the differenc
 * Same class as `unread_notifications` in v0.2.56: a field that means "here is the answer, it is
   zero" must be *present and well-shaped*, because the guard a client writes for a missing field is
   also the guard that swallows the answer.
+
+## Wie er is, vragen mag alleen wie er ook is (2026-12-12)
+
+The README pass took one more look at the presence endpoints. `GET /_matrix/client/v3/presence/{userId}/status`
+needed a token since v0.2.61, but that is all it needed: any signed-in account could ask about any
+local account, and the answer is a small biography — `{"presence":"online","currently_active":true,
+"last_active_ago":0}`.
+
+* That is the same shape of mistake as the unauthenticated version of this endpoint: the *stream* had
+  always been right (a sync speaks of roommates), and the query door had no rule at all. With a
+  closed registration and five accounts in the house it is a curiosity; with one bot invited it is a
+  who-is-home list, and 404-versus-200 adds enumeration on top.
+* Synapse checks visibility here too (`rest/client/presence.py`: `is_visible(observed, observer)`,
+  else `AuthError(403, "You are not allowed to see their presence")`), so matching it is also the
+  drop-in answer: no client can depend on the open behaviour, because it was never available under
+  the server this project sets out to replace.
+* The room intersection is shared with the stream (`CoResidents`) so the two doors cannot disagree —
+  leave the room and the permission ends, which the test asserts on both sides.
+* One ordering choice, written down because it is the kind that gets "fixed" later: an unknown name
+  answers 404 *before* visibility. Synapse would answer 403 to a stranger asking about a name that
+  exists at all; we say "nobody answers to that name" first. The leak is nil by comparison — the user
+  directory already lists the house's accounts to any member.
+* Red first: `got status 200 body {"currently_active":true,"last_active_ago":0,"presence":"online"},
+  want 403`. And the old `TestPresence` had to move to a clock, because joining a room *is* activity:
+  the action that makes a question legal is the action that makes the person asked about no longer
+  idle, and the test wanted both.

@@ -144,6 +144,30 @@ func (s *Service) Presence(ctx context.Context, targetUserID, requester string) 
 	if !s.UserExists(ctx, targetUserID) {
 		return nil, matrix.ErrNotFound("user %s not found", targetUserID)
 	}
+	// Who may be asked about is the same rule as who may be told: a shared room. Synapse checks
+	// this here too, with its `is_visible`, and answers 403 rather than an invented "offline" -
+	// because even "offline" is information about somebody else's account, and an endpoint that
+	// answers about anybody is a who-is-home list with an enumeration bonus on top. Asking about
+	// yourself is never refused.
+	// The unknown name is answered before this: a name that answers to nobody is not a person whose
+	// visibility could be discussed, and the directory already lists the house's accounts to any
+	// member, so 404-before-403 hides nothing that was kept secret elsewhere.
+	if requester != "" && requester != targetUserID {
+		seen := false
+		peers, err := s.db.MembershipRepo.CoResidents(requester)
+		if err != nil {
+			return nil, matrix.ErrInternal(err)
+		}
+		for _, peer := range peers {
+			if peer == targetUserID {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			return nil, matrix.ErrForbidden("you are not allowed to see the presence of %s", targetUserID)
+		}
+	}
 	record, err := s.db.PresenceRepo.Get(targetUserID)
 	if err != nil {
 		if persist.IsNotFound(err) {

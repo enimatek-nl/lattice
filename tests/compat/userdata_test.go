@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/enimatek-nl/lattice/internal/matrix"
 )
@@ -230,9 +231,19 @@ func TestRoomTags(t *testing.T) {
 
 // TestPresence covers PUT and GET /presence/{userId}/status.
 func TestPresence(t *testing.T) {
-	server := NewServer(t)
+	// A clock, because "idle" has to be created rather than hoped for: joining a room is activity,
+	// so the account that is asked about first cannot simply have done nothing - the join is what
+	// makes the question legal, and the clock is what makes it old again.
+	clock := &clock{now: time.Now()}
+	server := newClockServer(t, clock)
 	alice := server.Register("alice", "wonderland")
 	bob := server.Register("bob", "rubberduck")
+
+	// Presence is room business: these queries are legal because the two share a room. The other
+	// side - a stranger asking - is TestAPresenceQuestionAboutAStrangerIsRefused.
+	roomID := server.CreateRoom(alice, map[string]any{"preset": "public_chat"})
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/join/"+roomID, bob.Token, nil, http.StatusOK)
+	clock.advance(9 * time.Minute)
 
 	// Users without a presence record read as offline.
 	quiet := server.MustDo(http.MethodGet, presencePath(bob.UserID), alice.Token, nil, http.StatusOK)
