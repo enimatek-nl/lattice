@@ -308,3 +308,35 @@ func TestAnAccountMarkedAwayIsRepeatedToo(t *testing.T) {
 		t.Errorf("the repeat arrived as %q, want unavailable", foreign.Announced)
 	}
 }
+
+// TestAnAccountFromBeforeTheColumnIsRepeatedToo covers the row that predates the column: a column
+// added by a migration is NULL on the rows that were already there, and `NULL <= anything` is NULL,
+// not true. Without the explicit NULL branch an account whose row is older than the release is never
+// repeated and goes grey at its peers after half an hour - the same failure this function exists to
+// prevent, wearing a migration as a disguise.
+func TestAnAccountFromBeforeTheColumnIsRepeatedToo(t *testing.T) {
+	c := newCluster(t)
+	one, two := c.one(), c.two()
+	alice := one.register("alice", "wonderland")
+	bob := two.register("bob", "rubduck")
+	shareRoomByJoin(t, one, two, alice, bob)
+
+	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/presence/"+alice.UserID+"/status",
+		alice.Token, matrix.Object{"presence": "online"})
+	flush(t, one)
+
+	// Terug naar de staat van een rij die de kolom nog nooit zag.
+	if err := one.db.GORM().Model(&persist.Presence{}).
+		Where("user_id = ?", alice.UserID).Update("federated_ms", nil).Error; err != nil {
+		t.Fatalf("nulling the column: %v", err)
+	}
+	one.svc.ExpirePresence(context.Background())
+	record, err := one.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("reading the row back: %v", err)
+	}
+	if record.FederatedMS == 0 {
+		t.Errorf("%s passed over an account whose row predates the column: it will be called offline at %s",
+			one.name, two.name)
+	}
+}

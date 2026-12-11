@@ -4648,6 +4648,12 @@ is a different sentence: `offline` is something their own server never said abou
   stays silent, because a peer that defaults an unheard-of account to offline is then simply right.
 * `TestAnAccountMarkedAwayIsRepeatedToo` pins it, red first with the old query ("let @alice go quiet
   while it was still saying unavailable, so two.example will call them offline").
+* A column added by a migration is **NULL** on the rows that already existed, and `NULL <= x` is
+  NULL, so `FederationsDue` skipped exactly the account that needed repeating (`@pico` on this box,
+  `updated_at = 2026-12-06`). The query now says `federated_ms IS NULL OR federated_ms <= ?`. This is
+  the second time in this project - the media table's `storage` column sprang the identical trap in
+  v0.2.53 - so: whenever a release adds a column that a query will compare against, the comparison
+  must name NULL, and the test must set the column to NULL rather than to zero.
 * The reading itself nearly misled: a `cp` of a live WAL database is not a snapshot. The first
   reading came from a copied `lattice.db` + `-wal` and showed an age that did not fit; the
   `sqlite3.Connection.backup` over a `mode=ro` connection is what produced the numbers above. Same

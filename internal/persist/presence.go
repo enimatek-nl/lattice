@@ -221,7 +221,12 @@ func (r *PresenceRepoImpl) FederationsDue(beforeMS int64, limit int) ([]*Presenc
 		limit = 100
 	}
 	var rows []*Presence
-	err := r.db.Where("announced IN (?, ?) AND federated_ms <= ?", "online", "unavailable", beforeMS).
+	// `federated_ms IS NULL` means the row is older than the column, which is the same thing as
+	// "never told" and has to be selected by it. Comparison with NULL is NULL, not true - the same
+	// trap the media table's storage column sprang, and the reason the one account in this house
+	// that predates the release would still have gone grey at its peers.
+	err := r.db.Where("(federated_ms IS NULL OR federated_ms <= ?) AND announced IN (?, ?)",
+		beforeMS, "online", "unavailable").
 		Order("federated_ms asc").Limit(limit).Find(&rows).Error
 	return rows, err
 }
