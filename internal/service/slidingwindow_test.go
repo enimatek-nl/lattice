@@ -6,7 +6,12 @@ package service
 // past it: `range: [10,12]` over five rooms must name no rooms, where min on both ends named the room
 // at index 4 and delivered it as the new page.
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/enimatek-nl/lattice/internal/matrix"
+)
 
 func TestASlidingWindowSelectsAPieceOfTheList(t *testing.T) {
 	for _, tc := range []struct {
@@ -34,6 +39,41 @@ func TestASlidingWindowSelectsAPieceOfTheList(t *testing.T) {
 		// Whatever comes back cannot reach outside the list, and an empty page is always to < from.
 		if to >= from && (from < 0 || to >= tc.total) {
 			t.Errorf("%s: the page %d..%d reaches outside a list of %d rooms", tc.name, from, to, tc.total)
+		}
+	}
+}
+
+// TestARefusalNamesTheListTheClientChose pins the shape of a sliding-sync refusal for a list whose
+// name looks like a formatting verb. The refusal has to quote the name — that is the only way a
+// client finds out which of its lists to fix — and quoting it must not read as a broken format
+// string. Fuzzing handed this to the target on a docs-only commit (2026-12-12) and the *test* was
+// the wrong part: it called any message containing "%!" an accident.
+func TestARefusalNamesTheListTheClientChose(t *testing.T) {
+	req := matrix.SlidingSyncRequest{Lists: map[string]matrix.SlidingSyncList{
+		"%!": {},
+		"%s": {},
+	}}
+	err := checkSlidingRequest(&req)
+	if err != nil {
+		t.Fatalf("a list without a range is the whole list, not a refusal: %v", err)
+	}
+
+	for _, name := range []string{"%!", "%s", "%%"} {
+		req := matrix.SlidingSyncRequest{Lists: map[string]matrix.SlidingSyncList{
+			name: {Range: []int{0}},
+		}}
+		err := checkSlidingRequest(&req)
+		if err == nil {
+			t.Fatalf("a range of one number was accepted for the list %q", name)
+		}
+		text := err.Error()
+		if !strings.Contains(text, name) {
+			t.Errorf("the refusal for the list %q does not name it: %q", name, text)
+		}
+		for _, residue := range []string{"(MISSING)", "(BAD VERB)", "(NOVERB)", "%!("} {
+			if strings.Contains(text, residue) {
+				t.Errorf("the refusal for %q carries Go's own residue %q: %q", name, residue, text)
+			}
 		}
 	}
 }

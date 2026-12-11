@@ -20,6 +20,7 @@ package service
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,10 +137,17 @@ func FuzzASlidingWindowAsksForRoomsThatExist(f *testing.F) {
 }
 
 // containsFormattingAccident catches an error built with the wrong number or type of arguments,
-// which reads as "%!d(string=3)" and tells a client nothing.
+// which reads as "%!d(string=3)" or "%!q(MISSING)" and tells a client nothing.
+//
+// It looks for what Go *adds*, not for a percent sign. That distinction was earned the hard way:
+// the first version refused any message holding "%!" or "%%", and a fuzz run handed it a list
+// actually named `%!` - the refusal was correct, quoted the name the client itself chose, and the
+// test called it a formatting accident. A format string is only broken by the residue Go writes into
+// it, so the residue markers are what is searched for: "(MISSING)", "(BAD VERB)", "(NOVERB)",
+// "(UNBOUND)" and the parenthetical "%!(" that carries a type.
 func containsFormattingAccident(text string) bool {
-	for i := 0; i+1 < len(text); i++ {
-		if text[i] == '%' && (text[i+1] == '!' || text[i+1] == '<' || text[i+1] == '%') {
+	for _, residue := range []string{"(MISSING)", "(BAD VERB)", "(BAD FLAG)", "(NOVERB)", "(UNBOUND)", "%!("} {
+		if strings.Contains(text, residue) {
 			return true
 		}
 	}

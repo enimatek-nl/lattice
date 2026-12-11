@@ -4555,3 +4555,33 @@ Two small measurements worth keeping, because both were my own error before they
   closed by a token flow here, and the command's own help says the account can sign in while the
   homeserver holds the same file. `remove-user` deactivates and keeps the name, so counting
   afterwards counts `deactivated=1`.
+
+## Een rood op een documentencommit, en de invariant was het verkeerde deel (2026-12-12)
+
+The `fuzz` lane went red on a commit that touched only markdown: `FuzzASlidingWindowAsksForRoomsThatExist`
+returned
+
+> the refusal says nothing useful: `M_INVALID_PARAM: the range of the list "%!" is not a pair of numbers`
+> for `{"lists":{"%!":{"rAnge":[0]}}}`
+
+Nothing in the server was wrong. A client is allowed to call a sliding-sync list `%!`; the refusal
+quoted that name with `%q`, which is exactly what a client needs to find which of its lists to fix,
+and the test's helper `containsFormattingAccident` treated **any** `%!` or `%%` in a message as
+evidence of a format string built with the wrong arguments. Fourth entry in this repository about a
+fuzz target asserting the wrong property (see 2026-12-09: duplicate JSON keys, a non-UTF-8 name, a
+seeded `rand` that is ignored) — the pattern is that *a property phrased over text will eventually be
+handed the text it cannot mean*.
+
+* The helper now looks for what Go **adds** rather than for a percent sign: `(MISSING)`,
+  `(BAD VERB)`, `(BAD FLAG)`, `(NOVERB)`, `(UNBOUND)`, `%!(`. Real residue is parenthesised; a client's
+  own name is not.
+* The finding stays as a corpus file (`a-list-named-like-a-format-verb`) and a plain
+  `TestARefusalNamesTheListTheClientChose` covers `%!`, `%s` and `%%` as list names — accepted when no
+  range is given, refused with the name quoted when the range is one number, and never carrying Go's
+  residue.
+* 60 s of fresh search on that target: 11,6 M inputs, clean.
+
+Worth keeping beside this: the lane was red on `d6fb8fe`, a commit with no code in it. Fuzzing on
+every push means a target can find something on a day nothing changed — which is the point of running
+it, and the reason a found input is only trusted once it is minimised, replayed and pinned by an
+ordinary test.

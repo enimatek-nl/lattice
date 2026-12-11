@@ -43,8 +43,10 @@ release tag goes in — and none of those are code.
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
  Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
  picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
-| `main` | nothing unreleased — **v0.2.61** is that content: presence (above) and the anonymous-token
- fix on `/preview_url` (SEC-5). Findings: FINDINGS 2026-12-12 |
+| `main` | **one commit unreleased**: the fuzz invariant that went red on a docs-only commit is fixed —
+ a refusal quoting a client's own list name (`%!`) is not a formatting accident, and the helper now
+ recognises Go's residue instead of a percent sign, pinned by `TestARefusalNamesTheListTheClientChose`
+ plus the kept corpus input. Findings: FINDINGS 2026-12-12 (drie entries) |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **578** (560 in `tests/`, 18 in `internal/`), 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; advisory run on `0baf1b0` (48770812341, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 77/0 of 77** — the two presence names came off the list and passed; block lists **14 + 14**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
