@@ -4530,3 +4530,28 @@ room; `set_presence` honoured; a stated "away" ends at activity; a join introduc
 unsigned caller is refused). Every one of those was red first, and three of them were red for
 reasons this entry did not predict — the recomputed transition, the uncovered token position, and a
 test harness whose frozen clock put "new activity" in the same millisecond as the baseline.
+
+## v0.2.61: the same afternoon, on the running server (2026-12-12)
+
+Presence reached `matrix.example.org` at image `9fc13fddbc5d` (rollback `ea7fb4825f4d` = 0.2.60)
+and the feature was proved there rather than at home, which is the only place the interesting part
+lives: two throwaway accounts in a private room, the first saying `unavailable` with a status
+message, the second reading its sync.
+
+* The statement arrived as `{"presence":"unavailable","status_msg":"proef: weg",
+  "currently_active":true,"last_active_ago":0}` — a claim lowering the answer, carrying its message.
+* One message from the same account then moved it to `online` with no button pressed anywhere.
+  That is the whole complaint of the switch from Synapse, closed by a send.
+* The following sync carried no repeat (`presence.events` empty), which is what `announced` and a
+  position covering it buy.
+* Unsigned `curl` got `401 M_MISSING_TOKEN` on `/presence/{userId}/status` and on both spellings of
+  `preview_url`; a nonexistent account is no longer distinguishable from an existing one by status.
+
+Two small measurements worth keeping, because both were my own error before they were the server's:
+
+* `preview_url` is `/_matrix/media/v3/preview_url`. `/_matrix/client/v3/preview_url` is not a route
+  on any server, and `M_UNRECOGNIZED` on it read like a broken release for ninety seconds.
+* Throwaway accounts are made with `lattice add-user` inside the running container — registration is
+  closed by a token flow here, and the command's own help says the account can sign in while the
+  homeserver holds the same file. `remove-user` deactivates and keeps the name, so counting
+  afterwards counts `deactivated=1`.
