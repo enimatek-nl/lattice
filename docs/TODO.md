@@ -164,8 +164,9 @@ release tag goes in — and none of those are code.
       **csapi 92 groen / 0 rood / 2 overgeslagen van 94 gevraagde** en **fed 77 / 0 van 77**.
       Veldbewijs op `matrix.example.org` in dezelfde release (rij "Live" bovenaan).
       Restant: `TestRemotePresence` (fed) — dat is PR-2 hieronder.
-* [x] **PR-2 — Presence over federation** — **gebouwd op main** (2026-12-12), naar aanleiding
-      van de melding van een peer dat de bolletjes in een federated kamer niet werkten. Klopte:
+* [x] **PR-2 — Presence over federation** — **live in 0.2.64** (gebouwd, getagd en uitgerold
+      2026-12-12), naar aanleiding van de melding van een peer dat de bolletjes in een federated
+      kamer niet werkten. Klopte:
       `m.presence` werd aangenomen en weggegooid en nooit outward gestuurd.
       Nu: een overgang of een uitspraak gaat als `push`-EDU naar elke server die een kamer deelt
       (`get_interested_remotes`-regel van Synapse), een server die een kamer **binnenkomt** krijgt
@@ -186,8 +187,12 @@ release tag goes in — and none of those are code.
       leeg terwijl de herhaling al bezorgd was). En de naam
       zelf: `TestRemotePresence` van de blokkeerlijst af en **groen in de run op deze commit**
       (48786700398, 2026-12-12): **fed 78 groen / 0 rood van 78 gevraagde**, csapi 92/0/2 van 94.
-      *Proof:* die naam groen, plus dat een peer met één verzoek meer dan 25 wijzigingen niet
-      ons hele uitzendpad volpropt.
+      Bewijs buiten de suite, op de levende server gemeten: binnen twee minuten na de uitrol
+      stonden er acht inkomende rijen van `peer.example.org` — zeven `online`, één `offline` —
+      elk bewaard als hún woord en **geen enkel** doorgezonden (`federated_ms = 0`), en twee eigen
+      accounts (met 5 resp. 1 kamer op een ander domein) waren aan die peers verteld. Uitgaand
+      staan er nog vier `m.presence`-EDUs in de wachtrij, voor de vier bestemmingen die geen
+      verbinding geven: dat is FL-1, niet PR-2.
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
       genegeerd; `types`, `not_types` en `senders` moeten ook voor de `m.presence`-events van de
       toepassing worden.
