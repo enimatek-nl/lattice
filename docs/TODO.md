@@ -43,7 +43,12 @@ release tag goes in — and none of those are code.
  `media-unspool -report` answers "0 piece(s)"; the database measured 89 001 984 bytes on 2026-12-09.
  Rolling out needs `podman-compose up -d --force-recreate <instantie>`: neither `restart` nor `up -d`
  picks up a pulled image under the same `:latest` name (FINDINGS 2026-12-08) |
-| `main` | nothing unreleased |
+| `main` | **presence, unreleased**: `/sync` carries `m.presence` for the people who share a room —
+ derived from activity (60 s online, 5 min unavailable, offline past that, Synapse's own intervals),
+ announced on transitions only, a statement of one's own allowed to lower the answer and overtaken by
+ the next piece of work, reads counted as nothing, a two-second sweep for what the clock changes, and
+ `GET /presence/{userId}/status` needs a token (it answered `curl` before). Plus the anonymous-token
+ fix on `/preview_url`. Findings: FINDINGS 2026-12-12 |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
 | Own tests | **535**, 2 skipped on purpose (the MSC3023 expectations) |
 | Complement | pinned `e3fcff1`; at `b5c5dda` (run 47623677684): **client API 89/15/2 of 106**, **federation 77/14 of 91**; block lists 15 + 14, **nothing red outside them** |
@@ -128,12 +133,45 @@ release tag goes in — and none of those are code.
     as well, which is where that rebuild was dying with `M_UNRECOGNIZED`. Proof: sync a room whose
     window ran out and read the client log for `Already have event … - not resetting`.
 
-* [ ] **SY-1 — `TestSync`:** the remaining deviations are presence (which this server does
-      not have) and state events appearing where the filter says they should not.
+* [ ] **SY-1 — `TestSync`:** the remaining deviation is state events appearing where the filter
+      says they should not. Presence was the other one and is gone: `/sync` now carries
+      `m.presence`, which is what the two names below going green will show.
       *Proof:* that name green in a hand-run.
 * [ ] **SY-2 — `TestSyncTimelineGap`.**
-* [ ] **SY-3 — `state_after` on `/sync`**, and the top-level `presence` /
-      `org.matrix.msc3814.e2ee` sections filled or removed rather than left empty.
+* [ ] **SY-3 — `state_after` on `/sync`**, and the top-level `org.matrix.msc3814.e2ee` section
+      filled or removed rather than left empty. The `presence` half of this line is done —
+      it is filled with the transitions of the people who share a room with the reader.
+* [x] **PR-1 — De groene bolletjes weer laten werken** — **gedaan op main, nog niet live**
+      (2026-12-12). Het veld bestond en deed niets: `/sync` vulde `Presence` nooit, en
+      matrix-js-sdk heeft geen presence-polling meer (geen `src/presence.ts`, geen
+      `getUserPresence`), dus een webclient die ooit een stip heeft geschilderd houdt die.
+      Gebouwd: een `/sync` draagt `m.presence` voor de mensen die een kamer delen, alleen bij
+      een overgang, met de drie tijden van Synapse (online 60 s, unavailable 5 min); een
+      eigen uitspraak (`PUT /presence`, `set_presence`) mag het antwoord verlagen en nooit
+      verhogen en wordt vanzelf ingehaald door activiteit; een sweep van twee seconden
+      schrijft wat de klok verandert; en lezen is géén activiteit — Synapse meet aanwezigheid
+      bij het syncen, niet bij het lezen, en anders zet een client die zijn eigen profiel
+      opvroeg zijn eigen "afwezig" per verzoek op online (gemeten: één account in dit huis kon
+      niet meer weg blijven van zijn eigen kamerlijst). Bewijs: `tests/compat/presence_test.go`
+      — activiteit zet de stip aan zonder knop (rood gezien: "bob never learned anything about
+      alice", omdat "wat gemeld was" uit dezelfde twee getallen werd teruggedoofd als het
+          heden, dus een wegtikken leek geen verandering; de kolom `announced` lost het op),
+      een venster voorbij de eigen melding herhaalt niets, een vreemde met een token ziet niemand,
+      `set_presence=offline` maakt niemand online, en een handgezet "afwevig" houdt tot er
+      gewerkt wordt.
+      *Proof voor het restant:* de twee Complement-namen `TestPresence` en
+      `TestPresenceSyncDifferentRooms` groen in een hand-run (geblokt sinds dit ontbrak).
+* [ ] **PR-2 — Presence over federation:** `m.presence` wordt nu naar geen enkele peer gestuurd en
+      een inkomende wordt geaccepteerd en weggegooid (`fedrecv.go`), dus dit huis is voor elke
+      peer permanent afwezig en ziet elke peer afwezig — `TestRemotePresence` (fed) is daar de
+      naam van. Synapse doet dit standaard en heeft er een plafond van 25 EDUs per verzoek op.
+      *Proof:* die naam groen, plus dat een peer met één verzoek meer dan 25 wijzigingen niet
+      ons hele uitzendpad volpropt.
+* [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
+      genegeerd; `types`, `not_types` en `senders` moeten ook voor de `m.presence`-events van de
+      toepassing worden.
+      *Proof:* een filter met `"presence": {"not_types": []}` en één met `senders` van alleen de
+      lezer zelf, en wat de `/sync` dan draagt.
 * [ ] **SY-4 — Sliding sync as a stock-0.19 client reads it:** `invite_state` where MSC4186
       writes `stripped_state`, plus MSC4531/4548/4551's remaining rules (initial receipts
       and list state when an extension first turns on). Tracked as ledger row L6.
@@ -532,7 +570,9 @@ Not work. Stated so a person hitting it reads a sentence instead of a 404.
 * **Application services** — so no bridges, in any form.
 * **OIDC / next-auth, SSO, external identity providers.**
 * **3PIDs** — email, phone, identity server, password reset by email.
-* **Presence** — no `m.presence`; three Complement names wait on it and nothing else.
+* **Presence to other servers** — nothing is sent, an incoming `m.presence` is dropped, and a
+  hand-made `PUT /presence` is the only thing that travels today, which it does not. Wanted, as
+  PR-2 above; not carried yet, stated so a person reads a sentence instead of a grey dot.
 * **Legacy calling**: the `/sfu/get` flow, pre-MatrixRTC 1:1 `m.call.*` state, and
   `LIVEKIT_FULL_ACCESS_HOMESERVERS`.
 

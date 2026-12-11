@@ -39,6 +39,11 @@ type MembershipRepo interface {
 	Count(roomID string, memberships ...string) (int64, error)
 	// MutualRooms lists rooms that both users have joined.
 	MutualRooms(userID, otherUserID string) ([]string, error)
+	// CoResidents lists the accounts that have joined a room this user has also joined, the
+	// user themselves excluded. It is the audience of presence: a person's availability is told
+	// to the people who share a room with them, to nobody else - which is also why a server with
+	// no rooms answers presence questions about strangers with "nobody is being described here".
+	CoResidents(userID string) ([]string, error)
 	Forget(roomID, userID string) error
 	// DirectoryPeers lists the people a user may look up in the user directory, each with one room
 	// the directory is allowed to name as the way to reach them: the members of a public room are
@@ -132,6 +137,18 @@ func (r *MembershipRepoImpl) MutualRooms(userID, otherUserID string) ([]string, 
 	err := r.db.Model(&RoomMembership{}).
 		Where("user_id = ? AND membership = ? AND room_id IN (?)", userID, "join", sub).
 		Order("id asc").Pluck("room_id", &ids).Error
+	return ids, err
+}
+
+// CoResidents implements [MembershipRepo]. One statement rather than a query per room: a sync
+// asks this on every round trip, and a user in forty rooms would otherwise cost forty reads.
+func (r *MembershipRepoImpl) CoResidents(userID string) ([]string, error) {
+	sub := r.db.Model(&RoomMembership{}).Select("room_id").
+		Where("user_id = ? AND membership = ?", userID, "join")
+	var ids []string
+	err := r.db.Model(&RoomMembership{}).
+		Where("membership = ? AND room_id IN (?) AND user_id <> ?", "join", sub, userID).
+		Distinct().Order("user_id asc").Pluck("user_id", &ids).Error
 	return ids, err
 }
 

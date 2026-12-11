@@ -58,7 +58,7 @@ func TestPresenceAnswerFollowsActivity(t *testing.T) {
 		{
 			name: "a state the account chose is honoured while it is the lower one",
 			record: &persist.Presence{
-				LastActiveMS: now - 1_000, Presence: "unavailable", StatusMsg: "in a meeting",
+				LastActiveMS: now - 1_000, Declared: "unavailable", SentTS: now - 500, StatusMsg: "in a meeting",
 			},
 			wantState:   "unavailable",
 			wantActive:  true, // typing while marked unavailable is still activity
@@ -69,7 +69,7 @@ func TestPresenceAnswerFollowsActivity(t *testing.T) {
 		{
 			name: "a stated online does not outlive the account",
 			record: &persist.Presence{
-				LastActiveMS: now - 10*60_000, Presence: "online",
+				LastActiveMS: now - 10*60_000, Declared: "online", SentTS: now - 10*60_000,
 			},
 			wantState:  "offline",
 			wantActive: false,
@@ -79,7 +79,7 @@ func TestPresenceAnswerFollowsActivity(t *testing.T) {
 		{
 			name: "an explicit offline is believed even the second after a request",
 			record: &persist.Presence{
-				LastActiveMS: now - 500, Presence: "offline",
+				LastActiveMS: now - 500, Declared: "offline", SentTS: now,
 			},
 			wantState:  "offline",
 			wantActive: true,

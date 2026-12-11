@@ -44,13 +44,16 @@ func (a *App) handleSlidingSync(w http.ResponseWriter, r *http.Request) {
 	// pre-MSC implementations on the unstable URL and ask for the accepted shape on the stable
 	// one. The rooms themselves are identical either way.
 	legacyEndpoint := r.URL.Path != slidingSyncStablePath
+	a.svc.PresentOnSync(r.Context(), userID, req.SetPresence)
 	response, err := a.svc.SlidingSync(r.Context(), userID, deviceID, &req, legacyEndpoint)
 	if err != nil {
 		a.writeError(w, r, err)
 		return
 	}
-	// set_presence is validated by the service and has nothing to act on here: presence on
-	// this server is local, and the classic sync does not write it from a poll either.
+	// set_presence is validated by the service and acted on here: it is how the one asking says
+	// whether it is there, and a sliding sync is that person's only heartbeat - MSC3575 carries
+	// no presence in its answer, so a client of this protocol learns about other people by asking
+	// for them by name, and about itself only by saying what this parameter says.
 	writeJSON(w, http.StatusOK, response)
 }
 

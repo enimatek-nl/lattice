@@ -290,53 +290,6 @@ func (s *Service) SetTyping(ctx context.Context, roomID, userID string, typing b
 	return nil
 }
 
-// SetPresence records the presence state of a user.
-func (s *Service) SetPresence(ctx context.Context, userID, presence, statusMsg string, currentlyActive *bool) error {
-	switch presence {
-	case "online", "offline", "unavailable":
-	default:
-		return matrix.ErrInvalidParam("presence must be one of online, offline or unavailable")
-	}
-	active := presence == "online"
-	if currentlyActive != nil {
-		active = *currentlyActive
-	}
-	record := &persist.Presence{
-		UserID:          userID,
-		Presence:        presence,
-		StatusMsg:       statusMsg,
-		LastActiveAgo:   0,
-		CurrentlyActive: active,
-		SentTS:          s.NowMS(),
-	}
-	if err := s.db.PresenceRepo.Set(record); err != nil {
-		return matrix.ErrInternal(err)
-	}
-	s.Notify()
-	return nil
-}
-
-// Presence returns the presence state of a user.
-func (s *Service) Presence(ctx context.Context, targetUserID, requester string) (matrix.Object, error) {
-	if !s.UserExists(ctx, targetUserID) {
-		// Nobody is being described here, which is a different answer from "offline": a caller
-		// cannot tell an account that never existed from one that has not moved in a week, and a
-		// client that has to guess shows a stranger as a person who was just active.
-		return nil, matrix.ErrNotFound("user %s not found", targetUserID)
-	}
-	record, err := s.db.PresenceRepo.Get(targetUserID)
-	if err != nil {
-		if persist.IsNotFound(err) {
-			// An account that has never been seen and never said anything. [PresenceAnswer]
-			// decides what that means, rather than this branch inventing a second answer.
-			record = nil
-		} else {
-			return nil, matrix.ErrInternal(err)
-		}
-	}
-	return PresenceAnswer(record, s.NowMS()), nil
-}
-
 // NotificationEntry is one row of the /notifications list.
 type NotificationEntry struct {
 	RoomID  string       `json:"room_id"`

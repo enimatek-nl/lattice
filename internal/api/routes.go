@@ -185,7 +185,11 @@ func (a *App) registerUserDataRoutes() {
 	a.handle("GET /_matrix/client/v3/profile/{userId}/{key}", a.handleGetProfileKey)
 	a.authenticated("PUT /_matrix/client/v3/profile/{userId}/{key}", a.handleSetProfileKey)
 	a.authenticated("DELETE /_matrix/client/v3/profile/{userId}/{key}", a.handleDeleteProfileKey)
-	a.handle("GET /_matrix/client/v3/presence/{userId}/status", a.handleGetPresence)
+	// Who is at a keyboard is personal data, and both the specification and Synapse ask for a
+	// token before answering it. Answering anonymously leaks two things at once: who of this
+	// server's accounts is present right now, and - because an unknown name is answered
+	// differently from a quiet one - which accounts exist at all.
+	a.authenticated("GET /_matrix/client/v3/presence/{userId}/status", a.handleGetPresence)
 	a.authenticated("PUT /_matrix/client/v3/presence/{userId}/status", a.handleSetPresence)
 	a.authenticated("POST /_matrix/client/v3/rooms/{roomId}/receipt/{receiptType}/{eventId}", a.handlePostReceipt)
 	a.authenticated("POST /_matrix/client/v3/rooms/{roomId}/read_markers", a.handleReadMarkers)

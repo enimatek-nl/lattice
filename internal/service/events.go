@@ -293,6 +293,15 @@ func (s *Service) applySideEffects(tx *gorm.DB, draft *EventDraft, event *persis
 			}); err != nil {
 				return fmt.Errorf("record the device list change of a join: %w", err)
 			}
+			// A join is also the moment two sets of people start sharing a room, which is the
+			// moment the presence of everyone in it becomes news to everyone else in it. Stamped
+			// with the join's own position, so a client resuming from before the join reads it
+			// without anything having to wake it.
+			if matrix.DomainOf(*draft.StateKey) == s.serverName {
+				if err := announcePresenceJoinOf(tx, draft.RoomID, *draft.StateKey, pos, s.NowMS()); err != nil {
+					return fmt.Errorf("announce the presence of a join: %w", err)
+				}
+			}
 		}
 	case matrix.TypeJoinRules:
 		var content matrix.JoinRulesContent

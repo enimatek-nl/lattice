@@ -31,8 +31,10 @@ This does **not** mean:
 
 - It is not ready for open registration. Device-key objects are stored without verifying their
   signatures, so an account can present keys it did not sign.
-- It has no application services (so no bridges), no OIDC/SSO, no presence, no 3PIDs or email, no
+- It has no application services (so no bridges), no OIDC/SSO, no 3PIDs or email, no
   high-availability mode, no `/metrics`, and its backup-and-restore procedure has never been rehearsed.
+- Presence is local: the dots in a room work, and nothing is sent to or accepted from another
+  server, so people on a peer read offline here and the other way round.
 
 ## Requirements
 
@@ -106,7 +108,7 @@ Measured on `main`, 2026-12-10.
 
 | Domain | Word |
 | --- | --- |
-| Presence | Absent. No `m.presence`, no online/offline |
+| Presence | Local only: derived from activity and streamed inside `/sync`; not federated, and filter sections for it are accepted and ignored |
 | Application services | Absent, so **no bridges** |
 | OIDC / SSO | Absent. Passwords and tokens only |
 | 3PIDs and email | Absent: no verification, no password reset by email |

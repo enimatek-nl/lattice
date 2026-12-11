@@ -38,6 +38,11 @@ type Service struct {
 	// presenceSeen remembers, per account, the last activity this server wrote to storage. It
 	// is the throttle in front of the presence write - see [Service.RecordActivity].
 	presenceSeen sync.Map
+	// presenceStated remembers, per account, the timestamp of the presence statement it last
+	// made about itself (a `PUT /presence` or a `set_presence` on a sync). It is what lets an
+	// activity write through the granularity while that statement is still the reason the answer
+	// reads "away" - see [Service.Presence].
+	presenceStated sync.Map
 	// maxUploadSize limits media uploads in bytes.
 	maxUploadSize int64
 	// reservationWindow is how long a media id minted by POST /_matrix/media/v3/create

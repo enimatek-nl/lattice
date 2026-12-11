@@ -114,8 +114,27 @@ the fully-read marker, `m.read`, `m.read.private` and the reader's own join — 
 from the sync cursor. Sliding sync on `/v4/sync` with long-poll delivery that counts as
 delivered when the client acknowledges it, MSC4186's cancel-and-resend honoured.
 
-**Next.** The remaining `TestSync` deviations (presence, which this server does not have,
-and state events arriving where the filter says they should not) and `TestSyncTimelineGap`.
+**Built: presence, since 2026-12-12.** The `presence` section of a `/sync` carries
+`m.presence` events for the people who share a room with the reader, and only for those
+people. The answer is derived from activity the way Synapse derives it — online for a
+minute after a request, unavailable up to six, offline past that, with the three intervals
+taken from Synapse's own configuration defaults — and an account's own statement
+(`PUT /presence`, or a sync's `set_presence`) is a claim with a timestamp: it may lower the
+answer, never raise it, and the next piece of activity passes it by. What counts as
+activity is measured, not assumed: a sync and anything that changes something, **not** a
+read — otherwise a client polling its own profile cancels its owner's "unavailable" one
+request at a time, which is how one account in this deployment could not stay away from its
+own room list. A change is remembered as the sentence told (`announced` on the row) rather
+than inferred from timestamps, and it takes a position from the same counter as events, with
+`presences` added to the list of tables a sync token covers; a lapse recomputed from both
+sides of its own moment looks like no change at all, and the dot would never go out. A sweep
+every `PresenceExpiryPeriod` writes the transitions the clock creates, so leaving a room
+unanswered is something a client is told about without being asked.
+
+**Next.** The remaining `TestSync` deviations (state events arriving where the filter says
+they should not) and `TestSyncTimelineGap`; presence filters (a filter's `presence` section
+is accepted and ignored), and presence over federation (TODO PR-1) so a peer's people are
+not permanently grey here.
 
 **Later.** The stable sliding-sync path (`/sync` with `pos`) once the clients in this
 deployment ask for it — tracked as ledger row L6, because until they do, dropping `/v4`

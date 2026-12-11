@@ -305,8 +305,32 @@ func (a *App) authenticated(pattern string, handler http.HandlerFunc) {
 // that is there right now.
 func (a *App) noticed(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		a.svc.RecordActivity(auth.GetUserID(r))
+		// Two kinds of request are activity, and reading is not one of them.
+		//
+		// A sync is the heartbeat, and it carries its own answer to "is this person here":
+		// `set_presence=offline` asks for the opposite of what marking presence would do, so the
+		// sync endpoints do this themselves (see [service.Service.PresentOnSync]). Anything that
+		// changes something - sending, joining, typing, uploading - counts too: it is something
+		// done, and a bot that never syncs still shows up as the company it keeps.
+		//
+		// A GET does not. Synapse updates presence on syncing, not on reading, and the difference
+		// is visible the moment somebody says they are away: a client polling its own profile would
+		// cancel its owner's "unavailable" one request at a time, which is how one account of one
+		// household ended up unable to stay away from its own room list.
+		if !isSyncPath(r.URL.Path) && r.Method != http.MethodGet {
+			a.svc.RecordActivity(auth.GetUserID(r))
+		}
 		next(w, r)
+	}
+}
+
+// isSyncPath reports whether a path is one of the sync endpoints, which own their presence.
+func isSyncPath(path string) bool {
+	switch path {
+	case "/_matrix/client/v3/sync", slidingSyncStablePath:
+		return true
+	default:
+		return false
 	}
 }
 

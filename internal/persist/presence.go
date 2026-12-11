@@ -5,19 +5,58 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// Presence is the last known presence state of a user.
+// Presence is what this server knows about one account being there.
+//
+// Two things are kept apart on purpose, because conflating them is what made everybody look
+// offline:
+//
+//   - [Presence.Declared] is what the account itself said, through `PUT /presence/{user}/status`
+//     or through `set_presence` on a sync. It is a statement with a timestamp ([Presence.SentTS])
+//     and it can only ever lower the answer, never raise it.
+//   - [Presence.LastActiveMS] is what this server measured: the last authenticated request it saw
+//     from the account. Synapse derives presence the same way, because a client that never touches
+//     an availability button never sends a statement, and a server that reports only statements
+//     shows a room full of offline people.
+//
+// The answer a client gets is derived from both at the moment of reading (see
+// service.presenceAt), so nothing here needs rewriting when time passes. What does need a record
+// is the one thing time cannot be derived from: that the answer *changed*, and when. That is what
+// [Presence.ChangedPos] and [Presence.ChangedMS] are for - a sync reports an account to the people
+// who share a room with it exactly when the answer at their position differs from the answer now,
+// and it reports it once.
 type Presence struct {
-	UserID          string `json:"user_id" gorm:"uniqueIndex;size:255"`
-	Presence        string `json:"presence" gorm:"size:16"`
-	StatusMsg       string `json:"status_msg" gorm:"size:255"`
-	LastActiveAgo   int64  `json:"last_active_ago"`
-	CurrentlyActive bool   `json:"currently_active"`
-	SentTS          int64  `json:"-"`
-	// LastActiveMS is when this server last saw the account make an authenticated request. It
-	// is what presence is built from: Synapse derives the same thing from request activity, and
-	// a server that only reports what a client PUT says shows everybody offline, because a
-	// client that never touches the availability button never sends one.
+	UserID string `json:"user_id" gorm:"uniqueIndex;size:255"`
+	// Declared is the state the account itself last asked for: "online", "unavailable",
+	// "offline", or empty when it never said anything. The column keeps the name the endpoint
+	// uses, so the rows of a server that predates this field keep their statement - only its
+	// meaning gets sharper: it is a claim with a timestamp, not the answer.
+	Declared  string `json:"presence" gorm:"column:presence;size:16"`
+	StatusMsg string `json:"status_msg" gorm:"size:255"`
+	// LastActiveAgo is kept for the shape of the stored row; the answer never reads it, because
+	// an age is a difference and a difference has to be taken at the moment of reading.
+	LastActiveAgo   int64 `json:"last_active_ago"`
+	CurrentlyActive bool  `json:"currently_active"`
+	// SentTS is when the account made its statement, so the statement can be seen to be older
+	// than the activity that followed it.
+	SentTS int64 `json:"-"`
+	// LastActiveMS is when this server last saw the account make an authenticated request.
 	LastActiveMS int64 `json:"last_active_ms"`
+	// StreamPos is the position the answer was last handed to a sync at, and ChangedMS the moment
+	// that happened. Together they are the record of "what people were told", which is what turns
+	// a state into the transitions a sync has to carry. A row written before this existed carries
+	// 0, which reads as "nobody was ever told anything" - true, and the reason it gets told once.
+	//
+	// The column is called `stream_pos` on purpose: that is the name by which [Database.LatestStreamPos]
+	// knows the tables that hold a position, and a presence announcement that is not in that list is
+	// a change no sync token ever covers - every client would be told the same presence forever.
+	StreamPos int64 `json:"stream_pos" gorm:"index"`
+	ChangedMS int64 `json:"changed_ms"`
+	// Announced is the state people were last told about this account, and the reason a change can
+	// be recognised as one. It cannot be recomputed from the rest: an account that was active at
+	// the very moment it was announced reads as "gone, nine minutes ago" from both sides of that
+	// moment, so a lapse would look like no transition at all and the dot would never go out.
+	// Empty means nobody was ever told anything.
+	Announced string `json:"announced"`
 
 	gorm.Model
 }
@@ -30,6 +69,16 @@ type PresenceRepo interface {
 	// chose alone. Called at most once per granularity interval per account, so an idle server
 	// writes nothing and a busy one writes seconds' worth rather than requests' worth.
 	Touch(userID string, nowMS int64) error
+	// Announce records what was told about this account at pos, at nowMS: the state, and the
+	// message that went with it. It is the only place presence changes are remembered, which is
+	// what lets the next sync tell news from a rerun.
+	Announce(userID, state, statusMsg string, pos, nowMS int64) error
+	// ForUsers lists the rows of the given accounts. An account nobody has seen has no row,
+	// which is the same answer as "offline" and cheaper than a row per account.
+	ForUsers(userIDs []string) ([]*Presence, error)
+	// Candidates lists rows the expiry sweep should look at, oldest announcement first and at
+	// most limit of them, so one pass cannot be made unbounded by a server that grew.
+	Candidates(limit int) ([]*Presence, error)
 }
 
 // PresenceRepoImpl is the GORM backed PresenceRepo.
@@ -55,9 +104,11 @@ func (r *PresenceRepoImpl) Get(userID string) (*Presence, error) {
 	return &presence, err
 }
 
-// NewPresenceRepo returns the PresenceRepo implementation for db.
-func NewPresenceRepo(db *gorm.DB) PresenceRepo {
-	return &PresenceRepoImpl{db: db}
+// NewPresenceRepo returns a PresenceRepo on tx, for a caller that is already inside a
+// transaction - the join that makes somebody known to a room announces them in that same
+// transaction, so a reader cannot see the membership without the announcement.
+func NewPresenceRepo(tx *gorm.DB) PresenceRepo {
+	return &PresenceRepoImpl{db: tx}
 }
 
 // Touch implements [PresenceRepo]. An upsert on the user's own row: the activity is the only
@@ -67,4 +118,44 @@ func (r *PresenceRepoImpl) Touch(userID string, nowMS int64) error {
 		Columns:   []clause.Column{{Name: "user_id"}},
 		DoUpdates: clause.AssignmentColumns([]string{"last_active_ms"}),
 	}).Create(&Presence{UserID: userID, LastActiveMS: nowMS}).Error
+}
+
+// Announce implements [PresenceRepo]. It records the sentence this server told the room, so that
+// "has anything changed since" is a comparison against what was said and not an inference from
+// timestamps - see [Presence.Announced]. It leaves the account's own statement, its activity time
+// and its message alone: those belong to the account, this belongs to the audience.
+func (r *PresenceRepoImpl) Announce(userID, state, statusMsg string, pos, nowMS int64) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "user_id"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"stream_pos": pos,
+			"changed_ms": nowMS,
+			"announced":  state,
+		}),
+	}).Create(&Presence{UserID: userID, StatusMsg: statusMsg, StreamPos: pos, ChangedMS: nowMS,
+		Announced: state}).Error
+}
+
+// ForUsers implements [PresenceRepo]. The list is expected to be the people a sync has to
+// consider, which is a room's members rather than the whole server: an empty list asks nothing
+// and returns nothing, because "everybody" is never what a caller meant.
+func (r *PresenceRepoImpl) ForUsers(userIDs []string) ([]*Presence, error) {
+	if len(userIDs) == 0 {
+		return nil, nil
+	}
+	var rows []*Presence
+	if err := r.db.Where("user_id IN ?", userIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// Candidates implements [PresenceRepo].
+func (r *PresenceRepoImpl) Candidates(limit int) ([]*Presence, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	var rows []*Presence
+	err := r.db.Order("changed_ms asc").Limit(limit).Find(&rows).Error
+	return rows, err
 }

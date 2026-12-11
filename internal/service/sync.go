@@ -17,6 +17,10 @@ type SyncParams struct {
 	Limit     int
 	FilterID  string
 	FilterRaw string
+	// SetPresence is `set_presence` of the sync: whether the one asking is here. It is not
+	// decoration - "offline" is how a client says do not mark me present, and a server that
+	// marks it anyway tells a room somebody is there when that somebody is a hidden tab.
+	SetPresence string
 }
 
 // Sync performs a (long polling) sync for a device.
@@ -34,6 +38,9 @@ func (s *Service) Sync(ctx context.Context, params SyncParams) (*matrix.SyncResp
 	if params.Limit <= 0 || params.Limit > 1000 {
 		params.Limit = 10
 	}
+	// The sync itself is the account saying whether it is there, so it is what marks presence -
+	// not the request that carried it. [Service.PresentOnSync] reads the parameter.
+	s.PresentOnSync(ctx, params.UserID, params.SetPresence)
 
 	notify, cancel := s.hub.Subscribe()
 	defer cancel()
@@ -121,6 +128,18 @@ func (s *Service) buildSync(ctx context.Context, params SyncParams, filter *Sync
 	// client that is sent their events has to fetch them, decrypt them and be careful not to show
 	// them, and in an encrypted room it cannot read them to decide at all.
 	ignored := s.ignoredUsers(ctx, userID)
+
+	// The presence section answers "who of the people I share rooms with changed since this
+	// token". It is carried on every response and empty when nothing changed, and what matters is
+	// that a change is tied to a position rather than to the round it happened in: a client that
+	// is offline for the moment somebody leaves is told on the next round, because the row still
+	// stands past the token it holds.
+	presenceEvents, err := s.presenceEventsForSync(ctx, userID, since, ignored)
+	if err != nil {
+		return nil, false, err
+	}
+	response.Presence = &matrix.Ephemeral{Events: presenceEvents}
+	changed = changed || len(presenceEvents) > 0
 
 	for _, roomID := range joined {
 		room, roomChanged, err := s.joinedRoomSync(ctx, userID, params.DeviceID, roomID, since, params.Limit, filter, ignored)

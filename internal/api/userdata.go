@@ -210,7 +210,7 @@ func (a *App) handleSetPresence(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, err)
 		return
 	}
-	if err := a.svc.SetPresence(r.Context(), r.PathValue("userId"), body.Presence, body.StatusMsg, body.CurrentlyActive); err != nil {
+	if err := a.svc.DeclarePresence(r.Context(), r.PathValue("userId"), body.Presence, body.StatusMsg, body.CurrentlyActive); err != nil {
 		a.writeError(w, r, err)
 		return
 	}

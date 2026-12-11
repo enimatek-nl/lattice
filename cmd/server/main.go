@@ -405,6 +405,11 @@ func main() {
 	// the app: the reader's token is past the only write that ever mentioned them, and a room's typing
 	// is only re-sent when it changed.
 	stopTyping := svc.StartTypingExpiry(ctx, service.TypingExpiryPeriod)
+	// Presence is derived from a clock, so it changes while nobody asks: the person who stopped
+	// talking is unavailable, and five minutes later not here. Without this sweep a green dot
+	// stays green until that person does something, which is the same wrong picture in the other
+	// direction as a dot that never lights up.
+	stopPresence := svc.StartPresenceExpiry(ctx, service.PresenceExpiryPeriod)
 
 	errs := make(chan error, len(doors))
 	for _, entry := range doors {
@@ -439,6 +444,7 @@ func main() {
 	}
 	stopPush()
 	stopTyping()
+	stopPresence()
 	stopLiveKit()
 	stopOutbox()
 	stopDelayed()

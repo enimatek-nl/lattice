@@ -24,6 +24,15 @@ import (
 func (a *App) handleSync(w http.ResponseWriter, r *http.Request) {
 	userID := auth.GetUserID(r)
 	params := service.SyncParams{UserID: userID, DeviceID: auth.GetDeviceID(r)}
+	if raw := queryValue(r, "set_presence", ""); raw != "" {
+		switch raw {
+		case "online", "offline", "unavailable":
+			params.SetPresence = raw
+		default:
+			a.writeError(w, r, matrix.ErrInvalidParam("set_presence %q is not online, offline or unavailable", raw))
+			return
+		}
+	}
 
 	if since := queryValue(r, "since", ""); since != "" {
 		// A position this server did not issue is the one the imported account's app still holds.

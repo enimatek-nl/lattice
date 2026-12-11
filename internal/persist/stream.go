@@ -25,6 +25,9 @@ var streamModels = []any{
 	&DeviceKey{},
 	&DeviceListChange{},
 	&Notification{},
+	// Presence announces a change that is not an event, and a sync token has to cover it like any
+	// other: see [Presence.StreamPos].
+	&Presence{},
 }
 
 // LatestStreamPos returns the highest event stream position the database holds, across every

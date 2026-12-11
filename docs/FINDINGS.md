@@ -4477,3 +4477,56 @@ always asked with a token.
 The lesson is not "the previewer was broken" — it is that a feature whose whole shape is *going out because
 someone asked* has to be tested with the credentials of someone who did not ask. The tokenless request is
 now a test, and it is the first thing to write for any future endpoint that reaches outward.
+
+## Availability is derived, and what it is derived from is the whole feature (2026-12-12)
+
+Presence was the last domain that was advertised as absent and it was absent for a specific and
+instructive reason: the field existed, the row existed, the endpoint answered, and nothing was ever
+*streamed*. `SyncResponse.Presence` was never filled, and matrix-js-sdk has no presence polling to
+fall back on — no `src/presence.ts`, no `getUserPresence` call left in the sync loop — so a client
+that had once painted a dot had no way to learn anything new about it. Element X was unaffected for
+the opposite reason: MSC3575 carries no presence at all, so its room list simply never asked.
+
+* **Reading is not being there.** Every authenticated request ran the activity write, so a client
+  that asked not to be marked present (`set_presence=offline`) was marked present anyway, and — the
+  symptom that made this visible — an account that had said "unavailable" was silently contradicted
+  by its own client polling its own profile. Synapse updates presence in `user_syncing`
+  (`handlers/events.py`), which a `/sync` calls and a `GET` does not. Here: a sync and anything that
+  changes something count; reads do not. That single distinction is what let the old expectation in
+  `tests/compat/userdata_test.go` — *PUT unavailable, GET, read unavailable* — hold again.
+* **A claim is a claim with a timestamp.** A hand-set state used to be the answer forever, so the
+  one account in this deployment that had said "unavailable" on 2026-12-06 would keep its half-on dot
+  for as long as it never said anything else. The rule now reads the row's statement against its own
+  `sent_ts`: it may lower the derived state, never raise it, and the first activity past that
+  timestamp passes it by. Same shape as Synapse raising a device's `UNAVAILABLE` on the next sync.
+* **What was told cannot be recomputed from what is stored.** The first version decided a change by
+  comparing `presenceAt(row, changed_ms)` with `presenceAt(row, now)`. It looked right and could not
+  fire: when the announcement happens in the same millisecond as the activity — which is nearly
+  always — both sides read the same clock distance, so nine minutes later the lapse read as "no
+  transition" and the dot stayed on. Fixed by storing the sentence (`announced` on the row) instead
+  of deriving it. The general form: *a transition is a comparison against what was said, not against
+  what the numbers were.*
+* **A change that no token covers is a change told forever.** Presence announcements allocate from
+  the event stream counter, but `committedStreamPos` — the position a `/sync` token names — is read
+  from the tables listed in `persist.streamModels`. Presence was not in that list, so every
+  announcement sat *ahead* of every token issued after it and bob was told alice was online on every
+  round trip, forever. Adding `&Presence{}` (and naming the column `stream_pos` so the existing
+  query finds it) made the token cover it. The trap for anyone adding a new streamed thing later:
+  the list, not the counter, decides what a token means.
+* **Anonymous read of who is home.** `GET /presence/{userId}/status` was registered without
+  authentication; `curl` from this jail answered `{"presence":"online","currently_active":true,
+  "last_active_ago":0}` for a real account, and the difference between `200 offline` and `404` is an
+  account-existence oracle. The specification names `security: accessTokenBearer` and Synapse calls
+  `get_user_by_req`; the route is `a.authenticated` now, pinned by a test that asserts the anonymous
+  question is refused. Third instance of the same class in a week (`/preview_url` was the second) —
+  the audit of unauthenticated routes is now a standing item rather than a discovery.
+* **Not federated.** Nothing sends `m.presence` and an incoming one is dropped on receipt, so both
+  directions of "is my counterpart there" answer offline; `TestRemotePresence` stays blocked on
+  purpose. The expiry sweep refuses rows whose domain is not this server's: speaking about another
+  server's users, under our own name, is how a homeserver starts inventing presence.
+
+Tests: `tests/compat/presence_test.go` (activity, not the button; no repeats; the audience is the
+room; `set_presence` honoured; a stated "away" ends at activity; a join introduces both ways; an
+unsigned caller is refused). Every one of those was red first, and three of them were red for
+reasons this entry did not predict — the recomputed transition, the uncovered token position, and a
+test harness whose frozen clock put "new activity" in the same millisecond as the baseline.
