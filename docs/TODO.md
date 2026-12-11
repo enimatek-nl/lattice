@@ -226,6 +226,18 @@ release tag goes in — and none of those are code.
       {"presence":"online","last_active_ago":0}` voor een vreemde. Het oude `TestPresence` deelde
       géén kamer en moest dus op de klok: deelnemen is activiteit, dus de ledig-check laat de klok
       negen minuten draaien — en het lezen van andermans presence blijft géén activiteit.
+* [x] **OPS-5 — Publicatie van een kamer is een eigen besluit** — **op main, nog niet live**
+      (2026-12-12, vonden wij toen wij bij het bijwerken van de README de levende kamerdirectory
+      lazen: dertien proefkamers, netjes ongepubliceerd bedoeld, keurig openbaar te zien).
+      `CreateRoom` liet `visibility` op `public` vallen zodra de join-rule `public` werd — en die
+      wordt dat al zonder enige preset — dus een `POST /createRoom` met alleen een naam zette de
+      kamer in de directory. Synapse publiceert uitsluitend op het expliciete `visibility:
+      "public"`-veld van het create-verzoek (Element stuurt het bij "Anyone can find and join").
+      Nu: publiceren kost een besluit, een onbekende waarde is 400 vóór de kamer er is, en
+      `TestAPublicChatPresetIsNotPublishedToTheDirectory` dekt de drie vormen (rood gezien met
+      `"name":"just joinable, not advertised"` in de chunk). Twee oudere tests moesten het hardop
+      gaan vragen — `TestCreateRoom` en de federatieve directory-tests verwachtten publicatie zonder
+      erom te vragen, dus de aanname van de server stond in de tests geschreven.
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
       genegeerd; `types`, `not_types` en `senders` moeten ook voor de `m.presence`-events van de
       toepassing worden.

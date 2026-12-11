@@ -2,6 +2,7 @@ package compat
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +17,10 @@ func TestCreateRoom(t *testing.T) {
 		"topic":           "General chatter",
 		"preset":          "public_chat",
 		"room_alias_name": "lobby",
+		// Asked out loud: the room belongs in the directory. The join rule alone does not say that
+		// (TestAPublicChatPresetIsNotPublishedToTheDirectory), and this test reads the directory
+		// entry below, so it has to be the request that asks for it.
+		"visibility": "public",
 	})
 
 	joined := server.MustDo(http.MethodGet, "/_matrix/client/v3/joined_rooms", alice.Token, nil, http.StatusOK)
@@ -296,4 +301,42 @@ func keys(set map[string]bool) []string {
 		out = append(out, key)
 	}
 	return out
+}
+
+// TestAPublicChatPresetIsNotPublishedToTheDirectory is a privacy rule read from the wrong side for
+// as long as the feature existed. `preset: public_chat` says who may join and what history they see;
+// publication is a separate decision, `visibility: "public"`, which Element sends when a person ticks
+// "Anyone can find and join" and which a bot, a script or a spec-reading client does not send at all.
+// Synapse publishes only on that flag. Here the preset was read as the answer to both questions, so
+// every room created without an explicit visibility - including the thirteen probe rooms that this
+// turned up on the live server - walked into a directory that answers unauthenticated.
+func TestAPublicChatPresetIsNotPublishedToTheDirectory(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+
+	quiet := server.CreateRoom(alice, map[string]any{
+		"preset": "public_chat", "name": "just joinable, not advertised",
+	})
+	listed := server.CreateRoom(alice, map[string]any{
+		"preset": "public_chat", "visibility": "public", "name": "find me",
+	})
+	secret := server.CreateRoom(alice, map[string]any{"preset": "private_chat", "name": "the family one"})
+
+	chunk := func() string {
+		response := server.Do(http.MethodGet, "/_matrix/client/v3/publicRooms?limit=100", "", nil)
+		if response.Status != http.StatusOK {
+			t.Fatalf("the room directory answers %d: %s", response.Status, response.Raw)
+		}
+		return string(response.Raw)
+	}
+	body := chunk()
+	if strings.Contains(body, quiet) {
+		t.Errorf("a room that only asked to be joinable is published to the directory: %s", body)
+	}
+	if !strings.Contains(body, listed) {
+		t.Errorf("a room that asked to be published is not in the directory: %s", body)
+	}
+	if strings.Contains(chunk(), secret) {
+		t.Errorf("a private_chat room is in the directory: %s", chunk())
+	}
 }

@@ -4718,3 +4718,29 @@ local account, and the answer is a small biography — `{"presence":"online","cu
   want 403`. And the old `TestPresence` had to move to a clock, because joining a room *is* activity:
   the action that makes a question legal is the action that makes the person asked about no longer
   idle, and the test wanted both.
+
+## Een preset is geen publicatie (2026-12-12)
+
+While refreshing the README's presence row, the live room directory was read to check one detail and
+answered - **unauthenticated**, which is correct - with thirteen rooms. All thirteen were probe rooms
+left behind by earlier live tests. None of them had ever asked to be published.
+
+* `CreateRoom` inferred publication from the join rule: `visibility` defaulted to `public` when the
+  preset resolved to `join_rule: public`, and `presetDefaults` resolves `join_rule: public` when the
+  request names no preset at all. So a `POST /createRoom` with only a name - what a script writes -
+  put the room in the directory. `preset: public_chat` answers *who may join and what history they
+  see*; it is not a decision to advertise.
+* Synapse publishes only on the explicit `visibility: "public"` create parameter, and Element sends
+  that parameter when a person ticks "Anyone can find and join". A drop-in replacement that publishes
+  more than the server it replaces has leaked thirteen room names here and would leak a family room
+  the first time a bot created one.
+* `TestAPublicChatPresetIsNotPublishedToTheDirectory` pins all three shapes (joinable-only out,
+  explicitly published in, private out), red first: the answer carried `"name":"just joinable, not
+  advertised"` in the chunk.
+* An unnamed value is now refused at the door (`visibility` must be `public` or `private`, 400) rather
+  than stored and read back as neither.
+* Two older tests had to be told out loud: `TestCreateRoom` and the federation directory tests
+  expected their rooms in the directory while never asking for it - which is the same assumption the
+  server had, written into the tests. They now send `visibility: "public"`.
+* `TestAJoinNamesTheDeviceListsThePeerShouldExpect` went red once during the run and green alone:
+  the known device-list flake in `tests/federation/keys_test.go`, unrelated to this change.

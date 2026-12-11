@@ -63,8 +63,8 @@ func TestARemoteDirectoryIsAskedOfTheServerThatPublishesIt(t *testing.T) {
 	one, two := c.one(), c.two()
 	alice := one.register("alice", "wonderland")
 	bob := two.register("bob", "wonderland")
-	one.createRoom(alice, map[string]any{"preset": "public_chat", "name": "Garden"})
-	two.createRoom(bob, map[string]any{"preset": "public_chat", "name": "Workshop"})
+	one.createRoom(alice, map[string]any{"preset": "public_chat", "visibility": "public", "name": "Garden"})
+	two.createRoom(bob, map[string]any{"preset": "public_chat", "visibility": "public", "name": "Workshop"})
 
 	remote := namesOf(directoryPage(t, two, bob, "server="+one.name))
 	if !remote["Garden"] {
@@ -108,8 +108,8 @@ func TestAPublishedRoomHidesItselfFromTheServerItExcludes(t *testing.T) {
 	one, two := c.one(), c.two()
 	alice := one.register("alice", "wonderland")
 	bob := two.register("bob", "wonderland")
-	garden := one.createRoom(alice, map[string]any{"preset": "public_chat", "name": "Garden"})
-	one.createRoom(alice, map[string]any{"preset": "public_chat", "name": "Orchard"})
+	garden := one.createRoom(alice, map[string]any{"preset": "public_chat", "visibility": "public", "name": "Garden"})
+	one.createRoom(alice, map[string]any{"preset": "public_chat", "visibility": "public", "name": "Orchard"})
 
 	before := namesOf(directoryPage(t, two, bob, "server="+one.name))
 	if !before["Garden"] {
@@ -141,7 +141,7 @@ func TestARemoteAliasIsResolvedByTheServerThatHostsIt(t *testing.T) {
 	alice := one.register("alice", "wonderland")
 	bob := two.register("bob", "wonderland")
 
-	roomID := one.createRoom(alice, map[string]any{"preset": "public_chat", "name": "Тайный сад"})
+	roomID := one.createRoom(alice, map[string]any{"preset": "public_chat", "visibility": "public", "name": "Тайный сад"})
 	alias := "#тот-самый:" + one.name
 	addAlias(t, one, alice, alias, roomID)
 
@@ -199,7 +199,7 @@ func TestASpaceServesItsOwnSideToAPeer(t *testing.T) {
 		"name":             "Described space",
 		"creation_content": map[string]any{"type": "m.space"},
 	})
-	child := one.createRoom(alice, map[string]any{"preset": "public_chat", "name": "Described room"})
+	child := one.createRoom(alice, map[string]any{"preset": "public_chat", "visibility": "public", "name": "Described room"})
 	worldReadable(t, one, alice, space)
 	worldReadable(t, one, alice, child)
 	linkSpace(t, one, alice, space, child, one.name)

@@ -69,6 +69,12 @@ func (s *Service) CreateRoom(ctx context.Context, params CreateRoomParams) (*per
 	}
 	params.RoomVersion = version
 
+	// Asked before the room exists: a request that names a visibility which is not one of the two
+	// must not leave a room behind with a directory entry nobody can read.
+	if params.Visibility != "" && params.Visibility != "public" && params.Visibility != "private" {
+		return nil, matrix.ErrInvalidParam("visibility must be public or private")
+	}
+
 	preset := s.presetDefaults(params)
 
 	// The create event content is built before the room exists, because in a room version
@@ -127,12 +133,15 @@ func (s *Service) CreateRoom(ctx context.Context, params CreateRoomParams) (*per
 		}
 	}
 
+	// Publication is its own decision and the request has to make it. Synapse reads only the
+	// `visibility` flag here, and that is the reading to copy: `preset: public_chat` answers "who may
+	// join, and what history do they see", not "advertise this in the room directory" - a directory
+	// which answers unauthenticated, so guessing the second question from the first puts a room name
+	// in public hands because a script did not think to say otherwise. Element asks explicitly when a
+	// person ticks "Anyone can find and join"; bots and spec-reading clients do not.
 	visibility := params.Visibility
 	if visibility == "" {
 		visibility = "private"
-		if preset.JoinRule == matrix.JoinRulesPublic {
-			visibility = "public"
-		}
 	}
 	if err := s.db.VisibilityRepo.Set(roomID, visibility); err != nil {
 		return nil, matrix.ErrInternal(err)
