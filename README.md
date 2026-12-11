@@ -33,8 +33,8 @@ This does **not** mean:
   signatures, so an account can present keys it did not sign.
 - It has no application services (so no bridges), no OIDC/SSO, no 3PIDs or email, no
   high-availability mode, no `/metrics`, and its backup-and-restore procedure has never been rehearsed.
-- Presence filters are accepted and ignored, and there is no presence *query*: presence is told, so a
-  server that joins a room late is handed what is known rather than asking for it.
+- Presence is told, not asked: a server that joins a room late is handed what is known, and the
+  query endpoint answers only inside a shared room. Presence *filters* are accepted and ignored.
 
 ## Requirements
 
@@ -71,7 +71,7 @@ flag, generated from the same table the server reads.
 
 ## Status
 
-Measured on `main`, 2026-12-10.
+Measured on `main`, 2026-12-12.
 
 | | |
 | --- | --- |
@@ -80,8 +80,8 @@ Measured on `main`, 2026-12-10.
 | Flags | **43**, listed by `./lattice -h`, generated from the same table the server reads |
 | Specification | `/versions` answers **v1.0 → v1.11** plus 11 unstable flags; the MSC4143 and MSC4195 flags appear only when calling is configured |
 | Room versions | **1–12**, new rooms default to **11** — so derived event ids are hashed, verified, sent and read |
-| Own tests | **578 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
-| Upstream suite | Complement `e3fcff1`: client API **89 green / 15 red / 2 skipped of 106**, federation **77 green / 14 red of 91**, and no red outside a block list. `TestUrlPreview` joined the green side on 2026-12-11 with the previewer; the tally above predates it ([docs/COMPLEMENT.md](docs/COMPLEMENT.md)) |
+| Own tests | **588 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
+| Upstream suite | Complement `e3fcff1`, run on `main` 2026-12-12: client API **92 green / 0 red / 2 skipped of 94 asked**, federation **78 green / 0 red of 78 asked**. What a full run does not ask is named in the two block lists (14 client, 13 federation), and no red has ever appeared outside one ([docs/COMPLEMENT.md](docs/COMPLEMENT.md)) |
 | Maturity | beta, invite-only — see the two lists above |
 
 ## What works
@@ -95,6 +95,7 @@ Measured on `main`, 2026-12-10.
 | Reading a room | `/messages`, `/context`, `/relations`, `/search`, `/event`, `/hierarchy`, `/timestamp_to_event` |
 | Late joiners | The state a join hands over **and the past**: a page that runs out locally asks a peer over `/backfill` |
 | Sync | v2 `/sync` with filters, lazy loading and room summaries; sliding sync `/v4/sync` with acknowledged long-polls |
+| Presence | Derived from activity on Synapse's clock (online 60 s, unavailable 5 min), streamed in `/sync` to the people who share a room — the reader themself included — and told to peers as `m.presence`: a server arriving late is handed who is there, a peer that goes quiet is repeated at 25 min and forgotten at 30 |
 | Reads and receipts | Keyed by room, user, type **and thread**; `/read-markers`, fully-read markers |
 | Notifications | Specification default push rules, overrides and conditions, pushers, real `notify` requests with retries and a worker per gateway |
 | Encryption plumbing | `/keys/upload·query·claim`, one-time and fallback keys, cross-signing with self-signature checks, server-side key backup, `/send-to-device`, device-list announcements |
@@ -108,7 +109,7 @@ Measured on `main`, 2026-12-10.
 
 | Domain | Word |
 | --- | --- |
-| Presence | Derived from activity, streamed inside `/sync`, and federated (`push` EDUs, join handover, 25-minute repeat). Filter sections for it are accepted and ignored |
+| Presence | Only the filters: a `presence` section of a filter is accepted and ignored, so a client cannot ask for less of it |
 | Application services | Absent, so **no bridges** |
 | OIDC / SSO | Absent. Passwords and tokens only |
 | 3PIDs and email | Absent: no verification, no password reset by email |
@@ -129,7 +130,7 @@ Five jobs run on every push, and each publishes its report on the run's page.
 
 | Job | Asks |
 | --- | --- |
-| `tests` | `go vet`, `gofmt -s`, `golangci-lint 2.15.0`, and 578 tests: unit, compat over real HTTP, and a two-server federation cluster |
+| `tests` | `go vet`, `gofmt -s`, `golangci-lint 2.15.0`, and 588 tests: unit, compat over real HTTP, and a two-server federation cluster |
 | `race` | The same suites under `-race` — the one bug class you cannot see by reading |
 | `fuzz` | Every fuzz target once, 20 s each (90 s weekly). Over 153 million inputs so far, three real bugs refused: an empty event id in `auth_events`, a peer's declared media type carrying a header line into our own response, and a sliding-sync page past the end of a shrinking list answering with a room nobody asked for |
 | `security` | `govulncheck`, `gitleaks`, `gosec` — see below |
