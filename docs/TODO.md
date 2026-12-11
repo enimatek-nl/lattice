@@ -26,7 +26,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.61` on `matrix.example.org`** (rolled out 2026-12-12) — previews aan, **presence live**: `m.presence` in every `/sync` for the people who share a room, derived from activity, `GET /presence/{userId}/status` behind a token - one homeserver, since the
+| Live | **`Lattice/0.2.61` on `matrix.example.org`**, image `9fc13fddbc5d`, `NRestarts=0`, rolled out 2026-12-12 (rollback image `ea7fb4825f4d` = 0.2.60) — previews aan, **presence live**: `m.presence` in every `/sync` for the people who share a room, derived from activity, `GET /presence/{userId}/status` behind a token. Veldbewijs diezelfde middag met twee wegwerp-accounts in een privé-kamer: een uitspraak `unavailable` kwam bij de ander aan met `status_msg` erbij (`currently_active: true`, `last_active_ago: 0`), één bericht van dezelfde persoon bracht hem terug op `online` zonder dat er een knop was ingedrukt, de volgende sync herhaalde niets, en `curl` zonder token kreeg op alle drie de deuren `401 M_MISSING_TOKEN` (`/presence/…/status`, `/_matrix/media/v3/preview_url`, `/_matrix/client/v1/media/preview_url`). De accounts zijn gedeactiveerd; de kamer `presence-proef` blijft als meetrest achter, voor niemand zichtbaar - one homeserver, since the
  project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
  carries the three refusals the fuzz targets earned - an event citing an empty event id is refused
  rather than reaching its callers as a parent nobody can be asked about; a peer's declared media type
@@ -137,7 +137,7 @@ release tag goes in — and none of those are code.
 * [ ] **SY-3 — `state_after` on `/sync`**, and the top-level `org.matrix.msc3814.e2ee` section
       filled or removed rather than left empty. The `presence` half of this line is done —
       it is filled with the transitions of the people who share a room with the reader.
-* [x] **PR-1 — De groene bolletjes weer laten werken** — **gedaan op main, nog niet live**
+* [x] **PR-1 — De groene bolletjes weer laten werken** — **gedaan, live in v0.2.61**
       (2026-12-12). Het veld bestond en deed niets: `/sync` vulde `Presence` nooit, en
       matrix-js-sdk heeft geen presence-polling meer (geen `src/presence.ts`, geen
       `getUserPresence`), dus een webclient die ooit een stip heeft geschilderd houdt die.
@@ -159,6 +159,7 @@ release tag goes in — and none of those are code.
       gehaald en draaiden mee in de advisory-run op deze commit (run 48770812341, 2026-12-12):
       `PASS TestPresence` en `PASS TestPresenceSyncDifferentRooms`; de suites eindigden
       **csapi 92 groen / 0 rood / 2 overgeslagen van 94 gevraagde** en **fed 77 / 0 van 77**.
+      Veldbewijs op `matrix.example.org` in dezelfde release (rij "Live" bovenaan).
       Restant: `TestRemotePresence` (fed) — dat is PR-2 hieronder.
 * [ ] **PR-2 — Presence over federation:** `m.presence` wordt nu naar geen enkele peer gestuurd en
       een inkomende wordt geaccepteerd en weggegooid (`fedrecv.go`), dus dit huis is voor elke
