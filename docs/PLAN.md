@@ -5,7 +5,8 @@ months. That history is frozen in [ARCHIVE-2026-12.md](ARCHIVE-2026-12.md).
 
 Three documents, no overlap:
 
-* **README.md** — what exists today, measured.
+* **README.md** — what exists today, measured. Badges and numbers, short sections; it links here for
+  any sentence longer than three.
 * **PLAN.md** (this file) — the direction per domain: what is built, what is next, what
   is later, what is deliberately not carried.
 * **TODO.md** — the open items, one line each, in the same domain order, with the test
