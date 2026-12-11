@@ -29,8 +29,11 @@ TestSync
 TestSyncTimelineGap
 TestThreadedReceipts
 TestThreadsEndpoint
-TestUrlPreview
 
+# Green on 2026-12-11 (dispatch run 48749800495, asked alone and in compliance mode): TestUrlPreview.
+# It was blocked as "unimplemented", which was true and which the README managed to describe as a
+# partial feature; the fetcher that closed it is in internal/urlpreview, switched on for the suite in
+# deploy/complement/entrypoint.sh because the harness's own web server sits on a private network.
 # Green again on 2026-12-06 (run 47623677684): TestMessagesOverFederation. Red for as long as
 # docs/COMPLEMENT.md has existed; it needed a peer to be asked, and then it needed the answer this
 # server gives to honour the parameter the asker writes (docs/FINDINGS.md, 2026-12-05/06).

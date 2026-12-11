@@ -79,7 +79,7 @@ Measured on `main`, 2026-12-10.
 | Specification | `/versions` answers **v1.0 → v1.11** plus 11 unstable flags; the MSC4143 and MSC4195 flags appear only when calling is configured |
 | Room versions | **1–12**, new rooms default to **11** — so derived event ids are hashed, verified, sent and read |
 | Own tests | **555 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
-| Upstream suite | Complement `e3fcff1`: client API **89 green / 15 red / 2 skipped of 106**, federation **77 green / 14 red of 91**, and no red outside a block list ([docs/COMPLEMENT.md](docs/COMPLEMENT.md)) |
+| Upstream suite | Complement `e3fcff1`: client API **89 green / 15 red / 2 skipped of 106**, federation **77 green / 14 red of 91**, and no red outside a block list. `TestUrlPreview` joined the green side on 2026-12-11 with the previewer; the tally above predates it ([docs/COMPLEMENT.md](docs/COMPLEMENT.md)) |
 | Maturity | beta, invite-only — see the two lists above |
 
 ## What works
