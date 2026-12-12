@@ -296,9 +296,10 @@ positions, forward extremities, delayed events still marked sending). Admin-only
 for the federation queue and the legacy ledger. Registration can be switched off with one
 flag.
 
-**Next.** `/metrics` — a small, honest set (queue depth and age per destination, events
-per minute, sync connections, backfill asks and what they returned) — because every
-diagnosis this month was made by reading a log, and some of them arrived too late.
+**Next.** `/metrics` — a small, honest set (events per minute, sync connections, backfill
+asks and what they returned) — because every diagnosis this month was made by reading a log,
+and some of them arrived too late. Queue depth and age per destination already have an answer
+(`GET /_lattice/federation/queue` and `lattice federation-drop`); the rest still does not.
 
 **Later.** **Backup and restore rehearsed** (a file copy of a live SQLite database is easy
 to get wrong, and it is untested); a rotation drill for the signing key; HA — stated as out

@@ -14,7 +14,7 @@
 
 Lattice is a Matrix homeserver written in Go: **one binary, one SQLite file, no external services**.
 
-- **Small to run.** No Redis, no PostgreSQL, no workers, no message bus — 43 flags and one file to back
+- **Small to run.** No Redis, no PostgreSQL, no workers, no message bus — 44 flags and one file to back
   up.
 - **Spec-first.** 180 of the 234 endpoints in the specification index are implemented, plus 59 routes
   clients ask for that the index does not name. Where the specification can be read, it is read.
@@ -78,7 +78,7 @@ Measured on `main`, 2026-12-12.
 | Flags | **43**, listed by `./lattice -h`, generated from the same table the server reads |
 | Specification | `/versions` answers **v1.0 → v1.11** plus 11 unstable flags; the MSC4143 and MSC4195 flags appear only when calling is configured |
 | Room versions | **1–12**, new rooms default to **11** — so derived event ids are hashed, verified, sent and read |
-| Own tests | **588 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
+| Own tests | **597 tests** and **12 fuzz targets** (`go test ./tests/... ./internal/...`), 2 skipped with their reason above the skip |
 | Upstream suite | Complement `e3fcff1`, run on `main` 2026-12-12: client API **92 green / 0 red / 2 skipped of 94 asked**, federation **78 green / 0 red of 78 asked**. What a full run does not ask is named in the two block lists (14 client, 13 federation), and no red has ever appeared outside one ([docs/COMPLEMENT.md](docs/COMPLEMENT.md)) |
 | Maturity | beta, invite-only — see the two lists above |
 
@@ -102,7 +102,7 @@ Measured on `main`, 2026-12-12.
 | Calls (MatrixRTC) | LiveKit behind three flags: MSC4143/MSC4195 tokens, slot naming that matches the SFU, a reconciler that cannot seat someone twice, MSC4140 delayed events |
 | Media | Upload, download, thumbnails, remote media through the local server, bytes on the filesystem under `-media-path`, streaming both ways |
 | URL previews | A page's Open Graph — or `oEmbed`, mapped as Synapse maps it — answered from the page itself, its picture re-hosted here, `cache_age` as its lifetime. **Off until `-url-previews`**, and then only for a signed-in caller: non-public addresses are refused at the dial (CGNAT and unique-local included), and a consent wall or an error page yields no card |
-| Operators | `add-user · remove-user · users · set-admin · import-synapse · media-unspool`, a readable federation queue, a legacy-usage ledger, start-time repairs |
+| Operators | `add-user · remove-user · users · set-admin · import-synapse · media-unspool · federation-drop`, a federation queue readable per destination (attempts, next try, last error) that also stops retrying what it dropped, a legacy-usage ledger, start-time repairs |
 | Migration from Synapse | `lattice import-synapse` carries accounts, passwords, devices, keys, cross-signing, account data, SSSS, key backup, push rules, pushers, filters, live sessions, rooms, media and history — built and measured, not yet certified ([docs/MIGRATE.md](docs/MIGRATE.md)) |
 
 ## What is missing
@@ -128,7 +128,7 @@ Five jobs run on every push, and each publishes its report on the run's page.
 
 | Job | Asks |
 | --- | --- |
-| `tests` | `go vet`, `gofmt -s`, `golangci-lint 2.15.0`, and 588 tests: unit, compat over real HTTP, and a two-server federation cluster |
+| `tests` | `go vet`, `gofmt -s`, `golangci-lint 2.15.0`, and 597 tests: unit, compat over real HTTP, and a two-server federation cluster |
 | `race` | The same suites under `-race` — the one bug class you cannot see by reading |
 | `fuzz` | Every fuzz target once, 20 s each (90 s weekly). Over 153 million inputs so far, three real bugs refused: an empty event id in `auth_events`, a peer's declared media type carrying a header line into our own response, and a sliding-sync page past the end of a shrinking list answering with a room nobody asked for |
 | `security` | `govulncheck`, `gitleaks`, `gosec` — see below |

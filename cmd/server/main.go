@@ -62,6 +62,8 @@ func main() {
 		maxUpload         = flag.Int64("max-upload-size", service.DefaultMaxUploadSize, "maximum media upload size in bytes")
 		reservationWindow = flag.Duration("media-reservation-window", service.DefaultMediaReservationWindow,
 			"how long a media id created by POST /_matrix/media/v3/create waits for its bytes")
+		federationOutboxAge = flag.Duration("federation-outbox-age", service.OutboxAge,
+			"how long traffic queued for a peer survives the housekeeping; 0 keeps it until it is delivered")
 		allowGuests  = flag.Bool("allow-guests", true, "allow guest account creation")
 		disableReg   = flag.Bool("disable-registration", false, "disable self-service registration")
 		corsOrigin   = flag.String("cors-origin", "*", "allowed CORS origin, or a comma separated list")
@@ -191,6 +193,7 @@ func main() {
 		service.WithMaxUploadSize(*maxUpload),
 		service.WithMediaDir(resolveMediaPath(*mediaPath, *dbPath)),
 		service.WithMediaReservationWindow(*reservationWindow),
+		service.WithFederationOutboxAge(*federationOutboxAge),
 		service.WithRegistrationSecrets(splitList(*registrationSecrets)...),
 		service.WithPublicBaseURL(*publicBaseURL),
 		service.WithFederation(*federationOn),

@@ -301,7 +301,27 @@ release tag goes in — and none of those are code.
       work already done).
 
 ## Federation
-* [ ] **FL-1 - Transactions for a destination that answers nothing.** The startup line counts them
+* [x] **FL-1 - Transactions for a destination that answers nothing** — **op main (2026-12-12),
+      nog niet live** (volgende release; de bundelregel). De wachtrij groeide zonder einde én
+      zonder zeg: gemeten **1 553 items over 4 bestemmingen**, waarvan **1 541 voor één peer die
+      zes dagen geleden zweeg na 968 pogingen**, plus vier items voor een server die ontmanteld
+      is en ze dus nooit kan ontvangen. Drie stukken, elk rood gezien:
+      *horizon* — `RunMaintenance` laat verkeer ouder dan `-federation-outbox-age` (default
+      `service.OutboxAge` = 24 h, 0 = bewaar tot het bezorgd is) gaan en rapporteert het aantal;
+      `OutboxRepo.Prune` stond al in het contract mét het betoog ("een PDU die een dag niet
+      bezorgd kon worden is een PDU waar de kamer voorbij is, via de graaf terug te halen") maar
+      had géén enkele aanroep en géén enkele test;
+      *bonnetje* — `DropDestination` geeft aantal, pdu/edu-split, oudste en nieuwste, wat bleef,
+      en de transaction in flight die met de lege queue meegaat (die bewaart zijn eigen payload,
+      dus achterlaten zet de gedropte bytes bij de volgende poging weer op de draad) - gemeten als
+      de eenige stille manier waarop een drop kon falen: herhaaldelijk;
+      *commando* — `lattice federation-drop [<bestemming>] [-older-than …] [-yes]`: zonder naam de
+      lijst per bestemming (oudste eerst, met pogingen en laatste fout), met naam een rapport dat
+      níét verandert, met `-yes` de drop met receipt. De naam is `federation-drop` en niet
+      `federation-flush`, want `-federation-flush` is al de *interval*-vlag van de server ("hoe
+      vaak verkeer naar een peer opnieuw wordt geprobeerd", default 1 s). Toetsen: droppen zonder `-yes` verandert niets; een onbekende
+      bestemming zegt dat en noemt wat er wél staat; een buur-bestemming blijft onaangeroerd; een
+      peer met werk houdt zijn retry. Bewezen door de twee fouten in te bouwen (retry blijft staan; alle transactions weg). The startup line counts them
       flat - `463 queued transaction(s) … waiting for peers` - and the measurement behind it is
       460 rows for one peer whose well-known and `:8448` both refuse a connection, plus one row for a
       server that no longer exists. *Proof:* `/versions`-style visibility first (`GET

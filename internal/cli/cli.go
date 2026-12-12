@@ -32,13 +32,14 @@ import (
 
 // The operator commands, in the order they are listed in the usage message.
 const (
-	AddUser       = "add-user"
-	RemoveUser    = "remove-user"
-	SetAdmin      = "set-admin"
-	Users         = "users"
-	ImportSynapse = "import-synapse"
-	MediaUnspool  = "media-unspool"
-	Help          = "help"
+	AddUser        = "add-user"
+	RemoveUser     = "remove-user"
+	SetAdmin       = "set-admin"
+	Users          = "users"
+	ImportSynapse  = "import-synapse"
+	MediaUnspool   = "media-unspool"
+	FederationDrop = "federation-drop"
+	Help           = "help"
 )
 
 // The three helpers below are the package's only way of writing to an operator's
@@ -100,6 +101,7 @@ func commands() []command {
 		{name: Users, summary: "list the accounts in a database", usage: usageUsers, run: runUsers},
 		{name: ImportSynapse, summary: "read the accounts of a Synapse database (reports only for now)", usage: usageImportSynapse, run: runImportSynapse},
 		{name: MediaUnspool, summary: "move content bytes out of the database into a directory", usage: usageMediaUnspool, run: runMediaUnspool},
+		{name: FederationDrop, summary: "report the federation queue, or drop what is owed to one peer", usage: usageFederationDrop, run: runFederationDrop},
 		{name: Help, summary: "list these commands", usage: Usage, run: runHelp},
 	}
 }

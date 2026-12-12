@@ -4784,3 +4784,46 @@ geborgd). Twee pins erbij, met elks rood bewezen door de fout in te bouwen:
 * `TestAKeyQuestionAboutTwoUsersOfOneServerKeepsThemApart` - een bevraging over twee accounts, elk
   met eigen apparaten, over de draad. Genest op `userIDs[0]` in plaats van `key.UserID` geeft exact
   het symptoom van de valse beschuldiging: *"de device key filed under @bob names @carol inside"*.
+
+
+## Een wachtrij die niemand durft leeg te maken (2026-12-12)
+
+De federatie-wachtrij van de levende server, gemeten met de SQL van `GET
+/_lattice/federation/queue` zelf:
+
+```
+1553 items over 4 bestemmingen
+   peer-a.example    1541 (509 pdu / 1032 edu)  oudste 141 uur  tries=968  volgende poging over 340 s
+   peer-b.example       4 (1 / 3)               oudste 124 uur  tries=838
+   peer-c.example       4 (1 / 3)               oudste 124 uur  tries=842
+   peer-d.example       4 (1 / 3)               oudste 124 uur  tries=857
+```
+
+`peer-d.example` is een server die deze machine zelf ontmanteld heeft; die vier items kunnen
+nooit meer bezorgd worden en geen enkel code-pad vergeet ze. De startup-regel noemt al die
+cijfers als één getal, dus een échte vastloper leest als ruis.
+
+* **Kijken was al klaar, kwijtraken bestond niet.** De endpoint geeft per bestemming aantal,
+  pdu/edu, oudste tijdstip, de transactie in flight, pogingen, volgende poging en laatste fout.
+  `OutboxRepo.Prune(beforeTS)` stond intussen wél in het contract, mét het betoog ("een PDU die
+  een dag niet bezorgd kon worden is een PDU waar de rest van de kamer voorbij is, en die is via
+  de graaf van de kamer terug te halen") - maar zonder enige aanroep en zonder enige test. Zes
+  dagen onbegrensde groei was dus geen besluit, alleen een ontbrekende regel code.
+* **De vondst die er echt toe deed: een prune zonder de retry te mensen is een mislukking die
+  zich herhaalt.** Een `OutboundTxn` bewaart zijn *eigen* payload ("zodat een poging opnieuw
+  dezelfde bytes stuurt"). Rijgen de items weg en blijft de transaction, dan gaat precies wat zojuist
+  weggegooid is bij de volgende poging weer de draad op. Eén assertie op `Outstanding(...)` na een
+  drop dekt het; de mutation (retry laten staan) geeft "whose stored payload would go out again".
+* **Besluit: de horizon is een vlag, niet een veeg.** `-federation-outbox-age`, default 24 uur
+  zoals `Prune` beargumenteert, `0` betekent "lever of bewaar". De housekeeping rapporteert
+  `federation_outbox_pruned` en `federation_transactions_retired` naast zijn zes andere aantallen.
+* **En de handmatige drop krijgt een bonnetje**: `lattice federation-drop <bestemming> -yes`, met
+  droge-run als standaard. Twee bestemmingen in bovenstaande tabel verschilden een paar letters;
+  een drop op de verkeerde is een gat in de geschiedenis van een levende peer. Het receipt noemt
+  aantal, de pdu/edu-split, oudste en nieuwste, wat bleef, en de transaction die met de lege queue
+  meegaat (na hoeveel pogingen en met welke fout).
+* **Wat de volgende uitrol automatisch doet**, staat hier zodat het geen verrassing is: bij de
+  eerste maintenance-pass zijn al die 1 553 items ouder dan 24 uur en gaan ze weg, tenzij
+  `-federation-outbox-age 0` op de server staat. Voor de gedimensioneerde peer is dat gratis; voor
+  een peer die terugkomt betekent het dat het gat in de kamers via `/messages` of een re-join
+  gevuld moet worden in plaats van uit deze wachtrij.

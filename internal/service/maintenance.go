@@ -33,13 +33,15 @@ type MaintenanceReport struct {
 	KeysRemoved          int64 `json:"one_time_keys_removed"`
 	DeviceChangesRemoved int64 `json:"device_list_changes_removed"`
 	ReservationsDropped  int64 `json:"media_reservations_dropped"`
+	OutboxPruned         int64 `json:"federation_outbox_pruned"`
+	OutboxTxnsRetired    int64 `json:"federation_transactions_retired"`
 }
 
 // empty reports whether the pass had nothing to do.
 func (r MaintenanceReport) empty() bool {
 	return r.ToDeviceRemoved == 0 && r.TxnsRemoved == 0 && r.TypingRemoved == 0 &&
 		r.AuthSessionsDropped == 0 && r.KeysRemoved == 0 && r.DeviceChangesRemoved == 0 &&
-		r.ReservationsDropped == 0
+		r.ReservationsDropped == 0 && r.OutboxPruned == 0 && r.OutboxTxnsRetired == 0
 }
 
 // RunMaintenance prunes expired to-device messages, forgotten transaction ids
@@ -70,6 +72,27 @@ func (s *Service) RunMaintenance(ctx context.Context) (MaintenanceReport, error)
 		return report, matrix.ErrInternal(err)
 	}
 	report.TypingRemoved = expired
+
+	// Traffic owed to a peer that does not answer. A horizon is the only thing that keeps
+	// this table finite, and [persist.OutboxRepo.Prune] carries the argument for it: a PDU
+	// a day late is a PDU the room has moved past, reachable again through the room's
+	// graph, while the retry that keeps promising it fills a queue until an operator stops
+	// reading it. Zero means the operator chose "deliver or keep", so nothing is dropped.
+	if s.outboxAge > 0 {
+		expired, err = s.db.OutboxRepo.Prune(now - s.outboxAge.Milliseconds())
+		if err != nil {
+			return report, matrix.ErrInternal(err)
+		}
+		report.OutboxPruned = expired
+	}
+	// Retired whether or not this pass pruned: a transaction whose queue is empty retries
+	// a payload no row supports any more, and a leftover from before the horizon existed
+	// should not outlive the pass that can see it.
+	retired, err := s.db.OutboxRepo.RetireEmptyTransactions()
+	if err != nil {
+		return report, matrix.ErrInternal(err)
+	}
+	report.OutboxTxnsRetired = retired
 
 	report.AuthSessionsDropped = s.expireAuthSessions(now)
 

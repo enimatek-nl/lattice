@@ -1,0 +1,207 @@
+package unit
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/enimatek-nl/lattice/internal/persist"
+)
+
+// A queue that can only grow is a queue an operator stops reading. The measured case is a
+// peer that stopped answering six days ago and is owed 1 541 items after 968 attempts,
+// standing next to a server that was decommissioned and can therefore never receive the
+// four items waiting for it. Neither will ever leave on its own, and the server has no way
+// to be told: the only door is a hand-written DELETE on a table whose destinations differ
+// by a couple of letters.
+//
+// So dropping needs three things: one destination named rather than the whole queue, the
+// transaction in flight retired with the items it carried (it keeps its own copy of the
+// payload, so leaving it would put the dropped bytes back on the wire), and a receipt that
+// says what went and how old it was.
+
+func TestDroppingOneDestinationTakesItsQueueAndItsRetryWithIt(t *testing.T) {
+	db, err := persist.NewDatabase(filepath.Join(t.TempDir(), "lattice.db"))
+	if err != nil {
+		t.Fatalf("opening the database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UnixMilli()
+	day := 24 * int64(time.Hour/time.Millisecond)
+	for _, item := range []*persist.OutboxItem{
+		{Destination: "dead.example", Kind: "edu", EdgeID: "edu:dead.example:1",
+			Payload: `{"edu_type":"m.presence","content":{}}`, CreatedTS: now - 6*day},
+		{Destination: "dead.example", Kind: "edu", EdgeID: "edu:dead.example:2",
+			Payload: `{"edu_type":"m.device_list_update","content":{}}`, CreatedTS: now - 5*day},
+		{Destination: "dead.example", Kind: "pdu", RoomID: "!r:dead.example", EventID: "$e1:dead.example",
+			EdgeID: "pdu:dead.example:$e1", Payload: `{"type":"m.room.message"}`, CreatedTS: now - 3*day},
+		// Younger than the cut: this one is still within the window where a peer that comes
+		// back tomorrow receives what it missed, and dropping it is not what a horizon asks for.
+		{Destination: "dead.example", Kind: "pdu", RoomID: "!r:dead.example", EventID: "$e2:dead.example",
+			EdgeID: "pdu:dead.example:$e2", Payload: `{"type":"m.room.message"}`, CreatedTS: now - day / 2},
+		// Another destination, which this decision does not concern.
+		{Destination: "awake.example", Kind: "pdu", RoomID: "!r:awake.example", EventID: "$e3:awake.example",
+			EdgeID: "pdu:awake.example:$e3", Payload: `{"type":"m.room.message"}`, CreatedTS: now - 4*day},
+	} {
+		if _, err := db.OutboxRepo.Append(item); err != nil {
+			t.Fatalf("queueing %s: %v", item.EdgeID, err)
+		}
+	}
+	// The transaction in flight for the dead peer: nine hundred-odd attempts and a
+	// payload of its own, which is exactly what must not go out again.
+	if err := db.OutboxRepo.Pack(&persist.OutboundTxn{
+		Destination: "dead.example",
+		TxnID:       "l-1-dead",
+		Payload:     `{"origin":"lattice.example","origin_server_ts":1,"pdus":[],"edus":[]}`,
+		Items:       "1,2",
+		PDUs:        0,
+		EDUs:        2,
+		Tries:       968,
+		NextTry:     now + 60_000,
+		LastErr:     "dial tcp: dead.example: no route to host",
+	}); err != nil {
+		t.Fatalf("opening the outstanding transaction: %v", err)
+	}
+
+	// Half a day: the three old items go, the young one stays, and the retry stays with it
+	// because the destination still has work.
+	drop, err := db.OutboxRepo.DropDestination("dead.example", now-day/2)
+	if err != nil {
+		t.Fatalf("dropping dead.example: %v", err)
+	}
+	if drop.Destination != "dead.example" {
+		t.Errorf("the receipt is for %q, which is not the destination named", drop.Destination)
+	}
+	if drop.Removed != 3 || drop.PDUs != 1 || drop.EDUs != 2 {
+		t.Errorf("the receipt says %d item(s) (%d pdu, %d edu) went, want 3 (1 pdu, 2 edu)",
+			drop.Removed, drop.PDUs, drop.EDUs)
+	}
+	if drop.Kept != 1 {
+		t.Errorf("the receipt says %d item(s) stayed behind, want the one younger than the cut", drop.Kept)
+	}
+	if drop.OldestTS >= drop.NewestTS || drop.NewestTS > now-day/2 {
+		t.Errorf("the receipt brackets %d..%d, which does not hold the three items that went", drop.OldestTS, drop.NewestTS)
+	}
+	if drop.TxnID != "" {
+		t.Errorf("the receipt retired transaction %q while the destination still has items queued", drop.TxnID)
+	}
+	if _, err := db.OutboxRepo.Outstanding("dead.example"); err != nil {
+		t.Errorf("the retry was dropped along with the old items: %v", err)
+	}
+	if got := countFor(t, db, "awake.example"); got != 1 {
+		t.Errorf("dropping dead.example left awake.example with %d item(s), want its one item", got)
+	}
+
+	// Everything: the last item goes with it, and the retry has nothing left to retry.
+	drop, err = db.OutboxRepo.DropDestination("dead.example", 0)
+	if err != nil {
+		t.Fatalf("dropping the rest of dead.example: %v", err)
+	}
+	if drop.Removed != 1 || drop.Kept != 0 {
+		t.Errorf("dropping the remainder removed %d and kept %d, want 1 and 0", drop.Removed, drop.Kept)
+	}
+	if drop.TxnID != "l-1-dead" || drop.Tries != 968 {
+		t.Errorf("the receipt of a full drop names transaction %q after %d attempts, want l-1-dead after 968",
+			drop.TxnID, drop.Tries)
+	}
+	if drop.Err == "" {
+		t.Errorf("the receipt does not carry the error the peer last gave, so the decision loses its reason")
+	}
+	if got := countFor(t, db, "dead.example"); got != 0 {
+		t.Errorf("dead.example still holds %d item(s) after a full drop", got)
+	}
+	if _, err := db.OutboxRepo.Outstanding("dead.example"); err == nil {
+		t.Errorf("dead.example still has a transaction in flight, whose stored payload would go out again")
+	}
+	due, err := db.OutboxRepo.DueDestinations(now, 10)
+	if err != nil {
+		t.Fatalf("asking what is due: %v", err)
+	}
+	for _, name := range due {
+		if name == "dead.example" {
+			t.Errorf("a destination with nothing queued is still due")
+		}
+	}
+
+	// A name with nothing queued is not an error and is not silence either: the receipt
+	// says zero, which is what an operator needs to hear before typing the next name.
+	drop, err = db.OutboxRepo.DropDestination("never.example", 0)
+	if err != nil {
+		t.Fatalf("dropping a destination with nothing queued: %v", err)
+	}
+	if drop.Removed != 0 || drop.Kept != 0 || drop.TxnID != "" {
+		t.Errorf("an empty destination reports %d removed, %d kept, transaction %q, want 0, 0 and none",
+			drop.Removed, drop.Kept, drop.TxnID)
+	}
+}
+
+// TestPruningOldQueueTrafficAlsoStopsTheRetriesForIt is the housekeeping half: an age cut
+// across every destination, and the outstanding transactions of destinations that the cut
+// emptied. A prune that only deletes rows leaves a server sending, every few minutes
+// forever, a payload whose items it no longer has.
+func TestPruningOldQueueTrafficAlsoStopsTheRetriesForIt(t *testing.T) {
+	db, err := persist.NewDatabase(filepath.Join(t.TempDir(), "lattice.db"))
+	if err != nil {
+		t.Fatalf("opening the database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UnixMilli()
+	day := 24 * int64(time.Hour/time.Millisecond)
+	if _, err := db.OutboxRepo.Append(
+		&persist.OutboxItem{Destination: "old.example", Kind: "pdu", EdgeID: "pdu:old.example:$o",
+			RoomID: "!r:old.example", EventID: "$o:old.example", Payload: `{}`, CreatedTS: now - 2*day},
+		&persist.OutboxItem{Destination: "fresh.example", Kind: "pdu", EdgeID: "pdu:fresh.example:$f",
+			RoomID: "!r:fresh.example", EventID: "$f:fresh.example", Payload: `{}`, CreatedTS: now - day / 6},
+	); err != nil {
+		t.Fatalf("queueing: %v", err)
+	}
+	for _, txn := range []*persist.OutboundTxn{
+		{Destination: "old.example", TxnID: "l-old", Payload: `{"pdus":[]}`, Items: "1", Tries: 3, NextTry: now + 60_000},
+		{Destination: "fresh.example", TxnID: "l-fresh", Payload: `{"pdus":[]}`, Items: "2", Tries: 1, NextTry: now + 60_000},
+	} {
+		if err := db.OutboxRepo.Pack(txn); err != nil {
+			t.Fatalf("recording the outstanding transaction for %s: %v", txn.Destination, err)
+		}
+	}
+
+	removed, err := db.OutboxRepo.Prune(now - day)
+	if err != nil {
+		t.Fatalf("pruning: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("the age cut removed %d item(s), want the one older than a day", removed)
+	}
+	retired, err := db.OutboxRepo.RetireEmptyTransactions()
+	if err != nil {
+		t.Fatalf("retiring emptied transactions: %v", err)
+	}
+	if retired != 1 {
+		t.Errorf("the age cut left %d transaction(s) retrying an empty queue, want 1 retired", retired)
+	}
+	if _, err := db.OutboxRepo.Outstanding("old.example"); err == nil {
+		t.Errorf("old.example retries a queue the prune emptied")
+	}
+	if _, err := db.OutboxRepo.Outstanding("fresh.example"); err != nil {
+		t.Errorf("fresh.example lost its retry while its item is still queued: %v", err)
+	}
+	if got := countFor(t, db, "fresh.example"); got != 1 {
+		t.Errorf("the fresh item was taken by the age cut too (%d left)", got)
+	}
+}
+
+func countFor(t *testing.T, db *persist.Database, destination string) int {
+	t.Helper()
+	rows, err := db.OutboxRepo.States(destination, 10)
+	if err != nil {
+		t.Fatalf("reading the queue of %s: %v", destination, err)
+	}
+	if len(rows) == 0 {
+		return 0
+	}
+	if len(rows) != 1 || rows[0].Destination != destination {
+		t.Fatalf("asking for %s returned %v", destination, rows)
+	}
+	return rows[0].Items
+}

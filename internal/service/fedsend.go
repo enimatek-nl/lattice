@@ -692,6 +692,35 @@ func (s *Service) FederationQueue(ctx context.Context, server string, limit int)
 	return rows, nil
 }
 
+// DropFederationDestination throws away what this server still owes ONE peer, and returns a
+// receipt. It exists because "retry later" has no end: a destination that stopped answering
+// six days ago was still owed 1 541 items after 968 attempts, and the peer it shares them
+// with may have been decommissioned outright.
+//
+// The name has to be spelled out rather than matched loosely. Two destinations in the
+// measured queue differed by a few letters, and a drop that took the wrong one loses events
+// a live peer was owed. An unknown name is not an error and not silence either: the receipt
+// says zero, and `FederationQueue` says what is there.
+//
+// A zero horizon drops everything queued for that destination.
+func (s *Service) DropFederationDestination(ctx context.Context, destination string, olderThan time.Duration) (*persist.OutboxDrop, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
+	if destination == "" {
+		return nil, matrix.ErrInvalidParam("name the destination to drop, for example peer.example.org")
+	}
+	before := int64(0)
+	if olderThan > 0 {
+		before = s.NowMS() - olderThan.Milliseconds()
+	}
+	drop, err := s.db.OutboxRepo.DropDestination(destination, before)
+	if err != nil {
+		return nil, matrix.ErrInternal(err)
+	}
+	return drop, nil
+}
+
 // FlushFederationOutbox delivers what is waiting, and reports how many transactions were
 // attempted. It is called by the background loop and by an operator or a test that wants
 // the queue drained now.

@@ -48,6 +48,9 @@ type Service struct {
 	// reservationWindow is how long a media id minted by POST /_matrix/media/v3/create
 	// waits for its content before maintenance drops it.
 	reservationWindow time.Duration
+	// outboxAge is how long traffic this server owes a peer stays queued before the
+	// housekeeping lets it go. Zero means keep it until it is delivered.
+	outboxAge time.Duration
 	// mediaDir is where content bytes live when this server keeps them outside the database;
 	// empty means the Blob column, which is where every row written before the directory existed
 	// still is. content is the backend that matches the choice.
@@ -136,6 +139,23 @@ func WithMediaDir(dir string) Option {
 	return func(s *Service) { s.mediaDir = filepath.Clean(dir) }
 }
 
+// OutboxAge is how long a queued federation item survives the housekeeping loop by
+// default. The number is the one [persist.OutboxRepo.Prune] already argues for: a PDU that
+// could not be delivered for a day is a PDU the rest of the room has moved past, and it is
+// reachable again through the room's graph - while the retry that keeps promising it fills
+// the queue until an operator stops reading it.
+const OutboxAge = 24 * time.Hour
+
+// WithFederationOutboxAge sets that horizon; zero keeps queued traffic until it is
+// delivered, which is what a server that must not lose an event chooses.
+func WithFederationOutboxAge(age time.Duration) Option {
+	return func(s *Service) { s.outboxAge = age }
+}
+
+// OutboxHorizon reports the horizon this server keeps and prunes by, which is what
+// `lattice federation-drop` prints so an operator drops with the same rule as the loop.
+func (s *Service) OutboxHorizon() time.Duration { return s.outboxAge }
+
 func WithMediaReservationWindow(window time.Duration) Option {
 	return func(s *Service) {
 		if window > 0 {
@@ -189,6 +209,7 @@ func New(db *persist.Database, serverName string, tokens *auth.TokenService, opt
 		now:               time.Now,
 		maxUploadSize:     DefaultMaxUploadSize,
 		reservationWindow: DefaultMediaReservationWindow,
+		outboxAge:         OutboxAge,
 		content:           mediastore.Inline(),
 		roomVersions:      append([]string(nil), SupportedRoomVersions...),
 		uiaSessions:       map[string]*authSession{},

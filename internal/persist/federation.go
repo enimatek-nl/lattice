@@ -2,6 +2,7 @@ package persist
 
 import (
 	"errors"
+	"math"
 	"sort"
 	"time"
 
@@ -216,12 +217,20 @@ func NewReceivedPDURepo(db *gorm.DB) ReceivedPDURepo { return &ReceivedPDURepoIm
 // Items are stored individually rather than as ready-made transactions because the
 // batch is a transport detail: what has to survive a restart is the list of things that
 // need to go to a server, and which of them have already been put on the wire.
+// The two kinds of queued federation traffic.
+const (
+	OutboxKindPDU = "pdu"
+	OutboxKindEDU = "edu"
+)
+
 type OutboxItem struct {
 	// Destination is the server name this item is addressed to, which is the name the
 	// signature and the URL are built from - not a hostname.
 	Destination string `json:"destination" gorm:"index:idx_outbox_destination,priority:1;size:255"`
-	// Kind is "pdu" or "edu". The two have separate limits inside a transaction, so
-	// packing has to tell them apart.
+	// Kind is [OutboxKindPDU] or [OutboxKindEDU]. The two have separate limits inside a
+	// transaction, so packing has to tell them apart - and separate things to lose, which is
+	// why a drop receipt counts them apart too: giving up on a typing indicator is not
+	// giving up on a room's message.
 	Kind string `json:"kind" gorm:"index:idx_outbox_destination,priority:2;size:8"`
 	// RoomID and EventID name the payload for an operator's log and for the room
 	// access control list; the payload itself is what is sent.
@@ -300,6 +309,16 @@ type OutboxRepo interface {
 	// PDU that could not be delivered for a day is a PDU the rest of the room has
 	// moved past, and it can be fetched through the room's graph instead.
 	Prune(beforeTS int64) (int64, error)
+	// DropDestination removes the queued items of ONE destination created before the
+	// given timestamp (zero means every item) and returns a receipt. When nothing is
+	// left for that destination, the transaction in flight is retired with them: it
+	// carries its own copy of the payload, so leaving it would put the dropped bytes
+	// back on the wire at the next attempt.
+	DropDestination(destination string, beforeTS int64) (*OutboxDrop, error)
+	// RetireEmptyTransactions removes outstanding transactions whose destination has no
+	// queued items left, and reports how many went. Pruning a queue without this leaves
+	// a server politely retrying a payload whose items no longer exist.
+	RetireEmptyTransactions() (int64, error)
 	// HealBackoffs moves the retry time of every outstanding transaction scheduled further
 	// ahead than `ceilingMS` back to `now`, and reports how many were moved.
 	//
@@ -322,6 +341,30 @@ type OutboxRepo interface {
 // The counts come from the items still waiting rather than from any transaction, because a
 // destination can have both: work packed into a transaction a peer keeps refusing, and newer
 // work behind it that has never been offered.
+// OutboxDrop is the receipt of dropping traffic queued for one destination. A queue that
+// can be emptied without a receipt is a queue nobody dares empty: the sentence "it is gone"
+// has to come with what went, how old it was, and what the server was still trying to do
+// with it.
+type OutboxDrop struct {
+	Destination string `json:"server"`
+	// Removed counts the queued items that went, split by kind because an ephemeral
+	// message and a room event cost different things to lose.
+	Removed int `json:"removed"`
+	PDUs    int `json:"pdus"`
+	EDUs    int `json:"edus"`
+	// OldestTS and NewestTS bracket what went; Kept counts what stayed behind because
+	// it was younger than the cut.
+	OldestTS int64 `json:"oldest_ts"`
+	NewestTS int64 `json:"newest_ts"`
+	Kept     int   `json:"kept"`
+	// The transaction in flight for this destination, retired with the queue when the
+	// queue went entirely: its payload is kept whole so a retry resends the same bytes,
+	// and resending bytes an operator just threw away is not a retry worth making.
+	TxnID string `json:"txn_id,omitempty"`
+	Tries int    `json:"tries,omitempty"`
+	Err   string `json:"last_err,omitempty"`
+}
+
 type OutboxDestination struct {
 	Destination string `json:"server"`
 	// Items counts the queued items, split into events and ephemeral messages.
@@ -619,6 +662,81 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 // Prune implements [OutboxRepo].
 func (r *OutboxRepoImpl) Prune(beforeTS int64) (int64, error) {
 	result := r.db.Where("created_ts < ?", beforeTS).Unscoped().Delete(&OutboxItem{})
+	return result.RowsAffected, result.Error
+}
+
+// DropDestination implements [OutboxRepo].
+func (r *OutboxRepoImpl) DropDestination(destination string, beforeTS int64) (*OutboxDrop, error) {
+	cut := beforeTS
+	if cut <= 0 {
+		// "Everything this destination is owed", expressed as a cut no row predates rather
+		// than as a missing condition, so the one statement below is the whole rule.
+		cut = math.MaxInt64
+	}
+	receipt := &OutboxDrop{Destination: destination}
+
+	var gone []OutboxItem
+	if err := r.db.Where("destination = ? AND created_ts < ?", destination, cut).
+		Order("created_ts asc").Find(&gone).Error; err != nil {
+		return nil, err
+	}
+	for _, item := range gone {
+		receipt.Removed++
+		switch item.Kind {
+		case OutboxKindPDU:
+			receipt.PDUs++
+		case OutboxKindEDU:
+			receipt.EDUs++
+		}
+	}
+	if len(gone) > 0 {
+		receipt.OldestTS = gone[0].CreatedTS
+		receipt.NewestTS = gone[len(gone)-1].CreatedTS
+		ids := make([]uint, 0, len(gone))
+		for _, item := range gone {
+			ids = append(ids, item.ID)
+		}
+		if err := r.db.Unscoped().Delete(&OutboxItem{}, ids).Error; err != nil {
+			return nil, err
+		}
+	}
+
+	var kept int64
+	if err := r.db.Model(&OutboxItem{}).Where("destination = ?", destination).Count(&kept).Error; err != nil {
+		return nil, err
+	}
+	receipt.Kept = int(kept)
+	if kept > 0 {
+		// The destination still owes this peer something, so whatever is in flight stays in
+		// flight: it is a transaction the peer may still answer, and its items are not the
+		// rows that were just dropped (Acknowledge retires exactly the ids it names).
+		return receipt, nil
+	}
+
+	// Nothing is owed any more. The outstanding transaction keeps its own copy of the
+	// payload so that a retry sends the same bytes, which means leaving this row would put
+	// the dropped items back on the wire at the next attempt - the one way a drop can fail
+	// quietly and repeatedly.
+	var txn OutboundTxn
+	err := r.db.Where("destination = ?", destination).First(&txn).Error
+	if IsNotFound(err) {
+		return receipt, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	receipt.TxnID, receipt.Tries, receipt.Err = txn.TxnID, txn.Tries, txn.LastErr
+	if err := r.db.Unscoped().Delete(&OutboundTxn{}, txn.ID).Error; err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
+// RetireEmptyTransactions implements [OutboxRepo].
+func (r *OutboxRepoImpl) RetireEmptyTransactions() (int64, error) {
+	result := r.db.Unscoped().
+		Where("destination NOT IN (SELECT DISTINCT destination FROM outbox_items)").
+		Delete(&OutboundTxn{})
 	return result.RowsAffected, result.Error
 }
 
