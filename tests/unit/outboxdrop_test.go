@@ -39,7 +39,7 @@ func TestDroppingOneDestinationTakesItsQueueAndItsRetryWithIt(t *testing.T) {
 		// Younger than the cut: this one is still within the window where a peer that comes
 		// back tomorrow receives what it missed, and dropping it is not what a horizon asks for.
 		{Destination: "dead.example", Kind: "pdu", RoomID: "!r:dead.example", EventID: "$e2:dead.example",
-			EdgeID: "pdu:dead.example:$e2", Payload: `{"type":"m.room.message"}`, CreatedTS: now - day / 2},
+			EdgeID: "pdu:dead.example:$e2", Payload: `{"type":"m.room.message"}`, CreatedTS: now - day/2},
 		// Another destination, which this decision does not concern.
 		{Destination: "awake.example", Kind: "pdu", RoomID: "!r:awake.example", EventID: "$e3:awake.example",
 			EdgeID: "pdu:awake.example:$e3", Payload: `{"type":"m.room.message"}`, CreatedTS: now - 4*day},
@@ -153,7 +153,7 @@ func TestPruningOldQueueTrafficAlsoStopsTheRetriesForIt(t *testing.T) {
 		&persist.OutboxItem{Destination: "old.example", Kind: "pdu", EdgeID: "pdu:old.example:$o",
 			RoomID: "!r:old.example", EventID: "$o:old.example", Payload: `{}`, CreatedTS: now - 2*day},
 		&persist.OutboxItem{Destination: "fresh.example", Kind: "pdu", EdgeID: "pdu:fresh.example:$f",
-			RoomID: "!r:fresh.example", EventID: "$f:fresh.example", Payload: `{}`, CreatedTS: now - day / 6},
+			RoomID: "!r:fresh.example", EventID: "$f:fresh.example", Payload: `{}`, CreatedTS: now - day/6},
 	); err != nil {
 		t.Fatalf("queueing: %v", err)
 	}
