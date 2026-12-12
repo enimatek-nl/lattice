@@ -4793,13 +4793,11 @@ De federatie-wachtrij van de levende server, gemeten met de SQL van `GET
 
 ```
 1553 items over 4 bestemmingen
-   peer-a.example    1541 (509 pdu / 1032 edu)  oudste 141 uur  tries=968  volgende poging over 340 s
-   peer-b.example       4 (1 / 3)               oudste 124 uur  tries=838
-   peer-c.example       4 (1 / 3)               oudste 124 uur  tries=842
-   peer-d.example       4 (1 / 3)               oudste 124 uur  tries=857
+   peer.example.org   1541 (509 pdu / 1032 edu)  oudste 141 uur  tries=968  volgende poging over 340 s
+   drie anderen          4 elk (1 pdu / 3 edu)   oudste 124 uur  tries 838, 842 en 857
 ```
 
-`peer-d.example` is een server die deze machine zelf ontmanteld heeft; die vier items kunnen
+Eén van die drie is een server die deze machine zelf ontmanteld heeft; zijn vier items kunnen
 nooit meer bezorgd worden en geen enkel code-pad vergeet ze. De startup-regel noemt al die
 cijfers als één getal, dus een échte vastloper leest als ruis.
 

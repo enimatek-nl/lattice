@@ -314,23 +314,15 @@ release tag goes in — and none of those are code.
       *bonnetje* — `DropDestination` geeft aantal, pdu/edu-split, oudste en nieuwste, wat bleef,
       en de transaction in flight die met de lege queue meegaat (die bewaart zijn eigen payload,
       dus achterlaten zet de gedropte bytes bij de volgende poging weer op de draad) - gemeten als
-      de eenige stille manier waarop een drop kon falen: herhaaldelijk;
+      de enige stille manier waarop een drop kon falen: herhaaldelijk;
       *commando* — `lattice federation-drop [<bestemming>] [-older-than …] [-yes]`: zonder naam de
       lijst per bestemming (oudste eerst, met pogingen en laatste fout), met naam een rapport dat
       níét verandert, met `-yes` de drop met receipt. De naam is `federation-drop` en niet
       `federation-flush`, want `-federation-flush` is al de *interval*-vlag van de server ("hoe
-      vaak verkeer naar een peer opnieuw wordt geprobeerd", default 1 s). Toetsen: droppen zonder `-yes` verandert niets; een onbekende
-      bestemming zegt dat en noemt wat er wél staat; een buur-bestemming blijft onaangeroerd; een
-      peer met werk houdt zijn retry. Bewezen door de twee fouten in te bouwen (retry blijft staan; alle transactions weg). The startup line counts them
-      flat - `463 queued transaction(s) … waiting for peers` - and the measurement behind it is
-      460 rows for one peer whose well-known and `:8448` both refuse a connection, plus one row for a
-      server that no longer exists. *Proof:* `/versions`-style visibility first (`GET
-      /_lattice/federation/queue` names destinations and their counts, not just a total), then
-      `lattice federation-flush <destination> -yes`, which drops that destination's queued items and
-      prints how many it removed and what the oldest was - so a flush is a decision with a receipt,
-      not an unremembered DELETE. *(Measured again 2026-12-10 after the v0.2.59 restart: 1 088 rows,
-      1 082 of them for one peer that answers nothing, two for a server this box decommissioned - those
-      two will never deliver and no code path forgets them on their own.)*
+      vaak verkeer naar een peer opnieuw wordt geprobeerd", default 1 s). Toetsen: droppen zonder `-yes`
+      verandert niets; een onbekende bestemming zegt dat en noemt wat er wél staat; een
+      buur-bestemming blijft onaangeroerd; een peer met werk houdt zijn retry. Bewezen door de
+      twee fouten in te bouwen (retry blijft staan; alle transactions weg).
 * [ ] **ST-9 - Stop the process instead of killing it.** SIGTERM is caught, `server.Shutdown` gets ten
       seconds, and a `/sync?timeout=30000` is an active request for thirty - so podman escalates to
       SIGKILL on every rollout and the housekeeping stops and the database close never run. Measured,
