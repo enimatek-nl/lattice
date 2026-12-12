@@ -432,7 +432,7 @@ func (s *Service) localKeyClaim(ctx context.Context, request map[string]map[stri
 			if result.OneTimeKeys[userID][deviceID] == nil {
 				result.OneTimeKeys[userID][deviceID] = map[string]matrix.Object{}
 			}
-			result.OneTimeKeys[userID][deviceID][key.KeyID] = oneTimeKeyObject(key)
+			result.OneTimeKeys[userID][deviceID][claimedKeyName(key)] = oneTimeKeyObject(key)
 		}
 	}
 	return result, nil
@@ -465,6 +465,23 @@ func (s *Service) takeOneTimeKey(userID, deviceID, algorithm string) (*persist.O
 		return nil, nil
 	}
 	return fallback[0], nil
+}
+
+// claimedKeyName names a granted prekey the way its owner named it when it was uploaded:
+// "<algorithm>:<id>". The name is not decoration - the algorithm is how a claiming client learns
+// what kind of key it is holding, and matrix-sdk-crypto reads it out of the name rather than out of
+// the object. A bare id therefore does not fail loudly: the Olm session is never built and the
+// sender answers the recipient's devices with `m.room_key.withheld` / `m.no_olm`.
+//
+// Both shapes exist in a migrated house. A client uploads "signed_curve25519:AAAAHQ", and Synapse
+// stores its own rows with the bare "AAAAHQ" beside an algorithm column - which is what
+// [internal/synapseimport] hands us. The peer that claims was not part of that migration and has no
+// way to know our column names, so the answer is spelled out in full either way.
+func claimedKeyName(key *persist.OneTimeKey) string {
+	if key.Algorithm == "" || strings.HasPrefix(key.KeyID, key.Algorithm+":") {
+		return key.KeyID
+	}
+	return key.Algorithm + ":" + key.KeyID
 }
 
 // oneTimeKeyObject decodes a stored key back into the JSON shape clients expect.

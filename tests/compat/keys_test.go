@@ -1,9 +1,11 @@
 package compat
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1082,4 +1084,77 @@ func keyIDs(keys []*persist.OneTimeKey) []string {
 		ids = append(ids, key.KeyID)
 	}
 	return ids
+}
+
+// TestAClaimedOneTimeKeyIsNamedTheWayTheClientUploadedIt pins the name a granted prekey travels
+// under, which is the one part of a claim a client cannot guess: the name carries the algorithm, and
+// `matrix-sdk-crypto` reads the algorithm *out of the name* to decide what kind of key it holds. A
+// bare id there is not a cosmetic difference - the Olm session is never built and the sender answers
+// the recipient's devices with `m.room_key.withheld` / `m.no_olm`, which is exactly how a house full
+// of "Unable to decrypt" started on 2026-12-12.
+//
+// Both shapes are in this house: a client that uploads names its keys `signed_curve25519:AAAAHQ`,
+// and a row imported from Synapse carries Synapse's own bare `AAAAHQ` next to an algorithm column.
+// The answer to a claim is the same for both, because the peer was never part of our migration.
+func TestAClaimedOneTimeKeyIsNamedTheWayTheClientUploadedIt(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "rubberduck")
+
+	server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/upload", alice.Token, map[string]any{
+		"device_keys": fakeDeviceKey(alice.UserID, alice.DeviceID, "curve-claimname"),
+		"one_time_keys": map[string]any{
+			"signed_curve25519:AAAAHQ": map[string]any{"key": "hQmK3Yq0m0kQ0k2m0kQ0k2m0kQ0k2m0kQ0k2m0kQ0k2"},
+		},
+	}, http.StatusOK)
+
+	granted := func() map[string]any {
+		t.Helper()
+		resp := server.MustDo(http.MethodPost, "/_matrix/client/v3/keys/claim", bob.Token, map[string]any{
+			"one_time_keys": map[string]any{alice.UserID: map[string]string{alice.DeviceID: "signed_curve25519"}},
+		}, http.StatusOK)
+		var answer map[string]any
+		if err := json.Unmarshal(resp.Raw, &answer); err != nil {
+			t.Fatalf("the claim answer is not the shape a peer reads: %v (%s)", err, resp.Raw)
+		}
+		keys, _ := answer["one_time_keys"].(map[string]any)
+		if keys == nil {
+			t.Fatalf("the claim answer has no one_time_keys at all: %s", resp.Raw)
+		}
+		return keys
+	}
+	assertNamed := func(where string, answer map[string]any) {
+		t.Helper()
+		users, _ := answer[alice.UserID].(map[string]any)
+		if users == nil {
+			t.Fatalf("%s: the answer names nobody: %v", where, answer)
+		}
+		devices, _ := users[alice.DeviceID].(map[string]any)
+		if len(devices) == 0 {
+			t.Fatalf("%s: the answer carries no key for %s: %v", where, alice.DeviceID, answer)
+		}
+		for name, value := range devices {
+			object, _ := value.(map[string]any)
+			if !strings.HasPrefix(name, "signed_curve25519:") {
+				t.Errorf("%s: the granted prekey is named %q, want a name that carries its algorithm - "+
+					"a client that cannot read the algorithm from the name never opens an Olm session and "+
+					"answers with m.no_olm: %v", where, name, object)
+			}
+			if key, _ := object["key"].(string); key == "" {
+				t.Errorf("%s: the granted prekey carries no key: %v", where, object)
+			}
+		}
+	}
+	assertNamed("a key the client uploaded itself", granted())
+
+	// En dezelfde vraag over een rij zoals de importeur hem schreef: kaal id, algoritme in een kolom.
+	if err := server.db.OneTimeKeyRepo.Add([]*persist.OneTimeKey{{
+		UserID: alice.UserID, DeviceID: alice.DeviceID,
+		KeyID: "AAAAAA", Algorithm: "signed_curve25519",
+		KeyJSON:  `{"key":"hQmK3Yq0m0kQ0k2m0kQ0k2m0kQ0k2m0kQ0k2m0kQ0k3"}`,
+		StoredTS: time.Now().UnixMilli(),
+	}}); err != nil {
+		t.Fatalf("writing a row in the importer's shape: %v", err)
+	}
+	assertNamed("a key imported from Synapse", granted())
 }

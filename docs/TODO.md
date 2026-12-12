@@ -238,6 +238,21 @@ release tag goes in — and none of those are code.
       `"name":"just joinable, not advertised"` in de chunk). Twee oudere tests moesten het hardop
       gaan vragen — `TestCreateRoom` en de federatieve directory-tests verwachtten publicatie zonder
       erom te vragen, dus de aanname van de server stond in de tests geschreven.
+* [x] **KE-9 — Een geclaimde prekey krijgt zijn algoritme in de naam** — **op main, live met de
+      volgende release** (2026-12-12). `/keys/claim` beantwoordde met `key.KeyID` zoals het in onze
+      kolom stond; een rij uit `import-synapse` draagt daar Synapse's kale `AAAAAA`, terwijl de
+      cliënt uit de naam zijn algoritme leest. Volg: geen Olm-sessie, `m.room_key.withheld` /
+      `m.no_olm` naar álle apparaten van het slachtoffer, en uren "Unable to decrypt" in een
+      federated kamer. `claimedKeyName` schrijft het volledige `algoritme:id` uit de rij-eigen
+      kolom; `TestAClaimedOneTimeKeyIsNamedTheWayTheClientUploadedIt` rood gezien op precies de
+      import-vorm. FINDINGS heeft de keten, de tijden en de twaalf withheld-rijen.
+      *Restant, drie stukken die nu pas zichtbaar werden:* (a) foreign `to_devices`-rijen worden
+      nooit opgeruimd (`Prune` wil een per-apparaat-watermerk dat er niet is; 53 rijen, oudste
+      2026-12-11), (b) wij melden geen `deposited_one_time_keys` in `/sync` terwijl Synapse dat wel
+      doet — een cliënt ziet alleen zijn telling en niet welke sleutels er weg zijn, en
+      (c) er is geen log op inkomende `keys/query`- en `keys/claim`-vragen of op to-device
+      leveringen, dus deze vraag is uit rij-tijdstampen gereconstrueerd in plaats van uit één regel
+      in het log (hoort bij Observability).
 * [ ] **PR-3 — Presence door een filter heen:** een filtersectie `presence` wordt aanvaard en
       genegeerd; `types`, `not_types` en `senders` moeten ook voor de `m.presence`-events van de
       toepassing worden.
