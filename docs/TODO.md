@@ -246,6 +246,13 @@ release tag goes in — and none of those are code.
       federated kamer. `claimedKeyName` schrijft het volledige `algoritme:id` uit de rij-eigen
       kolom; `TestAClaimedOneTimeKeyIsNamedTheWayTheClientUploadedIt` rood gezien op precies de
       import-vorm. FINDINGS heeft de keten, de tijden en de twaalf withheld-rijen.
+      *De gemengde apparatenlijst bestond niet:* een kruiscontrole met de `devices`-tabel gaf 0 van
+      de 12 withheld-koppelingen fout - tien rijen op de tien apparaten van het ene account, twee op
+      de twee apparaten van het bot-account in dezelfde kamer. Het federation-pad van `/keys/query`
+      had géén federatietest en heeft er nu twee: `TestOneBatchOfToDeviceMessagesKeepsEachUserWith-
+      ItsOwnDevices` en `TestAKeyQuestionAboutTwoUsersOfOneServerKeepsThemApart`, beide rood gezien
+      door de verwarring in te bouwen (`target_id` weg uit de leesvraag; de lijst op `userIDs[0]`
+      nesten in plaats van op `key.UserID`).
       *Restant, drie stukken die nu pas zichtbaar werden:* (a) foreign `to_devices`-rijen worden
       nooit opgeruimd (`Prune` wil een per-apparaat-watermerk dat er niet is; 53 rijen, oudste
       2026-12-11), (b) wij melden geen `deposited_one_time_keys` in `/sync` terwijl Synapse dat wel

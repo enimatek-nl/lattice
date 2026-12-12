@@ -4744,3 +4744,43 @@ left behind by earlier live tests. None of them had ever asked to be published.
   server had, written into the tests. They now send `visibility: "public"`.
 * `TestAJoinNamesTheDeviceListsThePeerShouldExpect` went red once during the run and green alone:
   the known device-list flake in `tests/federation/keys_test.go`, unrelated to this change.
+
+## Een naamloze prekey, en een beschuldiging die klopte met geen enkele rij (2026-12-12)
+
+Een gebruiker van `peer.example.org` kon urenlang geen berichten van één ander lid ontcijferen;
+het losste vanzelf op rond 07:45 UTC. De keten is uit de database gereconstrueerd omdat er géén
+logregel op zit (Observability):
+
+* 2026-12-11 22:52:30 - twaalf `m.room_key.withheld`-rijen, allemaal code `m.no_olm`. Dat is de
+  zin "ik kon geen Olm-sessie met je opzetten", dus het probleem zat vóór de sleutel, niet in de
+  kamer.
+* 2026-12-12 06:26:55 en 07:35:26 - 88 van onze one-time keys geclaimd. De claims lukten; het
+  antwoord ernaartoe was het probleem.
+* 2026-12-12 07:44:59 - één echte `m.olm.v1.curve25519-aes-sha2` naar apparaat `WSIMYQNCRO`, wat
+  het "net 10 minuten geleden" van de operator is. Vanaf dat moment liep het weer.
+
+De oorzaak was de naam van een geclaimde sleutel (`/keys/claim` antwoordde met de kale kolomwaarde;
+een rij uit `import-synapse` draagt Synapse's `AAAAAA` zonder `signed_curve25519:`-prefix). De peer
+schrijft erover: zijn client liet een sleutel met een naam zonder `algoritme:id` *stilletjes* vallen,
+kreeg dus geen one-time key, kon geen sessie openen en stuurde `m.no_olm`. Geciteerd en
+overgenomen als KE-9; `claimedKeyName` zet het algoritme uit de rij zelf vóór de id.
+
+**De beschuldiging die ik zelf terugneem.** Bij het lezen van die twaalf withheld-rijen zag ik
+`PICOURIER…`-apparaatnamen bij rijen van een ander account en concludeerde ik dat de peer apparaten
+van twee accounts door elkaar stuurde. Een kruiscontrole met de `devices`-tabel wijdt het tegendeel:
+**0 van de 12 koppelingen klopt niet** - tien rijen staan op de tien apparaten van het ene account,
+twee op de twee `PICOURIER…`-apparaten van het bot-account dat zelf in dezelfde kamer zit. Het enige
+dat mis was, is de naam van de claimed key; beide servers adresseerden de juiste apparaten.
+
+**Wat de vraag wél opleverde.** Het federation-pad van `/user/keys/query` had in het geheel géén
+federatietest (het antwoord dat een peer voor zijn versleuteling gebruikt stond alleen client-side
+geborgd). Twee pins erbij, met elks rood bewezen door de fout in te bouwen:
+
+* `TestOneBatchOfToDeviceMessagesKeepsEachUserWithItsOwnDevices` - één `m.direct_to_device`-EDU met
+  twee gebruikers en per gebruik twee apparaten. De eigenschap is het *paar*: een boodschap aan
+  `@bob / BOBONE` is alleen onder dat paar terug te lezen. Zonder `target_id` in de leesvraag leest
+  `@carol` het apparaat van `@bob`; met een gehoiste gebruikersvariabele in `applyToDeviceEDU`
+  krijgt `@carol` helemaal niets.
+* `TestAKeyQuestionAboutTwoUsersOfOneServerKeepsThemApart` - een bevraging over twee accounts, elk
+  met eigen apparaten, over de draad. Genest op `userIDs[0]` in plaats van `key.UserID` geeft exact
+  het symptoom van de valse beschuldiging: *"de device key filed under @bob names @carol inside"*.
