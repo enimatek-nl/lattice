@@ -380,10 +380,14 @@ type OutboxDestination struct {
 	OldestTS int64 `json:"oldest_ts" gorm:"column:oldest_ts"`
 	// The next four describe the transaction in flight and are empty when none is. A retry
 	// time that is far away is the answer to "why is nothing leaving for this server".
-	TxnID   string `json:"txn_id,omitempty" gorm:"column:txn_id"`
-	Tries   int    `json:"tries,omitempty" gorm:"column:tries"`
-	NextTry int64  `json:"next_try,omitempty" gorm:"column:next_try"`
-	LastErr string `json:"last_err,omitempty" gorm:"column:last_err"`
+	TxnID string `json:"txn_id,omitempty" gorm:"column:txn_id"`
+	// TxnCreated is when the attempt that is being repeated started, which is a different age
+	// from the oldest queued item and answers a different question: it is what explains an
+	// attempt count of nine hundred. Not read from SQL - only a transaction in flight has one.
+	TxnCreated int64  `json:"txn_created,omitempty" gorm:"-"`
+	Tries      int    `json:"tries,omitempty" gorm:"column:tries"`
+	NextTry    int64  `json:"next_try,omitempty" gorm:"column:next_try"`
+	LastErr    string `json:"last_err,omitempty" gorm:"column:last_err"`
 }
 
 // OutboxRepoImpl is the GORM backed OutboxRepo.
@@ -616,6 +620,7 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 			PDUs:        txn.PDUs,
 			EDUs:        txn.EDUs,
 			OldestTS:    txn.Created,
+			TxnCreated:  txn.Created,
 			TxnID:       txn.TxnID,
 			Tries:       txn.Tries,
 			NextTry:     txn.NextTry,
@@ -639,21 +644,42 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 			order = append(order, row.Destination)
 			return
 		}
+		// Bepaal vóór de mutaties of dit tijdstip de leeftijd van de bestemming wordt:
+		// "komt uit de wachtrij" hangt aan Items, en dat getal verandert hieronder.
+		replaceOldest := olderThan(*existing, row)
 		existing.Items += row.Items
 		existing.PDUs += row.PDUs
 		existing.EDUs += row.EDUs
-		if existing.OldestTS == 0 || (row.OldestTS > 0 && row.OldestTS < existing.OldestTS) {
+		// "Oldest" is het oudste ding dat nog in de wachtrij staat. Een transaction in flight
+		// draagt zijn eigen starttijd, en de kleinste van de twee nemen maakt van een
+		// bestemming die een uur geleden verse post kreeg een rij die zes dagen oud lijkt -
+		// het cijfer dat een operator dan leest als "de horizon heeft dit gemist". De leeftijd
+		// van de poging blijft zichtbaar, als TxnCreated.
+		if replaceOldest {
 			existing.OldestTS = row.OldestTS
 		}
 		if row.TxnID != "" {
 			existing.TxnID, existing.Tries, existing.NextTry, existing.LastErr =
 				row.TxnID, row.Tries, row.NextTry, row.LastErr
+			if row.TxnCreated != 0 {
+				// De SQL-rij draagt de txn-id wél (LEFT JOIN) maar geen starttijd van de
+				// poging; die mag een bestaande datum niet met nul overschrijven.
+				existing.TxnCreated = row.TxnCreated
+			}
 		}
 	}
 	for _, row := range append(inFlight, queued...) {
 		remember(row)
 	}
-	sort.Strings(order)
+	// De toezegging is "oldest work first", en oudst is waar het risico van een drop op
+	// afgewogen wordt - het alfabet is het niet.
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := byServer[order[i]], byServer[order[j]]
+		if a.OldestTS != b.OldestTS {
+			return a.OldestTS < b.OldestTS
+		}
+		return a.Destination < b.Destination
+	})
 	out := make([]OutboxDestination, 0, len(order))
 	for _, server := range order {
 		out = append(out, *byServer[server])
@@ -662,6 +688,27 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 		}
 	}
 	return out, nil
+}
+
+// olderThan reports whether row's timestamp becomes the age of the destination, where only a
+// queued item counts as that age. A row read from the transactions in flight carries
+// TxnCreated and, on its own, no queued items.
+func olderThan(existing, row OutboxDestination) bool {
+	if row.OldestTS == 0 {
+		return false
+	}
+	if existing.OldestTS == 0 {
+		return true
+	}
+	fromQueue := func(r OutboxDestination) bool { return r.Items > 0 || r.TxnCreated == 0 }
+	switch {
+	case fromQueue(row) && !fromQueue(existing):
+		return true
+	case !fromQueue(row) && fromQueue(existing):
+		return false
+	default:
+		return row.OldestTS < existing.OldestTS
+	}
 }
 
 // Prune implements [OutboxRepo].

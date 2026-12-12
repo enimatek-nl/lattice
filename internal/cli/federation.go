@@ -132,8 +132,8 @@ func reportFederationQueue(inv Invocation, db *persist.Database, destination str
 		if row.TxnID == "" {
 			continue
 		}
-		say(inv.out, "  %-40s in flight: %s, %d attempt(s), next try %s\n",
-			"", row.TxnID, row.Tries, when(row.NextTry))
+		say(inv.out, "  %-40s in flight: %s since %s, %d attempt(s), next try %s\n",
+			"", row.TxnID, stamp(row.TxnCreated), row.Tries, when(row.NextTry))
 		if row.LastErr != "" {
 			say(inv.out, "  %-40s last error: %s\n", "", row.LastErr)
 		}

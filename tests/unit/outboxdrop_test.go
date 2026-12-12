@@ -256,3 +256,80 @@ func TestTheQueueTellsEventsAndEphemeralApart(t *testing.T) {
 		t.Errorf("the report calls %d the oldest item, want %d", row.OldestTS, now-3)
 	}
 }
+
+// TestATransactionInFlightDoesNotPoseAsTheOldestItem holds the difference between "this
+// destination is owed something old" and "the attempt we are repeating is old". The merge that
+// answers for a destination folds the queued rows and the transaction in flight into one row;
+// taking the smallest timestamp of the two makes the report say the queue holds something from
+// six days ago when the oldest row in it is from yesterday. That is the number an operator reads
+// as "the horizon should have taken this already".
+func TestATransactionInFlightDoesNotPoseAsTheOldestItem(t *testing.T) {
+	db, err := persist.NewDatabase(filepath.Join(t.TempDir(), "lattice.db"))
+	if err != nil {
+		t.Fatalf("opening the database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UnixMilli()
+	day := 24 * int64(time.Hour/time.Millisecond)
+	if _, err := db.OutboxRepo.Append(&persist.OutboxItem{
+		Destination: "retry.example", Kind: persist.OutboxKindEDU, EdgeID: "edu:retry.example:now",
+		Payload: `{"edu_type":"m.presence"}`, CreatedTS: now - int64(time.Hour/time.Millisecond),
+	}); err != nil {
+		t.Fatalf("queueing: %v", err)
+	}
+	if err := db.OutboxRepo.Pack(&persist.OutboundTxn{
+		Destination: "retry.example", TxnID: "l-old", Payload: `{"edus":[]}`, Items: "",
+		PDUs: 0, EDUs: 2, Tries: 861, NextTry: now + 60_000, LastErr: "context deadline exceeded",
+		Created: now - 6*day,
+	}); err != nil {
+		t.Fatalf("recording the transaction in flight: %v", err)
+	}
+
+	rows, err := db.OutboxRepo.States("", 10)
+	if err != nil {
+		t.Fatalf("reading the queue: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the report has %d destination(s), want one", len(rows))
+	}
+	row := rows[0]
+	if row.Items != 1 {
+		t.Errorf("the report counts %d queued item(s), want 1", row.Items)
+	}
+	if row.EDUs != 3 {
+		t.Errorf("the report splits %d ephemeral, want 1 queued + 2 in flight = 3", row.EDUs)
+	}
+	if row.OldestTS != now-int64(time.Hour/time.Millisecond) {
+		t.Errorf("the report calls the oldest queued item %d, which is the age of the transaction in flight, "+
+			"not of anything in the queue (want %d)", row.OldestTS, now-int64(time.Hour/time.Millisecond))
+	}
+	if row.TxnCreated != now-6*day {
+		t.Errorf("the report loses the age of the attempt itself (%d), which is what explains 861 tries", row.TxnCreated)
+	}
+
+	// And the listing is what its header says: oldest queued work first. The age of a repeated
+	// attempt is a separate number (TxnCreated) and deliberately not the sort key - sorting by
+	// it would put a destination with nothing queued but an old retry ahead of one whose events
+	// have genuinely waited.
+	if _, err := db.OutboxRepo.Append(&persist.OutboxItem{
+		Destination: "zzz.example", Kind: persist.OutboxKindPDU, EdgeID: "pdu:zzz.example:$older",
+		RoomID: "!r:zzz.example", EventID: "$older:zzz.example", Payload: `{}`, CreatedTS: now - 12*int64(time.Hour/time.Millisecond),
+	}); err != nil {
+		t.Fatalf("queueing older work: %v", err)
+	}
+	rows, err = db.OutboxRepo.States("", 10)
+	if err != nil {
+		t.Fatalf("reading the queue again: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("the listing has %d destination(s), want two", len(rows))
+	}
+	if rows[0].Destination != "zzz.example" {
+		t.Errorf("an 'oldest first' listing starts with %s (%d), want zzz.example with work from 12 hours ago",
+			rows[0].Destination, rows[0].OldestTS)
+	}
+	if rows[1].TxnCreated == 0 {
+		t.Errorf("%s lost the age of its repeated attempt, which is what explains its attempt count", rows[1].Destination)
+	}
+}

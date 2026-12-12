@@ -310,7 +310,13 @@ release tag goes in — and none of those are code.
       de per-bestemming-splitsing `pdus`/`edus` bond niet (GORM-afkorting tegenover SQL-alias) en
       was overal 0/0, ook in `GET /_lattice/federation/queue` — gerepareerd met `column:`-tags en
       `TestTheQueueTellsEventsAndEphemeralApart` (rood gezien als 0/0); en het onderhoudsrapport
-      noemde zijn eigen nieuwe aantallen niet in de log. Beide staan op main en **nog niet live**. De wachtrij groeide zonder einde én
+      noemde zijn eigen nieuwe aantallen niet in de log.
+      *Derde, uit dezelfde vergelijking:* `oldest` in dat rapport was de leeftijd van de
+      transaction in flight, niet van de oudste wachtrij-rij, en de lijst sorteerde op alfabet in
+      plaats van "oldest first" zoals de toezegging luidt. Nu gescheiden (`txn_created` is een
+      eigen veld) en op oudst wachtend werk gesorteerd — `TestATransactionInFlightDoesNotPoseAsThe-
+      OldestItem`. Alles hierboven staat op main en is **nog niet live** (0.2.69 bevat alleen de
+      kolom-tags en de logregel). De wachtrij groeide zonder einde én
       zonder zeg: gemeten **1 553 items over 4 bestemmingen**, waarvan **1 541 voor één peer die
       zes dagen geleden zweeg na 968 pogingen**, plus vier items voor een server die ontmanteld
       is en ze dus nooit kan ontvangen. Drie stukken, elk rood gezien:

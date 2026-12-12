@@ -4863,3 +4863,29 @@ tabel pasten. **Beide waren vertoon, geen verlies** - en beidegolden al vóór d
   meedragen is dezelfde content die er net uit ging; een peer die terugkeert krijgt daarmee alsnog
   wat hij miste. Pas een handmatige `lattice federation-drop <bestemming> -yes` retirement ze af,
   en dat is de bedoeling: dat is een besluit met een bonnetje, geen bijwerking van het veegwerk.
+
+
+## Wat "oldest" eigenlijk moest betekenen (2026-12-12)
+
+Na de uitrol van 0.2.69 stond in de lijst: `qwatrix 318 item(s), 110 event(s) / 209 ephemeral,
+oldest 2026-12-06 15:41:54` terwijl de rauwe tabel als oudste rij 12-11 16:35 kende. De splitsing
+klopte nu dus wél - en de *leeftijd* niet.
+
+* `States` voegt twee lezingen samen: de wachtrij per bestemming en de transactions in flight.
+  De samenvoeging nam het **kleinste** tijdstip van de twee, en een transaction draagt zijn eigen
+  starttijd. Daarmee leek een bestemming die een uur geleden verse post kreeg zes dagen oud, en
+  dat is precies het getal dat een operator leest als "de horizon heeft dit gemist". Nu: `OldestTS`
+  is het oudste ding dat nog in de wachtrij staat, en de leeftijd van de poging is een eigen veld
+  (`txn_created`), want die verklaart een pogingenteller van 861.
+* Dezelfde samenvoeging sorteerde op **alfabet**, terwijl de toezegging (`FederationQueue`: "per
+  server, oldest work first") en de kop van het command iets anders beloven. Sort is teruggezet op
+  oudst wachtend werk, naam als bandbreedte.
+* Een val die ik zelf ingebouwd had tijdens het repareren: de SQL-rij draagt de txn-id wél (hij
+  `LEFT JOIN`tegen `outbound_txns`) maar geen starttijd, dus eenblote toewijzing schreef de echte
+  leeftijd met nul over. De toets zag het onmiddellijk (`the report loses the age of the attempt
+  itself (0)`).
+* ** Procesles, tweede keer:** `git checkout internal/persist/federation.go` om een mutatie
+  ongedaan te maken gooit ook het oncommitterde werk weg - dezelfde val als FINDINGS 2026-12-11
+  (T101). De fix is niet "voorzichtiger zijn" maar de volgorde: mutaties in een
+  *aparte* kopie van het bestand, of committerd werken, en herstellen met `git diff`-bewijs in
+  plaats van een terugdraa-commando op een bestand dat ook nieuw werk bevat.
