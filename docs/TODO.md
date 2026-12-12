@@ -26,7 +26,7 @@ release tag goes in — and none of those are code.
 
 | | |
 | --- | --- |
-| Live | **`Lattice/0.2.65` on `matrix.example.org`** (uitgerold 2026-12-12; rollback-beeld `f07ac28b2a97` = 0.2.64, daarvóór `69bf38a416fa` = 0.2.63 en `a0992d1e65b7` = 0.2.62; dit beeld = `9dccd392c36f`) — **de eigen stip meegerekend**: een verse `/sync` noemt nu ook de vrager zelf, live bewezen met een wegwerp-account (`m.presence`, `presence: "online"`, `currently_active: true`, `last_active_ago: 0`) en de volgende sync zweg. Daarvóór 0.2.64 en 0.2.63 (presence over federation: acht inkomende rijen van `peer.example.org`, elk bewaard als hún woord en geen enkele doorgezonden; twee eigen accounts aan die peers verteld — zie PR-2) en 0.2.62. Op main wacht nog PR-2b (`"presence":{"events":null}` → `[]`). Daarvóór: previews aan en presence in `/sync` — uitspraak kwam aan met `status_msg`, één bericht bracht iemand terug op `online` zonder knop, en `curl` zonder token kreeg op `/presence/…/status` én beide `preview_url`-paden `401 M_MISSING_TOKEN` |
+| Live | **`Lattice/0.2.67` on `matrix.example.org`** (uitgerold 2026-12-12 08:29 UTC; rollback-beeld `bfc7fe785205` = 0.2.66, daarvóór `9dccd392c36f` = 0.2.65 en `69bf38a416fa` = 0.2.63; dit beeld = `e1c3cbb6a5ac`) — **de naam van een geclaimde prekey is gerepareerd en live bewezen**: een claim op een rij uit de import (`AAAAAA…`) komt nu de deur uit als `signed_curve25519:AAAAAAAAABc` met `key` en `signatures`, dus een peer leest zijn algoritme uit de naam en opent een Olm-sessie (daarvoor: `m.room_key.withheld` / `m.no_olm` naar twaalf apparaten en uren "Unable to decrypt" in een `peer.example.org`-kamer — FINDINGS). Deze release brengt ook de publicatieregel (`visibility` is een eigen besluit, niet de join-regel). Daarnaast live en gemeten: presence (11 inkomende rijen van `peer.example.org`, 2 eigen accounts aan peers verteld), de eigen stip in de eigen `/sync`, `403` voor ongetekende en vreemde presence-vragen, en `"presence":{"events":[]}` op de draad. Daarvóór: previews aan en `401 M_MISSING_TOKEN` op `/_matrix/media/v3/preview_url` |
  project's own instance was decommissioned on 2026-12-07 (test data, archived under `~/switch`). It
  carries the three refusals the fuzz targets earned - an event citing an empty event id is refused
  rather than reaching its callers as a parent nobody can be asked about; a peer's declared media type
@@ -238,8 +238,8 @@ release tag goes in — and none of those are code.
       `"name":"just joinable, not advertised"` in de chunk). Twee oudere tests moesten het hardop
       gaan vragen — `TestCreateRoom` en de federatieve directory-tests verwachtten publicatie zonder
       erom te vragen, dus de aanname van de server stond in de tests geschreven.
-* [x] **KE-9 — Een geclaimde prekey krijgt zijn algoritme in de naam** — **op main, live met de
-      volgende release** (2026-12-12). `/keys/claim` beantwoordde met `key.KeyID` zoals het in onze
+* [x] **KE-9 — Een geclaimde prekey krijgt zijn algoritme in de naam** — **live in 0.2.67**
+      (2026-12-12 08:29 UTC, bewezen op de draaiende server: `AAAAAA…` → `signed_curve25519:AAAAAAAAABc`). `/keys/claim` beantwoordde met `key.KeyID` zoals het in onze
       kolom stond; een rij uit `import-synapse` draagt daar Synapse's kale `AAAAAA`, terwijl de
       cliënt uit de naam zijn algoritme leest. Volg: geen Olm-sessie, `m.room_key.withheld` /
       `m.no_olm` naar álle apparaten van het slachtoffer, en uren "Unable to decrypt" in een
