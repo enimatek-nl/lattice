@@ -301,12 +301,16 @@ release tag goes in — and none of those are code.
       work already done).
 
 ## Federation
-* [x] **FL-1 - Transactions for a destination that answers nothing** — **gesneden in v0.2.68
-      (2026-12-12), uitrollen wacht op een woord** (beeld `1af60fa665ea` staat al getrokken op de
-      host; rollback-beeld `e1c3cbb6a5ac` = 0.2.67). Stand van de wachtrij op dit moment: 1 553
-      items, en de eerste maintenance-pass na de uitrol laat alles ouder dan 24 uur gaan — de
-      operator heeft voor de default gekozen, dus ook de 1 541 voor de peer die zes dagen zweeg
-      (FINDINGS heeft de meting en de prijs). De wachtrij groeide zonder einde én
+* [x] **FL-1 - Transactions for a destination that answers nothing** — **live in v0.2.68**
+      (uitgerold 2026-12-12 15:32 CET, beeld `1af60fa665ea`). De eerste pass liet de wachtrij van
+      **1 553 → 325** items vallen, er staat geen enkele rij meer ouder dan 24 uur, en de peer die
+      zes dagen zweeg staat van 1 541 naar 319 (oudste 12-11 16:35 = precies binnen het venster) —
+      hij loopt met ~14 presence-EDUs per uur weer vol en de horizon houdt het op één dag.
+      *Twee rapportage-fouten gevonden doordat het commando niet bij de tabel paste* (FINDINGS):
+      de per-bestemming-splitsing `pdus`/`edus` bond niet (GORM-afkorting tegenover SQL-alias) en
+      was overal 0/0, ook in `GET /_lattice/federation/queue` — gerepareerd met `column:`-tags en
+      `TestTheQueueTellsEventsAndEphemeralApart` (rood gezien als 0/0); en het onderhoudsrapport
+      noemde zijn eigen nieuwe aantallen niet in de log. Beide staan op main en **nog niet live**. De wachtrij groeide zonder einde én
       zonder zeg: gemeten **1 553 items over 4 bestemmingen**, waarvan **1 541 voor één peer die
       zes dagen geleden zweeg na 968 pogingen**, plus vier items voor een server die ontmanteld
       is en ze dus nooit kan ontvangen. Drie stukken, elk rood gezien:

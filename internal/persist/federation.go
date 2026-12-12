@@ -365,20 +365,25 @@ type OutboxDrop struct {
 	Err   string `json:"last_err,omitempty"`
 }
 
+// The column tags are not decoration: [OutboxRepoImpl.States] reads this row out of one SQL
+// statement with its own aliases, and Go's abbreviation rules turn `PDUs` into something that
+// is not `pdus`. Without the tags the split between events and ephemeral messages read 0/0 on
+// every destination - measured on the live server, where 318 queued items reported "0 event(s)
+// / 0 ephemeral". An operator decides what a drop costs from exactly that split.
 type OutboxDestination struct {
-	Destination string `json:"server"`
+	Destination string `json:"server" gorm:"column:destination"`
 	// Items counts the queued items, split into events and ephemeral messages.
-	Items int `json:"items"`
-	PDUs  int `json:"pdus"`
-	EDUs  int `json:"edus"`
+	Items int `json:"items" gorm:"column:items"`
+	PDUs  int `json:"pdus" gorm:"column:pdus"`
+	EDUs  int `json:"edus" gorm:"column:edus"`
 	// OldestTS is when the oldest queued item was written, in server milliseconds.
-	OldestTS int64 `json:"oldest_ts"`
+	OldestTS int64 `json:"oldest_ts" gorm:"column:oldest_ts"`
 	// The next four describe the transaction in flight and are empty when none is. A retry
 	// time that is far away is the answer to "why is nothing leaving for this server".
-	TxnID   string `json:"txn_id,omitempty"`
-	Tries   int    `json:"tries,omitempty"`
-	NextTry int64  `json:"next_try,omitempty"`
-	LastErr string `json:"last_err,omitempty"`
+	TxnID   string `json:"txn_id,omitempty" gorm:"column:txn_id"`
+	Tries   int    `json:"tries,omitempty" gorm:"column:tries"`
+	NextTry int64  `json:"next_try,omitempty" gorm:"column:next_try"`
+	LastErr string `json:"last_err,omitempty" gorm:"column:last_err"`
 }
 
 // OutboxRepoImpl is the GORM backed OutboxRepo.

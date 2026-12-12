@@ -4825,3 +4825,41 @@ cijfers als één getal, dus een échte vastloper leest als ruis.
   `-federation-outbox-age 0` op de server staat. Voor de gedimensioneerde peer is dat gratis; voor
   een peer die terugkomt betekent het dat het gat in de kamers via `/messages` of een re-join
   gevuld moet worden in plaats van uit deze wachtrij.
+
+
+## De horizon werkte, de rapportage niet (2026-12-12)
+
+v0.2.68 live om 15:32:45 CET (beeld `1af60fa665ea`, restarts 0; rollback `e1c3cbb6a5ac` =
+0.2.67). De eerste onderhoudspass van het huishouden deed wat FL-1 beloofde:
+
+```
+1 553 → 325 items;  geen enkele rij ouder dan 24 uur over
+qwatrix (onbereikbaar)  1 541 → 319, oudste 12-11 16:35 = precies binnen het venster
+drie doden                  4 → 1 stuk (de verse presence-EDU van de herstart)
+```
+
+qwatrix loopt nu met ~14 EDUs per uur weer vol (presence-herhaling per 25 minuten over vijf
+accounts), en de horizon houdt het op ongeveer één dag in plaats van onbegrensd - dat is precies
+het verschil tussen een wachtrij die je durft te lezen en een getal bij het opstarten.
+
+Twee rapportage-fouten kwamen bovendrijven doordat de cijfers van het commando niet bij de rauwe
+tabel pasten. **Beide waren vertoon, geen verlies** - en beidegolden al vóór dit commando:
+
+* `GET /_lattice/federation/queue` splitste events en ephemeral messages **altijd als 0/0**. De
+  rij wordt uit één SQL-statement met aliassen gelezen (`… AS pdus`) en GORM's afkortingsregels
+  maken van `PDUs` iets anders dan `pdus`, dus de kolom bond niet; `Items`, `oldest_ts` en de
+  velden van de transaction in flight bonds wél, dus het rapport zag er aannemelijk uit. Op de
+  levende server stond "318 item(s), 0 event(s) / 0 ephemeral" terwijl de tabel 110 pdu en 212
+  edu kende. Een drop wordt besloten op precies die verdeling, dus dit was de gevaarlijkste van
+  de twee. `column:`-tags vastgezet en `TestTheQueueTellsEventsAndEphemeralApart` (2 pdu + 3 edu,
+  rood gezien als 0/0). De eerdere FL-1-metingen in dit document komen uit rauwe SQL en kloppen.
+* Het onderhoudsrapport noemde zijn eigen nieuwe aantallen niet: het veld zat in de struct, de
+  logregel was niet meegenomen. Die zegt nu ook `N federation queue item(s) older than 24h0m0s
+  (M transaction(s) in flight retired with an empty queue)`, plus de media-reserveringen die er
+  ook al niet stonden.
+* **Niet gevonden, wel vastgehouden:** de vier transactions in flight van de doden leven nog
+  (861, 864, 880 en 990 pogingen) omdat elke bestemming direct na de pass weer een verse EDU
+  kreeg - de rij is dus niet leeg en `RetireEmptyTransactions` laat ze met opzet staan. Wat ze
+  meedragen is dezelfde content die er net uit ging; een peer die terugkeert krijgt daarmee alsnog
+  wat hij miste. Pas een handmatige `lattice federation-drop <bestemming> -yes` retirement ze af,
+  en dat is de bedoeling: dat is een besluit met een bonnetje, geen bijwerking van het veegwerk.

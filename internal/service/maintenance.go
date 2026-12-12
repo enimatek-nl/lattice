@@ -136,9 +136,12 @@ func (s *Service) StartMaintenance(ctx context.Context, period time.Duration) fu
 			return
 		}
 		if !report.empty() {
-			log.Printf("maintenance: dropped %d to-device messages, %d transactions, %d typing rows, %d keys, %d device list changes",
+			log.Printf("maintenance: dropped %d to-device messages, %d transactions, %d typing rows, "+
+				"%d keys, %d device list changes, %d media reservations, "+
+				"%d federation queue item(s) older than %s (%d transaction(s) in flight retired with an empty queue)",
 				report.ToDeviceRemoved, report.TxnsRemoved, report.TypingRemoved,
-				report.KeysRemoved, report.DeviceChangesRemoved)
+				report.KeysRemoved, report.DeviceChangesRemoved, report.ReservationsDropped,
+				report.OutboxPruned, s.outboxAge, report.OutboxTxnsRetired)
 		}
 	})
 }

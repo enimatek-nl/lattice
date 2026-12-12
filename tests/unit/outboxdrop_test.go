@@ -205,3 +205,54 @@ func countFor(t *testing.T, db *persist.Database, destination string) int {
 	}
 	return rows[0].Items
 }
+
+// TestTheQueueTellsEventsAndEphemeralApartApart is the reading an operator acts on: "318 items,
+// 1 ephemeral" is a different decision than "318 items, 318 events". The per-destination report
+// is one SQL statement with aliases, and the fields of the row it scans are Go abbreviations -
+// which is exactly where a column name stops matching. A split that reads 0/0 is a queue that
+// looks like nothing matters while events are waiting.
+func TestTheQueueTellsEventsAndEphemeralApart(t *testing.T) {
+	db, err := persist.NewDatabase(filepath.Join(t.TempDir(), "lattice.db"))
+	if err != nil {
+		t.Fatalf("opening the database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UnixMilli()
+	items := []*persist.OutboxItem{
+		{Destination: "peer.example", Kind: persist.OutboxKindPDU, EdgeID: "pdu:peer.example:$1",
+			RoomID: "!r:peer.example", EventID: "$1:peer.example", Payload: `{}`, CreatedTS: now - 3},
+		{Destination: "peer.example", Kind: persist.OutboxKindPDU, EdgeID: "pdu:peer.example:$2",
+			RoomID: "!r:peer.example", EventID: "$2:peer.example", Payload: `{}`, CreatedTS: now - 2},
+		{Destination: "peer.example", Kind: persist.OutboxKindEDU, EdgeID: "edu:peer.example:1",
+			Payload: `{"edu_type":"m.presence"}`, CreatedTS: now - 1},
+		{Destination: "peer.example", Kind: persist.OutboxKindEDU, EdgeID: "edu:peer.example:2",
+			Payload: `{"edu_type":"m.receipt"}`, CreatedTS: now - 1},
+		{Destination: "peer.example", Kind: persist.OutboxKindEDU, EdgeID: "edu:peer.example:3",
+			Payload: `{"edu_type":"m.typing"}`, CreatedTS: now - 1},
+	}
+	if added, err := db.OutboxRepo.Append(items...); err != nil {
+		t.Fatalf("queueing: %v", err)
+	} else if added != len(items) {
+		t.Fatalf("queued %d of %d items", added, len(items))
+	}
+
+	rows, err := db.OutboxRepo.States("", 10)
+	if err != nil {
+		t.Fatalf("reading the queue: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the report has %d destination(s), want one", len(rows))
+	}
+	row := rows[0]
+	if row.Items != 5 {
+		t.Errorf("the report counts %d item(s), want 5", row.Items)
+	}
+	if row.PDUs != 2 || row.EDUs != 3 {
+		t.Errorf("the report splits it as %d event(s) / %d ephemeral, want 2 / 3 - an operator reads "+
+			"that split as what is at stake if the queue is dropped", row.PDUs, row.EDUs)
+	}
+	if row.OldestTS != now-3 {
+		t.Errorf("the report calls %d the oldest item, want %d", row.OldestTS, now-3)
+	}
+}
