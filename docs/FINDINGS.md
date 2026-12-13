@@ -4,6 +4,56 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## Typing is a state, not a queue: 158 statements about people who stopped a day ago (measured 2026-12-13)
+
+"Hanging typing indicators again" - and the first measurement said the server is right: a throwaway
+pair in a fresh room, one typing with `timeout: 3000`, the other syncing, got
+`{"typing": true, "user_ids": ["@typrov1:…"]}` and then, after the timeout,
+`{"typing": false, "user_ids": []}`. The take-back still works (it has since v0.2.55) and the table
+held nothing lapsed-but-set.
+
+Two other measurements explained the rest, and one of them found a defect.
+
+**The typer was really typing.** `@pico` renews its typing state about every fourteen seconds, so its
+indicator is not stuck: the courier's typing heartbeat (pi-courier issue #363) keeps the board alive
+while a turn runs - a build or a test that produces no events would otherwise let the indicator lapse
+after ten seconds and leave the room wondering whether the bot died. It stops at turn end and a hard
+cap of thirty minutes releases a room whose turn never came. So: a name under "is typing" next to a
+bot that has been given work is the design saying "still busy". Not a Lattice bug, and worth knowing
+before the next report costs an investigation.
+
+**The queue held 158 typing EDUs for one room, addressed to a peer that had not answered for a day,
+the oldest 23 hours old.** Typing was queued with no identity at all - the old comment argued that
+"the same statement twice is the same statement" - which is true of the delivery and false of the
+queue: a renewal is a new statement about the same subject, and a destination that cannot be reached
+collects every one of them. When that peer returns, it receives 158 messages each saying *right now*
+somebody is typing, in one burst. That is how a server that queues faithfully hands out phantom
+typing indicators, and it is the same class of mistake as delivering a state after its moment: a late
+typing statement is not old news, it is a false one.
+
+Two rules, both small:
+
+* **a statement replaces the one that waits.** Typing is queued with the identity
+  `typing:<roomID>:<userID>` per destination through `OutboxRepo.Replace`, which updates payload and
+  time on the existing row. The queue holds the last word, not every word - and a stop therefore
+  overtakes the starts that came before it rather than queueing behind them.
+* **a statement older than its own meaning is not delivered.** `TypingStatementLifetime` is one
+  minute - the longest lifetime a client may ask for is thirty seconds - and `flushDestination` prunes
+  what is older before it packs anything, naming the number in the log. Rolled out, this pass alone
+  removes the 158.
+
+**The trap that made the first version wrong: an item born without a time.** `queueForPeers` is what
+stamps `created_ts` on the way into the outbox; the statement path called `Replace` directly and so
+wrote rows with `created_ts = 0`, which every age rule reads as *infinitely old* - the fresh statement
+was pruned the moment it was queued, and the peer was told nothing at all. The stamping is now
+`stampOutboxItems`, used by both paths, and the rule is worth keeping: **an item that enters the queue
+without a time is, to everything that reads ages later, ancient.**
+
+Both halves pinned in `tests/federation/typingqueue_test.go` and seen red first: three renewals
+leaving three statements, "saying somebody stopped left 4 typing statement(s), want one", and - with
+the prune disabled - "two.example was told @alice is typing from a statement written three minutes
+earlier".
+
 ## Mentions in encrypted rooms: one rule, two names, and the precedence that makes a mute a mute (built 2026-12-12)
 
 "Mentions & keywords" is greyed out in a settings screen with the words *your home server does not

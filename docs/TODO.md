@@ -295,6 +295,20 @@ release tag goes in — and none of those are code.
       red; the MSC4102 in-sync name is green.
 * [ ] **NT-2 — MSC4306/4308 thread subscriptions**, with the `postcontent` push-rule kind.
       *Proof:* `TestBumpTags` and `TestThreadParticipationPushRule` green.
+* [x] **TY-2 — Typing statements replace each other and expire** — **op main, nog niet live.**
+      Typing is een toestand, geen gebeurtenis: een vernieuwing vervangt per bestemming de regel die
+      nog wacht (`typing:<roomID>:<userID>`, via `OutboxRepo.Replace`) en een stelling ouder dan
+      `TypingStatementLifetime` (1 min; een cliënt mag maximaal 30 s vragen) wordt niet meer
+      bezorgd. Gemeten op de live server: **158 `m.typing`-items voor één kamer** voor een peer die
+      een dag niet antwoordde, oudste 23 uur — in één burst bezorgd zou elke enkeling zeggen
+      "typt nú".
+      *Proof:* `tests/federation/typingqueue_test.go` — drie vernieuwingen laten één rij achter, de
+      "gestopt"-zin haalt de vorige in, een verouderde stelling wordt weggegooid in plaats van
+      afgeleverd en een verse reist daarna nog wél. Rood gezien: "three renewals queued 3 typing
+      statement(s)", "saying somebody stopped left 4 typing statement(s), want one", en met de
+      pruning uitgezet "was told @alice:one.example is typing from a statement written three minutes
+      earlier". De uitrol ruimt de bestaande 158 vanzelf.
+
 * [ ] **NT-3 — A rule without conditions always matches** and this server disagrees; a
       push-rule unit test pins the specification's wording.
 * [ ] **NT-4 — The rest of what v1.17 says the default rules are** (split from the v1.11

@@ -45,6 +45,15 @@ const (
 	outboxDestinationsPerFlush = 16
 )
 
+// TypingStatementLifetime bounds how long a typing indicator is worth delivering to a peer.
+//
+// A typing EDU says "this person is typing", which is true for as long as the client asked it to be
+// - thirty seconds is the longest a client may ask for, and the clients in this house ask for ten to
+// twenty. A statement delivered after that window is not late news, it is a false one: the peer
+// lights an indicator for another window on somebody who put the phone down an hour ago. So the
+// statement expires on its own, and what a jammed destination holds is nothing rather than a lie.
+const TypingStatementLifetime = time.Minute
+
 // SetFederationTransport hands the service the signed client it uses to talk to peers.
 // The transport is built by the API layer because it is configured there, and it takes
 // the service as its identity - the pair is a cycle only in construction, never in time:
@@ -188,18 +197,7 @@ func (s *Service) queueForPeers(items ...*persist.OutboxItem) {
 	if !s.outboxWanted() || len(items) == 0 {
 		return
 	}
-	now := s.NowMS()
-	for _, item := range items {
-		if item == nil {
-			continue
-		}
-		if item.CreatedTS == 0 {
-			item.CreatedTS = now
-		}
-		if item.EdgeID == "" {
-			item.EdgeID = federation.NewTxnID(time.UnixMilli(item.CreatedTS))
-		}
-	}
+	stampOutboxItems(items, s.NowMS())
 	added, err := s.db.OutboxRepo.Append(items...)
 	if err != nil {
 		log.Printf("federation: could not queue %d item(s) for peers: %v", len(items), err)
@@ -367,6 +365,55 @@ func (s *Service) queueEDUForDestinations(destinations []string, eduType, edge s
 	s.queueForPeers(items...)
 }
 
+// stampOutboxItems fills the two fields a caller does not choose: the time the item entered the
+// queue, and an edge id for the items that have no natural identity - which means "no
+// de-duplication intended" rather than "this one is never repeated". Every path that writes to the
+// outbox goes through here, because an item that enters the queue with no time is, to the age rules
+// that read it later, infinitely old.
+func stampOutboxItems(items []*persist.OutboxItem, now int64) {
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if item.CreatedTS == 0 {
+			item.CreatedTS = now
+		}
+		if item.EdgeID == "" {
+			item.EdgeID = federation.NewTxnID(time.UnixMilli(item.CreatedTS))
+		}
+	}
+}
+
+// queueStatementForDestinations queues an ephemeral message that describes a state rather than
+// something that happened, so each destination holds at most one of them per subject - the newest.
+//
+// The difference matters only while a peer is unreachable, which is exactly when a queue shows what
+// it is for: an event queued ten times has to be delivered ten times, a state queued ten times is
+// ten sentences about the same moment, of which the last is true.
+func (s *Service) queueStatementForDestinations(destinations []string, eduType, edge string, content matrix.Object) {
+	if !s.outboxWanted() || len(destinations) == 0 {
+		return
+	}
+	encoded, err := matrix.CanonicalJSON(matrix.Object{"edu_type": eduType, "content": content})
+	if err != nil {
+		log.Printf("federation: the %s message cannot be encoded: %v", eduType, err)
+		return
+	}
+	items := make([]*persist.OutboxItem, 0, len(destinations))
+	for _, destination := range destinations {
+		items = append(items, &persist.OutboxItem{
+			Destination: destination,
+			Kind:        "edu",
+			EdgeID:      edgeFor(edge, destination, eduType),
+			Payload:     string(encoded),
+		})
+	}
+	stampOutboxItems(items, s.NowMS())
+	if _, err := s.db.OutboxRepo.Replace(items...); err != nil {
+		log.Printf("federation: could not queue the %s statement: %v", eduType, err)
+	}
+}
+
 // edgeFor builds the de-duplication key of an ephemeral message. An empty edge means the
 // message has no natural identity - a typing indicator is the same statement whenever it
 // is sent - and the caller says so explicitly rather than leaving it to a random id.
@@ -387,10 +434,13 @@ func (s *Service) queueTypingForPeers(ctx context.Context, roomID, userID string
 	if err != nil || len(destinations) == 0 {
 		return
 	}
-	// The typing EDU describes a state rather than an event, so there is nothing to
-	// de-duplicate: the same statement twice is the same statement, and a server that
-	// stops typing has to be able to say so again.
-	s.queueEDUForDestinations(destinations, "m.typing", "", matrix.Object{
+	// The typing EDU describes a state, so it is queued as one: the newest word about a person in a
+	// room replaces the statement that is still waiting for that server. Measured on 2026-12-13 on
+	// the live server: 158 `m.typing` items for a single room, addressed to a peer that had not
+	// answered for a day, the oldest 23 hours old. Delivered in one burst, every one of them says
+	// "typing, right now" - which is how a server that queues faithfully hands out phantom typing
+	// indicators. A stop also replaces a start: that is the sentence the peer most needs.
+	s.queueStatementForDestinations(destinations, "m.typing", "typing:"+roomID+":"+userID, matrix.Object{
 		"room_id": roomID,
 		"user_id": userID,
 		"typing":  typing,
@@ -765,6 +815,15 @@ func (s *Service) FlushFederationOutbox(ctx context.Context) (int, error) {
 
 // flushDestination moves one destination's queue forward by a single transaction.
 func (s *Service) flushDestination(ctx context.Context, transport *federation.Transport, destination string) (int, error) {
+	// Statements whose moment has passed go before anything is packed. A peer that has been quiet
+	// for an hour does not want to be told, on the hour, that somebody is typing: the indicator
+	// would light for another lifetime on a statement written before the person put the phone down.
+	if dropped, err := s.db.OutboxRepo.PruneStaleStatements(s.NowMS() - TypingStatementLifetime.Milliseconds()); err != nil {
+		log.Printf("federation: could not look for ephemeral statements that expired: %v", err)
+	} else if dropped > 0 {
+		log.Printf("federation: %d ephemeral statement(s) went undelivered for longer than they say and "+
+			"were dropped", dropped)
+	}
 	if lock := s.outboxLock(destination); lock != nil {
 		// One attempt per destination at a time, from this process: two in-flight
 		// transactions to one server would break the ordering the specification asks

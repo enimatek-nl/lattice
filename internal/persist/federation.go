@@ -299,6 +299,16 @@ type OutboxRepo interface {
 	DropEphemeral(destination, txnID string) (int, error)
 	// Retry records a failed attempt and when to make the next one.
 	Retry(destination, txnID string, nextTry int64, lastErr string) error
+	// Replace queues items whose payload is a *statement about a state* rather than a fact that
+	// happened: when an item already waits under the same edge id, the new payload and the new
+	// time take its place. A typing indicator is the case - the newest word about who is typing
+	// is the only one worth delivering, and queueing every renewal hands a peer that returns
+	// after a day a burst of statements about people who stopped typing a day ago.
+	Replace(items ...*OutboxItem) (int, error)
+	// PruneStaleStatements drops ephemeral statements whose meaning has a lifetime and has
+	// expired - typing indicators - returning how many went. A statement that a peer receives a
+	// minute late does not inform it; it re-lights an indicator for another lifetime.
+	PruneStaleStatements(beforeTS int64) (int, error)
 	// NextItems lists queued items of a destination in the order they were created,
 	// stopping at the per-transaction limits.
 	NextItems(destination string, maxPDUs, maxEDUs int) ([]*OutboxItem, error)
@@ -407,6 +417,39 @@ type OutboxRepoImpl struct {
 }
 
 // Append implements [OutboxRepo].
+// Replace implements [OutboxRepo]. The conflict is on the edge id, which is unique per
+// destination: what changes is the payload and the time, so the row that waits is the last thing
+// this server knew rather than the first.
+func (r *OutboxRepoImpl) Replace(items ...*OutboxItem) (int, error) {
+	if len(items) == 0 {
+		return 0, nil
+	}
+	result := r.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "edge_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"payload", "created_ts", "updated_at"}),
+	}).Create(&items)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	return int(result.RowsAffected), nil
+}
+
+// PruneStaleStatements implements [OutboxRepo].
+//
+// The kind is read out of the payload rather than a column, and with a substring rather than
+// json_extract: the payload of an ephemeral message is written by this server as canonical JSON,
+// so `"edu_type":"m.typing"` is exact - and the pruning must not depend on a SQLite build option
+// being compiled in.
+func (r *OutboxRepoImpl) PruneStaleStatements(beforeTS int64) (int, error) {
+	result := r.db.Unscoped().
+		Where("kind = ? AND created_ts < ? AND payload LIKE ?", "edu", beforeTS, `%"edu_type":"m.typing"%`).
+		Delete(&OutboxItem{})
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	return int(result.RowsAffected), nil
+}
+
 func (r *OutboxRepoImpl) Append(items ...*OutboxItem) (int, error) {
 	if len(items) == 0 {
 		return 0, nil
