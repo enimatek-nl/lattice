@@ -210,6 +210,50 @@ func TestSilenceFromAPeerEndsWhatTheySaid(t *testing.T) {
 	seePresence(t, two, bob, alice.UserID, "offline", bobSince)
 }
 
+// TestAnAccountWithNoForeignRoomsIsNotToldAgain is the other half of the repeat.
+//
+// A repeat that finds no peer has to stop being due all the same: an account whose rooms are
+// all of this server has nobody to tell, and asking again on every two-second sweep is a line
+// in the log about a repeat that never happened, forever. Measured on the live server after
+// v0.2.70: twenty-two of those lines in forty-five seconds. Noting the row is the honest
+// answer - the promise "the servers that share its rooms were told" is empty, not unmet - and
+// it moves the next look to half an hour, where an account that did change is.
+func TestAnAccountWithNoForeignRoomsIsNotToldAgain(t *testing.T) {
+	c := newCluster(t)
+	one := c.one()
+	alice := one.register("alice", "wonderland")
+	// A room of this server alone: no other server has anyone in it.
+	one.createRoom(alice, map[string]any{"preset": "private_chat"})
+
+	one.mustDo(http.StatusOK, http.MethodPut, "/_matrix/client/v3/presence/"+alice.UserID+"/status",
+		alice.Token, matrix.Object{"presence": "online"})
+	flush(t, one)
+	if err := one.db.GORM().Model(&persist.Presence{}).
+		Where("user_id = ?", alice.UserID).Update("federated_ms", int64(1)).Error; err != nil {
+		t.Fatalf("ageing the federation note: %v", err)
+	}
+
+	one.svc.ExpirePresence(context.Background())
+
+	record, err := one.db.PresenceRepo.Get(alice.UserID)
+	if err != nil {
+		t.Fatalf("reading the row back: %v", err)
+	}
+	if record.FederatedMS <= 1 {
+		t.Errorf("%s leaves an account with no foreign rooms due forever: federated_ms is still %d, "+
+			"so the next sweep asks the same question again", one.name, record.FederatedMS)
+	}
+	var queued int64
+	if err := one.db.GORM().Model(&persist.OutboxItem{}).
+		Where("kind = ? AND payload LIKE ?", "edu", "%m.presence%").Count(&queued).Error; err != nil {
+		t.Fatalf("counting the queued EDUs: %v", err)
+	}
+	if queued > 0 {
+		t.Errorf("%s queued %d presence EDU(s) for an account that shares no room with another "+
+			"server", one.name, queued)
+	}
+}
+
 // TestAnAccountThatStaysOnlineIsRepeated is the 25-minute half of the rule. A server that heard
 // somebody is online forgets it after thirty minutes of silence, so an account that does not change
 // has to be said again — otherwise the person typing away for an hour greys out on every other

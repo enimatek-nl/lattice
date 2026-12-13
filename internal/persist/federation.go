@@ -388,6 +388,17 @@ type OutboxDestination struct {
 	Tries      int    `json:"tries,omitempty" gorm:"column:tries"`
 	NextTry    int64  `json:"next_try,omitempty" gorm:"column:next_try"`
 	LastErr    string `json:"last_err,omitempty" gorm:"column:last_err"`
+	// TxnPDUs and TxnEDUs count what the attempt in flight carries. They are kept apart from the
+	// two numbers above because those describe the rows that are still waiting - the rows a
+	// horizon lets go and a drop throws away - and a report that mixes the piles answers no
+	// question anybody asked while making its own totals disagree: measured live as
+	// "1 item(s), 0 event(s) / 2 ephemeral".
+	TxnPDUs int `json:"txn_pdus,omitempty" gorm:"-"`
+	TxnEDUs int `json:"txn_edus,omitempty" gorm:"-"`
+	// fromQueue marks a reading whose OldestTS is the age of an item that is still waiting, as
+	// opposed to the moment an attempt started. It used to be inferred from Items, and broke the
+	// day an attempt's own payload started counting toward that total.
+	fromQueue bool `json:"-" gorm:"-"`
 }
 
 // OutboxRepoImpl is the GORM backed OutboxRepo.
@@ -598,6 +609,9 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 	if err := r.db.Raw(query, args...).Scan(&queued).Error; err != nil {
 		return nil, err
 	}
+	for i := range queued {
+		queued[i].fromQueue = true
+	}
 	// A destination whose items are all inside a transaction has no rows left in
 	// outbox_items, so the question above cannot see it and its retry would be invisible
 	// from the outside. Those are asked for separately and put first, because a transaction
@@ -617,14 +631,17 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 	for _, txn := range flights {
 		inFlight = append(inFlight, OutboxDestination{
 			Destination: txn.Destination,
-			PDUs:        txn.PDUs,
-			EDUs:        txn.EDUs,
-			OldestTS:    txn.Created,
-			TxnCreated:  txn.Created,
-			TxnID:       txn.TxnID,
-			Tries:       txn.Tries,
-			NextTry:     txn.NextTry,
-			LastErr:     txn.LastErr,
+			// What the attempt carries is told about the attempt rather than added to the waiting
+			// rows: packing takes those rows out of the queue, so the two piles are different bytes
+			// and an operator has to be able to say which one a drop would remove.
+			TxnPDUs:    txn.PDUs,
+			TxnEDUs:    txn.EDUs,
+			OldestTS:   txn.Created,
+			TxnCreated: txn.Created,
+			TxnID:      txn.TxnID,
+			Tries:      txn.Tries,
+			NextTry:    txn.NextTry,
+			LastErr:    txn.LastErr,
 		})
 	}
 	// A destination can be in both readings at once: work inside a transaction that is being
@@ -650,22 +667,26 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 		existing.Items += row.Items
 		existing.PDUs += row.PDUs
 		existing.EDUs += row.EDUs
-		// "Oldest" is het oudste ding dat nog in de wachtrij staat. Een transaction in flight
-		// draagt zijn eigen starttijd, en de kleinste van de twee nemen maakt van een
-		// bestemming die een uur geleden verse post kreeg een rij die zes dagen oud lijkt -
-		// het cijfer dat een operator dan leest als "de horizon heeft dit gemist". De leeftijd
-		// van de poging blijft zichtbaar, als TxnCreated.
+		if row.fromQueue {
+			existing.fromQueue = true
+		}
+		// "Oldest" is the age of the oldest row that is still waiting. A transaction in flight
+		// carries its own start time, and taking the smaller of the two turns a destination that
+		// received fresh traffic an hour ago into a row that looks six days old - the number an
+		// operator then reads as "the horizon missed this".
 		if replaceOldest {
 			existing.OldestTS = row.OldestTS
 		}
-		if row.TxnID != "" {
+		if row.fromQueue {
+			existing.fromQueue = true
+		} else if row.TxnID != "" {
+			// Only a reading from the transactions table describes the attempt. The queued reading
+			// carries the transaction id as well - it comes out of the same join - and copying from
+			// that wrote zeros over what the attempt really carries.
 			existing.TxnID, existing.Tries, existing.NextTry, existing.LastErr =
 				row.TxnID, row.Tries, row.NextTry, row.LastErr
-			if row.TxnCreated != 0 {
-				// De SQL-rij draagt de txn-id wél (LEFT JOIN) maar geen starttijd van de
-				// poging; die mag een bestaande datum niet met nul overschrijven.
-				existing.TxnCreated = row.TxnCreated
-			}
+			existing.TxnPDUs, existing.TxnEDUs, existing.TxnCreated =
+				row.TxnPDUs, row.TxnEDUs, row.TxnCreated
 		}
 	}
 	for _, row := range append(inFlight, queued...) {
@@ -691,8 +712,10 @@ func (r *OutboxRepoImpl) States(destination string, limit int) ([]OutboxDestinat
 }
 
 // olderThan reports whether row's timestamp becomes the age of the destination, where only a
-// queued item counts as that age. A row read from the transactions in flight carries
-// TxnCreated and, on its own, no queued items.
+// queued item counts as that age. Which reading a row came from is carried on the row itself:
+// inferring it from the item count stopped working the moment an attempt in flight started
+// counting toward that total, and the mistake was visible - a destination whose newest item is
+// an hour old reporting an age of six days.
 func olderThan(existing, row OutboxDestination) bool {
 	if row.OldestTS == 0 {
 		return false
@@ -700,11 +723,10 @@ func olderThan(existing, row OutboxDestination) bool {
 	if existing.OldestTS == 0 {
 		return true
 	}
-	fromQueue := func(r OutboxDestination) bool { return r.Items > 0 || r.TxnCreated == 0 }
 	switch {
-	case fromQueue(row) && !fromQueue(existing):
+	case row.fromQueue && !existing.fromQueue:
 		return true
-	case !fromQueue(row) && fromQueue(existing):
+	case !row.fromQueue && existing.fromQueue:
 		return false
 	default:
 		return row.OldestTS < existing.OldestTS

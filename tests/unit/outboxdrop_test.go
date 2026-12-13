@@ -297,8 +297,15 @@ func TestATransactionInFlightDoesNotPoseAsTheOldestItem(t *testing.T) {
 	if row.Items != 1 {
 		t.Errorf("the report counts %d queued item(s), want 1", row.Items)
 	}
-	if row.EDUs != 3 {
-		t.Errorf("the report splits %d ephemeral, want 1 queued + 2 in flight = 3", row.EDUs)
+	// The split describes the waiting rows; the attempt's own copy is told on its own line, so
+	// that a destination is never reported as "1 item, 0 events / 2 ephemeral".
+	if row.PDUs != 0 || row.EDUs != 1 {
+		t.Errorf("the report splits the waiting rows as %d event(s) / %d ephemeral, want 0 / 1",
+			row.PDUs, row.EDUs)
+	}
+	if row.TxnPDUs != 0 || row.TxnEDUs != 2 {
+		t.Errorf("the attempt in flight carries %d event(s) / %d ephemeral, want 0 / 2",
+			row.TxnPDUs, row.TxnEDUs)
 	}
 	if row.OldestTS != now-int64(time.Hour/time.Millisecond) {
 		t.Errorf("the report calls the oldest queued item %d, which is the age of the transaction in flight, "+
@@ -331,5 +338,77 @@ func TestATransactionInFlightDoesNotPoseAsTheOldestItem(t *testing.T) {
 	}
 	if rows[1].TxnCreated == 0 {
 		t.Errorf("%s lost the age of its repeated attempt, which is what explains its attempt count", rows[1].Destination)
+	}
+}
+
+// TestTheQueueKeepsWhatWaitsApartFromWhatIsAlreadyOnTheWire pins what each number describes.
+//
+// A destination is often in both readings at once: work inside a transaction that is being
+// repeated, and newer work behind it. The report merges them into one row, and one version of
+// that merge added the transaction's events and ephemeral messages to the split without adding
+// them to the item count - measured on the live server as "1 item(s), 0 event(s) / 2 ephemeral",
+// two numbers an operator cannot reconcile and cannot act on either. The rule now: the item
+// count and its split are the rows that still wait, because those are the rows a horizon
+// releases and a drop throws away, and what the attempt carries is told about the attempt.
+func TestTheQueueKeepsWhatWaitsApartFromWhatIsAlreadyOnTheWire(t *testing.T) {
+	db, err := persist.NewDatabase(filepath.Join(t.TempDir(), "lattice.db"))
+	if err != nil {
+		t.Fatalf("opening the database: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	now := time.Now().UnixMilli()
+	if _, err := db.OutboxRepo.Append(
+		&persist.OutboxItem{Destination: "silent.example", Kind: persist.OutboxKindPDU,
+			EdgeID: "pdu:silent.example:$1", RoomID: "!r:silent.example", EventID: "$1:silent.example",
+			Payload: `{}`, CreatedTS: now - 5},
+		&persist.OutboxItem{Destination: "silent.example", Kind: persist.OutboxKindEDU,
+			EdgeID: "edu:silent.example:1", Payload: `{"edu_type":"m.presence"}`, CreatedTS: now - 4},
+	); err != nil {
+		t.Fatalf("queueing: %v", err)
+	}
+	if err := db.OutboxRepo.Pack(&persist.OutboundTxn{
+		Destination: "silent.example",
+		TxnID:       "l-1-silent",
+		Payload:     `{"origin":"lattice.example","origin_server_ts":1,"pdus":[],"edus":[{},{}]}`,
+		Items:       "7,8",
+		PDUs:        1,
+		EDUs:        2,
+		Created:     now - 90,
+		Tries:       3,
+	}); err != nil {
+		t.Fatalf("packing the transaction: %v", err)
+	}
+
+	rows, err := db.OutboxRepo.States("", 10)
+	if err != nil {
+		t.Fatalf("reading the queue: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("the report has %d destination(s), want one", len(rows))
+	}
+	row := rows[0]
+	if row.Items != row.PDUs+row.EDUs {
+		t.Errorf("the report says %d item(s) but splits it as %d event(s) / %d ephemeral: an operator "+
+			"cannot tell which of the two numbers to believe", row.Items, row.PDUs, row.EDUs)
+	}
+	if row.Items == 0 {
+		t.Fatal("the report sees no waiting rows at all")
+	}
+	// What waits is one pile and what the attempt carries is another: the packed rows leave the
+	// queue, so the two never hold the same bytes - and each pile gets its own numbers rather
+	// than one total an operator has to take apart again.
+	if row.Items != 2 || row.PDUs != 1 || row.EDUs != 1 {
+		t.Errorf("the report is %d item(s) = %d event(s) / %d ephemeral, want 2 = 1 / 1: those three "+
+			"are meant to describe the waiting rows and nothing else", row.Items, row.PDUs, row.EDUs)
+	}
+	if row.TxnPDUs != 1 || row.TxnEDUs != 2 {
+		t.Errorf("the attempt in flight reports %d event(s) / %d ephemeral, want 1 / 2: its payload is "+
+			"a copy of what is owed and belongs on the line that describes the attempt",
+			row.TxnPDUs, row.TxnEDUs)
+	}
+	if row.TxnID != "l-1-silent" || row.TxnCreated != now-90 {
+		t.Errorf("the attempt in flight is reported as %q since %d, want l-1-silent since %d",
+			row.TxnID, row.TxnCreated, now-90)
 	}
 }

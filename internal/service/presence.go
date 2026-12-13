@@ -426,8 +426,11 @@ func (s *Service) ExpirePresence(ctx context.Context) int {
 			if !s.holdsThisAccount(row.UserID) {
 				continue
 			}
-			s.federatePresence(row.UserID)
-			repeated++
+			// Only what was actually said counts: the line below is read as "this server keeps its
+			// peers informed", and it would be false for an account nobody shares a room with.
+			if s.federatePresence(row.UserID) {
+				repeated++
+			}
 		}
 	}
 	if announced > 0 {
@@ -579,23 +582,33 @@ func announcePresenceJoinOf(tx *gorm.DB, roomID, joiner string, pos uint64, nowM
 //
 // Nothing is sent for an account of another server, and nothing is ever asked for: presence is told,
 // not polled.
-func (s *Service) federatePresence(userID string) {
+//
+// The answer says whether anything was said. An account that shares no room with another server has
+// nobody to tell, and its row is noted as told all the same - the promise is empty, not unmet - so
+// the next look is half an hour away instead of two seconds. Without that note the sweep asked the
+// same question of the same row on every pass and printed a line about a repeat that never happened:
+// twenty-two of those lines in forty-five seconds on the live server.
+func (s *Service) federatePresence(userID string) bool {
 	if !s.outboxWanted() || !s.holdsThisAccount(userID) {
-		return
+		return false
 	}
 	record, err := s.db.PresenceRepo.Get(userID)
 	if err != nil || record.Announced == "" {
-		return
+		return false
 	}
 	destinations, err := s.destinationsOfUserRooms(userID)
-	if err != nil || len(destinations) == 0 {
-		return
+	if err != nil {
+		return false
 	}
-	s.queueEDUForDestinations(destinations, "m.presence", "presence:"+userID,
-		matrix.Object{"push": matrix.Array{presencePushEntry(record, s.NowMS())}})
+	if len(destinations) > 0 {
+		s.queueEDUForDestinations(destinations, "m.presence", "presence:"+userID,
+			matrix.Object{"push": matrix.Array{presencePushEntry(record, s.NowMS())}})
+	}
 	if err := s.db.PresenceRepo.MarkFederated([]string{userID}, s.NowMS()); err != nil {
 		log.Printf("presence: could not note that %s was told to the peers: %v", userID, err)
+		return false
 	}
+	return len(destinations) > 0
 }
 
 // pushPresenceToPeers tells the servers of a room who of this server's people is there right now.

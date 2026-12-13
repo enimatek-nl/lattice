@@ -132,8 +132,12 @@ func reportFederationQueue(inv Invocation, db *persist.Database, destination str
 		if row.TxnID == "" {
 			continue
 		}
-		say(inv.out, "  %-40s in flight: %s since %s, %d attempt(s), next try %s\n",
-			"", row.TxnID, stamp(row.TxnCreated), row.Tries, when(row.NextTry))
+		// The attempt carries a copy of what is owed, and says so on its own line: the numbers on
+		// the line above are the rows that still wait, which are the rows a horizon releases and a
+		// drop throws away.
+		say(inv.out, "  %-40s in flight: %s since %s, carrying %d event(s) / %d ephemeral, "+
+			"%d attempt(s), next try %s\n",
+			"", row.TxnID, stamp(row.TxnCreated), row.TxnPDUs, row.TxnEDUs, row.Tries, when(row.NextTry))
 		if row.LastErr != "" {
 			say(inv.out, "  %-40s last error: %s\n", "", row.LastErr)
 		}
