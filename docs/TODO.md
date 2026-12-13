@@ -299,27 +299,22 @@ release tag goes in — and none of those are code.
       push-rule unit test pins the specification's wording.
 * [ ] **NT-4 — The rest of what v1.17 says the default rules are** (split from the v1.11
       work already done).
-* [ ] **NT-5 — Mentions & keywords in encrypted rooms (MSC4028):** the option is greyed out with
-      "your homeserver does not support this" and a mention in such a room sends no push, because
-      the server cannot read encrypted content and the room's "mentions only" rule suppresses the
-      `.m.rule.encrypted` underride before anything could match. MSC4028's answer is one more
-      **override** rule that pushes every encrypted event so the client can decrypt and re-run the
-      rules locally, placed just after `.m.rule.master` among the *server defaults* so a
-      user-defined mute (an override rule naming the room) still wins.
-      *Measured 2026-12-12:* our `/pushrules` carries every other default (master,
-      suppress_notices, invite_for_me, member_event, is_user_mention, contains_display_name,
-      is_room_mention, roomnotif, tombstone, reaction, room.server_acl, suppress_edits,
-      contains_user_name as a content rule, and the underrides) but no
-      `.m.rule.encrypted_event`; the household's retired Synapse had
-      `msc4028_push_encrypted_events` unset — Synapse defaults it to **off**, so the option was
-      unavailable there too: this is not a loss from the switch.
-      *Proof:* the rule served under both ids (`.m.rule.encrypted_event` and the
-      `org.matrix.msc4028.encrypted_event` Synapse and Element use today), toggleable like a
-      server default, ordered after user-defined override rules (`push.OrderRules` is the place to
-      prove it), one compat test per shape, and a live check that a mention in an encrypted room
-      reaches a registered pusher while a muted room stays silent. Tradeoff stated in the MSC: the
-      client gets extra pushes and discards the ones it cannot decrypt; unread counts for encrypted
-      rooms stay a client computation, because this server cannot count highlights it cannot read.
+* [x] **NT-5 — Mentions & keywords in encrypted rooms (MSC4028)** — **built on main, not
+      released.** Both names are seeded directly after `.m.rule.master`
+      (`push.RuleEncryptedEvent` and `push.RuleEncryptedEventUnstable`), disabled, and one switch moves
+      both. The MSC's own precondition was the real bug: `push.OrderRules` did not put the rules an
+      account wrote itself before the server defaults, so a room muted by hand lost to the mention
+      rules. Default rules version 6, so accounts that exist - imported ones included - are repaired at
+      start without undoing what anybody switched off.
+      *Proof:* `tests/compat/pushrules4028_test.go` — with the rule on, an encrypted event in a
+      mentions-only room reaches the notifications list and an ordinary message does not; a hand-muted
+      room stays silent; both names read the same switch; an account written by the previous release is
+      given both rules and keeps its own choices. Both halves seen red first by building the bug in
+      ("a room the person muted by hand still pushed", and "switching
+      `.org.matrix.msc4028.encrypted_event` to true left `.m.rule.encrypted_event` at false").
+      *Open, and not ours:* the rule is seeded off, so a client has to turn it on for the mentions
+      setting to work - and the unread counts of encrypted rooms stay a client-side computation either
+      way, because this server cannot count highlights it cannot read.
 
 ## Federation
 * [x] **FL-1 - Transactions for a destination that answers nothing** — **live in v0.2.68**

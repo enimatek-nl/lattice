@@ -4,6 +4,69 @@ Operational knowledge: what a future session must not re-derive, what needs a hu
 rather than a code step, what is deferred on purpose, the commands, and the house rules for this
 repository. Step-by-step findings live in [STEPS-LOG.md](STEPS-LOG.md).
 
+## Mentions in encrypted rooms: one rule, two names, and the precedence that makes a mute a mute (built 2026-12-12)
+
+"Mentions & keywords" is greyed out in a settings screen with the words *your home server does not
+support this option in encrypted rooms*, and a mention in such a room sends no push. The screen is not
+being coy: it is looking for a push rule with a particular id, and the server does not have one.
+
+**The rule is MSC4028** (`.m.rule.encrypted_event`): an **override** rule that matches every
+`m.room.encrypted` event and notifies, placed "just after `.m.rule.master`", whose only job is to hand
+the event to the client so the client can decrypt it and re-run the rules. A homeserver cannot know
+whether an encrypted message mentions the person it was encrypted for - the mention is inside the
+ciphertext - and a room set to "mentions only" silences the underride that would otherwise push
+encrypted messages, so nothing arrives and nothing can be judged.
+
+**What was measured before building any of it.** `GET /_matrix/client/v3/pushrules` on a fresh account
+of the live server carries every other default of v1.11 (twelve override rules, the content rule, the
+underrides) and no encrypted-event rule. And the "did the switch break it?" question answered itself:
+`msc4028_push_encrypted_events` is absent from the retired Synapse's `homeserver.yaml`, and Synapse
+defaults it to **off** - so the option was unavailable here under Synapse too. Also measured over the
+GitHub API: `matrix-js-sdk`'s `pushprocessor.ts` does not mention 4028 at all, so on Element *Web* the
+gate is not there; what changes for Web is the outcome, not the menu.
+
+**Two names, one switch.** Synapse shipped the rule while the MSC was open, under
+`.org.matrix.msc4028.encrypted_event`, `default: true`, `default_enabled: false`
+(`rust/src/push/base_rules.rs`, PR 16361), and today's settings screens ask for *that* name. The MSC's
+own name is `.m.rule.encrypted_event`. Both are seeded, and `SetPushRuleEnabled` moves them together -
+because evaluation stops at the first rule that matches, a lone enabled twin would keep pushing every
+encrypted event after a person had just switched the rule off. The names are not a choice somebody
+made; they are one proposal's stable name and the unstable name that got deployed first.
+
+**Seeded switched off, on purpose.** The rule is a `notify` on every encrypted event, and every `notify`
+writes a notification row - so left on by the server it would turn every encrypted message in every
+encrypted room into an unread notification. The counts a client shows are built from the rules this
+server was able to read, and "everything in an encrypted room is news" is a claim about our own eyes,
+not a setting anybody asked for. Same class as the `unread_notifications` finding of v0.2.56: a number
+you send is a sentence, including a number you did not mean to send. A client that wants the mentions
+setting turns it on, which is what Synapse's own default does.
+
+**The change that mattered was not the rule.** The MSC leans on one sentence of the specification -
+user-defined rules are evaluated before server defaults, `.m.rule.master` above everything - and this
+server did not do it. `push.OrderRules` grouped by kind and left the rest to the row order, and a rule a
+client writes lands at the same stored position with a later row id, so it sorted *after* the defaults.
+That meant a room muted by hand - which is exactly the shape the MSC names: an override rule whose id
+is the room, with an empty action list - lost to `.m.rule.is_user_mention` and friends. Building
+MSC4028 on top of that would have pushed encrypted events into rooms whose owner had explicitly asked
+for silence. Mutation proof of the pin: with the partition removed, the compat test reports *"a room the
+person muted by hand still pushed"*.
+
+Why the two settings do not collide: **mentions-only is a room-kind rule, a mute is an override rule**.
+One override rule above every server default and below the account's own rules therefore wakes the
+client for the first and stays quiet for the second. `TestAMutedRoomStaysSilentWhileTheClientDecides`
+drives both rooms and both cases.
+
+**Condition shape, and the audit that keeps it honest.** The MSC asks for `event_property_is` on `type`;
+the rule is seeded as the `event_match` with `pattern: m.room.encrypted` that shipped servers have been
+handing clients for years. The drift audit (`TestPublishedDefaultRulesAreTheSpecificationsDefinitions`)
+would otherwise have flagged both ids as "not in the specification's ruleset", so they are recorded in
+`msc4028RuleDefinitions` next to the v1.11 list - checked against something, not excused.
+
+`DefaultRulesVersion` went 5 to 6, so the start-time repair brings the rows to accounts that already
+exist - including imported ones - while leaving what a person switched off switched off (pinned by
+`TestAnAccountWrittenBeforeTheEncryptedEventRuleIsGivenIt`). Not released: the bundling rule keeps it on
+main until the next cut.
+
 ## URL previews: what a page says, what a wall says, and where a guard has to sit (measured 2026-12-10)
 
 `GET /_matrix/media/v3/preview_url` had been announced in this README as "answers, the oEmbed half

@@ -50,6 +50,44 @@ func TestPushRuleOrder(t *testing.T) {
 	}
 }
 
+// TestAPersonsOwnRuleIsEvaluatedBeforeTheServerDefaults pins the precedence the
+// specification states for predefined rules and MSC4028 builds on: inside one kind, the
+// rules an account wrote itself are evaluated before the server defaults, because a
+// settings screen that mutes a room writes a rule and expects to be obeyed.
+// `.m.rule.master` is the one default the specification puts above everything.
+func TestAPersonsOwnRuleIsEvaluatedBeforeTheServerDefaults(t *testing.T) {
+	in := []*persist.PushRule{
+		{Kind: "override", RuleID: ".m.rule.master", Default: true},
+		{Kind: "override", RuleID: ".m.rule.encrypted_event", Default: true},
+		// Written afterwards by a client, so it carries a later position: precedence is
+		// not the order things were inserted.
+		{Kind: "override", RuleID: "!room:example.com", Positions: 9},
+		{Kind: "override", RuleID: ".m.rule.contains_display_name", Default: true},
+		{Kind: "override", RuleID: "keyword-cat", Positions: 10},
+	}
+	want := []string{".m.rule.master", "!room:example.com", "keyword-cat",
+		".m.rule.encrypted_event", ".m.rule.contains_display_name"}
+	got := push.OrderRules(in)
+	if len(got) != len(want) {
+		t.Fatalf("OrderRules dropped rules: %d in, %d out", len(in), len(got))
+	}
+	for i, rule := range got {
+		if rule.RuleID != want[i] {
+			t.Errorf("rule %d = %s, want %s", i, rule.RuleID, want[i])
+		}
+	}
+	// Two rules of one class - both written by the account, or both defaults - keep the
+	// order they arrived in, which is the order the repository lists them: by the position
+	// a client stored.
+	inside := push.OrderRules([]*persist.PushRule{
+		{Kind: "override", RuleID: "second-word", Positions: 2},
+		{Kind: "override", RuleID: "first-word", Positions: 1},
+	})
+	if inside[0].RuleID != "second-word" || inside[1].RuleID != "first-word" {
+		t.Errorf("rules of one class were reordered: %s, %s", inside[0].RuleID, inside[1].RuleID)
+	}
+}
+
 // TestGlobMatch pins the pattern language of event_match conditions. A pattern
 // without a star is a whole word match, which is what stops the mention rule for
 // "bob" from firing on "bobby"; a star matches any run of characters.

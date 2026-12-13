@@ -32,6 +32,11 @@ const (
 	RuleMemberEvent         = ".m.rule.member_event"
 	RuleReaction            = ".m.rule.reaction"
 	RuleNotice              = ".m.rule.notice"
+	// RuleEncryptedEvent is MSC4028, and RuleEncryptedEventUnstable is the name servers
+	// shipped while it was still a proposal — the name the settings screens of today ask
+	// for. They are one rule; see Service.SetPushRuleEnabled.
+	RuleEncryptedEvent         = ".m.rule.encrypted_event"
+	RuleEncryptedEventUnstable = ".org.matrix.msc4028.encrypted_event"
 )
 
 // ConditionContainsDisplayName is the condition kind the specification gives
@@ -68,7 +73,16 @@ type Context struct {
 	Notifications map[string]int64
 }
 
-// OrderRules sorts rules by kind precedence and then by their stored position.
+// OrderRules returns the rules in the order they are evaluated in: by kind precedence,
+// and inside one kind the rules the account wrote itself before the server defaults.
+//
+// The specification states that precedence under "Predefined rules", with `.m.rule.master`
+// above them all, and it is what makes a mute a mute: a settings screen that silences a
+// room writes an override rule naming that room and expects to be obeyed. MSC4028 leans on
+// the same sentence in the other direction — its rule that pushes every encrypted event is
+// a server default, so a room muted by hand stays quiet while a room set to "mentions and
+// keywords only" still wakes the client.
+//
 // Rules of unknown kinds keep their relative order at the end.
 func OrderRules(rules []*persist.PushRule) []*persist.PushRule {
 	rank := map[string]int{}
@@ -77,11 +91,25 @@ func OrderRules(rules []*persist.PushRule) []*persist.PushRule {
 	}
 	out := make([]*persist.PushRule, 0, len(rules))
 	for _, kind := range Kinds {
+		// Inside one kind the account's own rules come first, and `.m.rule.master` comes
+		// before even those. The order inside each of the two groups is left exactly as it
+		// arrived: the repository lists rules by the position a client stored.
+		var own, defaults []*persist.PushRule
 		for _, rule := range rules {
-			if rule.Kind == kind {
+			if rule.Kind != kind {
+				continue
+			}
+			switch {
+			case rule.RuleID == RuleMaster:
 				out = append(out, rule)
+			case rule.Default:
+				defaults = append(defaults, rule)
+			default:
+				own = append(own, rule)
 			}
 		}
+		out = append(out, own...)
+		out = append(out, defaults...)
 	}
 	for _, rule := range rules {
 		if _, ok := rank[rule.Kind]; !ok {

@@ -32,6 +32,17 @@ var v111OverrideRules = []string{
 	".m.rule.suppress_edits",
 }
 
+// msc4028OverrideRules is one rule of MSC4028 under the two names it has in the world: the
+// one the proposal gives it, and the one servers shipped while it was still open — which is
+// the name the settings screens of today ask for by hand. Neither belongs to v1.11, and both
+// sit directly after the master rule, which is where the proposal puts it: the first thing a
+// server default is asked, and still below whatever the account wrote itself.
+var msc4028OverrideRules = []string{".m.rule.encrypted_event", ".org.matrix.msc4028.encrypted_event"}
+
+// seededOverrideRules is the order an account of this build is given.
+var seededOverrideRules = append(append([]string{v111OverrideRules[0]}, msc4028OverrideRules...),
+	v111OverrideRules[1:]...)
+
 // pushRuleOf reads one rule of one kind.
 func pushRuleOf(t *testing.T, server *Server, session *Session, kind, ruleID string) map[string]any {
 	t.Helper()
@@ -96,8 +107,8 @@ func TestDefaultOverrideRulesAreTheOnesTheServerAdvertises(t *testing.T) {
 
 	order := ruleOrder(t, server.MustDo(http.MethodGet, "/_matrix/client/v3/pushrules/",
 		alice.Token, nil, http.StatusOK).Body, "override")
-	if strings.Join(order, " ") != strings.Join(v111OverrideRules, " ") {
-		t.Fatalf("the override list is\n  %v\nwant\n  %v", order, v111OverrideRules)
+	if strings.Join(order, " ") != strings.Join(seededOverrideRules, " ") {
+		t.Fatalf("the override list is\n  %v\nwant\n  %v", order, seededOverrideRules)
 	}
 
 	// The mention rule names its own recipient: a rule that is a stored row has no other
@@ -286,9 +297,9 @@ func TestAnAccountWrittenBeforeTheRulesIsGivenThem(t *testing.T) {
 	restarted := NewServerWithDatabase(t, path, api.Config{})
 	order := ruleOrder(t, restarted.MustDo(http.MethodGet, "/_matrix/client/v3/pushrules/",
 		aged.Token, nil, http.StatusOK).Body, "override")
-	if strings.Join(order, " ") != strings.Join(v111OverrideRules, " ") {
+	if strings.Join(order, " ") != strings.Join(seededOverrideRules, " ") {
 		t.Fatalf("the restarted server lists\n  %v\nfor an account written before those rules, want\n  %v",
-			order, v111OverrideRules)
+			order, seededOverrideRules)
 	}
 	if room := pushRuleOf(t, restarted, aged, "override", ".m.rule.is_room_mention"); room["enabled"] != true {
 		t.Errorf("a rule that arrived by repair is not the rule a new account is given: %v", room)
@@ -618,6 +629,19 @@ type v111RuleDefinition struct {
 	kind, id, conditions, actions string
 }
 
+// msc4028RuleDefinitions records the rule of MSC4028 under both of its names, so the audit
+// below checks it against something rather than excusing it. The MSC itself asks for
+// `event_property_is` on `type`; the rule is seeded as the `event_match` the shipped servers
+// use, because that is the shape clients have been handed for three years.
+var msc4028RuleDefinitions = []v111RuleDefinition{
+	{kind: "override", id: ".m.rule.encrypted_event",
+		conditions: `[{"key": "type", "kind": "event_match", "pattern": "m.room.encrypted"}]`,
+		actions:    `["notify"]`},
+	{kind: "override", id: ".org.matrix.msc4028.encrypted_event",
+		conditions: `[{"key": "type", "kind": "event_match", "pattern": "m.room.encrypted"}]`,
+		actions:    `["notify"]`},
+}
+
 // v111RuleDefinitions is that section, field for field, emitted from the specification's JSON
 // by .agent-work/v111/gen-rules-table.py rather than retyped by hand.
 var v111RuleDefinitions = []v111RuleDefinition{
@@ -673,7 +697,7 @@ func TestPublishedDefaultRulesAreTheSpecificationsDefinitions(t *testing.T) {
 		"[the local part of the user's Matrix ID]", matrix.LocalpartOf(account.UserID))
 	defined := map[string]bool{}
 
-	for _, want := range v111RuleDefinitions {
+	for _, want := range append(v111RuleDefinitions, msc4028RuleDefinitions...) {
 		rule := pushRuleOf(t, server, account, want.kind, want.id)
 		defined[want.kind+" "+want.id] = true
 

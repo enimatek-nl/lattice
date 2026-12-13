@@ -21,7 +21,7 @@ var PushRuleKinds = push.Kinds
 // RepairDefaultPushRules compares an account against it. Bump it whenever
 // defaultPushRules gains or moves a rule, or when the conditions of one change,
 // so accounts written by an older binary are brought up once.
-const DefaultRulesVersion = 5
+const DefaultRulesVersion = 6
 
 // seededWrongActions are the actions this server seeded for these default rules and the
 // specification does not define.
@@ -117,6 +117,33 @@ func defaultPushRules(userID string) []persist.PushRule {
 		// that is never thrown, which is what keeps it out of the way while its answer shows.
 		{Kind: "override", RuleID: ".m.rule.master", Enabled: false, Actions: string(matrix.Encode(silent)),
 			Conditions: "[]"},
+		// The two names of MSC4028, sitting where the MSC puts the rule: just after the master
+		// rule, so it is the first thing a server default is asked.
+		//
+		// A homeserver cannot tell whether an encrypted message mentions the person it was
+		// encrypted for, because the mention is inside the ciphertext. A room set to "mentions
+		// and keywords only" therefore pushes nothing at all: the rule that would have notified
+		// cannot read the event, and the room's own rule is evaluated before the underride that
+		// pushes encrypted messages. All this rule does is hand the event to the client, which
+		// decrypts it and re-runs the rules — so it notifies, and asks for no sound and no
+		// highlight, because a push that only wakes a phone is not itself news.
+		//
+		// Seeded switched off, as the server that shipped it first did. Left on by us, every
+		// encrypted message would become an unread notification, since the counts a client
+		// shows are built from the rules this server could read: a claim about our own eyes,
+		// not a setting anybody asked for. A client that wants the mentions setting turns it on.
+		{
+			Kind: "override", RuleID: push.RuleEncryptedEvent, Enabled: false,
+			Actions:    string(matrix.Encode(plainNotify)),
+			Conditions: condition(matrix.Object{"kind": "event_match", "key": "type", "pattern": "m.room.encrypted"}),
+		},
+		{
+			// The name servers shipped while the MSC was still open, and the name the settings
+			// screens of today look for. One rule, two names: see SetPushRuleEnabled.
+			Kind: "override", RuleID: push.RuleEncryptedEventUnstable, Enabled: false,
+			Actions:    string(matrix.Encode(plainNotify)),
+			Conditions: condition(matrix.Object{"kind": "event_match", "key": "type", "pattern": "m.room.encrypted"}),
+		},
 		{Kind: "override", RuleID: ".m.rule.suppress_notices", Enabled: true, Actions: string(matrix.Encode(silent)),
 			Conditions: condition(matrix.Object{"kind": "event_match", "key": "content.msgtype", "pattern": "m.notice"})},
 		// invite_for_me names the recipient in its third condition, which is the same trick
@@ -681,7 +708,32 @@ func (s *Service) SetPushRuleEnabled(ctx context.Context, userID, kind, ruleID s
 	if err := s.db.PushRuleRepo.SetEnabled(userID, kind, ruleID, enabled); err != nil {
 		return matrix.ErrInternal(err)
 	}
+	// MSC4028 is one rule under two names, so its switch moves both of them. Evaluation
+	// stops at the first rule that matches, so a lone enabled twin would keep pushing every
+	// encrypted event after a person had just switched the rule off — and the two names are
+	// not something the person chose, they are one proposal's stable name and the unstable
+	// name servers shipped first.
+	if twin := encryptedEventTwin(ruleID); twin != "" {
+		if other, err := s.db.PushRuleRepo.Get(userID, kind, twin); err == nil && other != nil && other.Default &&
+			other.Enabled != enabled {
+			if err := s.db.PushRuleRepo.SetEnabled(userID, kind, twin, enabled); err != nil {
+				return matrix.ErrInternal(err)
+			}
+		}
+	}
 	return s.publishPushRules(ctx, userID)
+}
+
+// encryptedEventTwin names the other name of the MSC4028 rule, or "" for every rule that
+// has no twin.
+func encryptedEventTwin(ruleID string) string {
+	switch ruleID {
+	case push.RuleEncryptedEvent:
+		return push.RuleEncryptedEventUnstable
+	case push.RuleEncryptedEventUnstable:
+		return push.RuleEncryptedEvent
+	}
+	return ""
 }
 
 // SetPushRuleActions replaces the actions of a rule.

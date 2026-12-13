@@ -96,7 +96,7 @@ Measured on `main`, 2026-12-12.
 | Presence | Derived from activity on Synapse's clock (online 60 s, unavailable 5 min), streamed in `/sync` to the people who share a room — the reader themself included — and told to peers as `m.presence`: a server arriving late is handed who is there, a peer that goes quiet is repeated at 25 min and forgotten at 30. A `presence` section of a filter is accepted and ignored: nobody can ask for less of it yet |
 | Reads and receipts | Keyed by room, user, type **and thread**; `/read-markers`, fully-read markers |
 | Typing | `PUT /typing` both ways, and the indicator ends on its own: a sweep writes the lapse and wakes the open long-polls, so a name does not sit "typing" until the client reloads |
-| Notifications | Specification default push rules, overrides and conditions, pushers, real `notify` requests with retries and a worker per gateway |
+| Notifications | Specification default push rules, overrides and conditions, pushers, real `notify` requests with retries and a worker per gateway; MSC4028's encrypted-event rule (off until a client asks) lets a client judge mentions in encrypted rooms |
 | Encryption plumbing | `/keys/upload·query·claim`, one-time and fallback keys, cross-signing with self-signature checks, server-side key backup, `/send-to-device`, device-list announcements |
 | Federation | Signed `X-Matrix` both ways, per-destination queues with backoff, joins/leaves/knocks, state v1/v2/v3, key sharing, federated media, server keys with rotation |
 | Calls (MatrixRTC) | LiveKit behind three flags: MSC4143/MSC4195 tokens, slot naming that matches the SFU, a reconciler that cannot seat someone twice, MSC4140 delayed events |
