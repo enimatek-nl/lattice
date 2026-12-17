@@ -49,7 +49,7 @@ release tag goes in — and none of those are code.
  `TestRemotePresence` came off the fed block list for
  the run that proves it — `TestRemotePresence` **green**, federation 78 of 78. Findings: FINDINGS 2026-12-12 (vijf entries) |
 | `matrix.example.org` | **switched over** (2026-12-06, from 15:24 UTC): the name answers from `lattice-homeserver` behind podman NAT on `127.0.0.1:8010`, Synapse is stopped but present and still answers its admin port 8101. Five accounts imported with `-sessions`, so nobody logged in again: 22 devices, 56 keys, 1 501 account-data rows, 1 key backup, 27 pushers, 26 sessions, 173 rooms / 278 memberships; `-verify` 70 questions, 0 not ok. `@bot-b` stayed behind on purpose. Runbook and the repairs it needed: [SWITCHOVER.md](SWITCHOVER.md) §12–13; and on 2026-12-07 its **content and conversation** arrived: 606 media files (248.3 MB) under the ids the old server issued and 18 815 events (26.5 MB) of 90 days into 15 rooms (320 already here, 37 redacted, 1 redaction whose event stayed outside the window). `/data/media` holds 619 files; behind: 2 288 rows whose file was gone from the old store, 451 older than the window, 26 url_cache previews |
-| Own tests | **578** (560 in `tests/`, 18 in `internal/`), 2 skipped on purpose (the MSC3023 expectations) |
+| Own tests | **609** (590 in `tests/`, 19 in `internal/`), 2 skipped on purpose (the MSC3023 expectations); RT-8's skip came off 2026-12-17, see below |
 | Complement | pinned `e3fcff1`; advisory run on `abc3809` (48786700398, 2026-12-12): **client API 92 green / 0 red / 2 skipped of 94 asked**, **federation 78/0 of 78** — three presence names came off the lists since the day began and all three passed, `TestPresence`, `TestPresenceSyncDifferentRooms`, `TestRemotePresence`; block lists **14 + 13**, nothing red outside them. Full compliance run at `b5c5dda`: 89/15/2 of 106 and 77/14 of 91 |
 | Known flake | `tests/federation/keys_test.go` device-list family — lost twice in CI on docs-only commits, green on rerun; caused by **FE-1** below, not by the test |
 
@@ -412,16 +412,28 @@ release tag goes in — and none of those are code.
 ## Calls (MatrixRTC)
 
 * [ ] **RT-13 - Calls are unstable: "livekit InternalError", both sides on "waiting for media" after a
-      while.** Measured 2026-12-06, and the findings point away from Lattice: zero removals by us in the
-      log, the standalone JWT service is no longer running (so it stopped fighting us for the same SFU
-      room), and every participant connects `udp` directly — a phone on Wi-Fi or a NAT that breaks later
-      has no relay (RT-10). Also `webhook.urls` is still unset, so a token is never revoked early and a
-      stale participant can hold a seat. Proof wanted: LiveKit's own SFU log lines during a failing call,
-      plus the same call with TURN enabled.
+      while.** **Root case found and fixed on main 2026-12-17, awaiting rollout** — every
+      `get_token` on the live server answered 500 `duplicated key not allowed` since the daily sweep
+      soft-deleted the room's ledger row on 12-07 18:40: the row became invisible while its unique
+      LiveKit room name stayed in the index, and the name is derived from `(room_id, slot_id)`, so
+      every later call in that Matrix room collided with the ghost. FINDINGS 2026-12-17 has the chain
+      and the field timestamps; the fix (forget hard, heal ghosts on write) is pinned by
+      `TestACallInARoomTheSweepAlreadyForgottenStillGetsAToken` and
+      `TestASeatRewrittenAfterTheSweepIsStillJudged`, both seen red with the exact field error.
+      The 2026-12-06 measurements stand for the *other* symptom: every participant connects `udp`
+      directly — a phone on Wi-Fi or a NAT that breaks later has no relay (RT-10) — and
+      `webhook.urls` is still unset, so a token is never revoked early and a stale participant can
+      hold a seat. Proof still wanted after the rollout: one real call that survives its own
+      thirty minutes (RT-4), and the same call from a phone on cellular data (RT-10).
 
-* [ ] **RT-1 — Read MSC4354 stickiness on `/state` too** (Synapse reads it there; Element
-      writes `m.call.member` on `/state`). *Proof:* a compat test that sets stickiness via
-      `/state` and expects the participant to survive past the token's lifetime.
+* [x] **RT-1 — Read MSC4354 stickiness on `/state` too.** **Gemeten en afgevallen, 2026-12-17:**
+      the premise was measured against Synapse develop, and its `RoomStateEventRestServlet` parses
+      no sticky parameter at all — stickiness rides on `/send` and on the delayed-event body, where
+      `state_key` and `sticky_duration_ms` may *not* combine (FINDINGS 2026-12-17). Element's
+      `/state` writes are `org.matrix.msc3401.call.member`, the legacy dialect, which has no
+      stickiness to read; Lattice honours it through ledger row L1 with the event's own `expires`.
+      Accepting stickiness on `/state` would add a dialect the reference implementation does not
+      speak. If a real client is ever measured sending it there, this line comes back.
 * [ ] **RT-2 — Ledger row L1**: `org.matrix.msc3401.call.member` is still the dialect the
       clients here write. The operator is chasing the SDKs; the row and its counter stay
       until a real period of calls shows it unused.
@@ -457,12 +469,16 @@ release tag goes in — and none of those are code.
       on the data channel. *Proof:* that same call with video in both directions while the SFU still
       logs `encryption: "GCM"` on the published tracks: encrypted *and* visible. If one direction
       still stalls, the next thread is LiveKit's own `dependencyDescriptorExtID mismatch` line.
-* [ ] **RT-8 - An ended MSC4354 claim is not retired when its replacement arrives**, so the sticky
-      read keeps answering with a claim the member ended and the SFU gate keeps seating them (up to
-      the hour the MSC allows; these clients ask ten minutes). Retire the replaced claim where the
-      replacement is appended, for events written here and for events arriving over federation.
-      Proof: `go test ./tests/compat/ -run TestReconcileClearsASeatWhoseClaimHasEnded` (written,
-      skipped with the reason).
+* [x] **RT-8 - An ended MSC4354 claim is not retired when its replacement arrives.** **Ontskipd en
+      groen bevonden, 2026-12-17 — en de voorgestelde reparatie was verkeerd.** De test is
+      geschreven en groen op de huidige code: de nieuwste claim wint, en een leave zegt leave — dat
+      is de read-fix van 12-06 zelf. Retireren bij `append` botst met MSC4354 zoals merged: "There
+      is no mechanism for sticky events to expire earlier than their timeout value", vervanging is
+      daar future-work, en Synapse' `sticky_events`-tabel wordt alleen van *verlopen* rijen
+      ontdaan (gemeten in PR #19365; FINDINGS 2026-12-17).
+      `go test ./tests/compat/ -run TestReconcileClearsASeatWhoseClaimHasEnded` — groen, en opnieuw
+      rood gezien door de claims oudst-eerst te lezen (`the pass removed []`), zodat de assertie
+      blijft bijten.
 * [ ] **OPS-6 - A way to retire a room.** `lattice remove-user` deactivates an account and reserves
       its name, but the rooms that account created stay: verifying the by-id read left
       `!<room-id>:matrix.example.org` behind, owned by an account that can no longer hold a token, so
@@ -598,7 +614,11 @@ release tag goes in — and none of those are code.
       list/details/delete, force-join, purge.
 * [ ] **OP-5 — Legacy counters that survive a restart** (`legacy_usage` table) and counters
       for the L3/L4/L6 unstable names, so a zero over days means something.
-* [ ] **OP-6 — Soft delete is a standing trap** across the 37 models and it leaks: every
+* [ ] **OP-6 — Soft delete is a standing trap** across the 37 models and it leaks, and on
+      2026-12-17 it cost the calls: the `livekit_rooms` sweep soft-deleted a row whose unique
+      LiveKit room name stayed in the index, and every `get_token` for that Matrix room answered
+      500 for ten days (FINDINGS 2026-12-17; fixed there: forget hard, heal ghosts on write).
+      Every
       soft-deleted row is a query that must remember the filter.
 
 ## Migrating from Synapse

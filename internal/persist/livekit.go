@@ -56,6 +56,15 @@ type LiveKitRoomRepoImpl struct{ db *gorm.DB }
 
 // Touch implements [LiveKitRoomRepo].
 func (r *LiveKitRoomRepoImpl) Touch(room *LiveKitRoom) error {
+	fresh := func() *LiveKitRoom {
+		return &LiveKitRoom{
+			Name:      room.Name,
+			RoomID:    room.RoomID,
+			SlotID:    room.SlotID,
+			CreatedTS: room.CreatedTS,
+			SeenTS:    room.SeenTS,
+		}
+	}
 	var existing LiveKitRoom
 	err := r.db.Where("name = ?", room.Name).First(&existing).Error
 	if err == nil {
@@ -65,13 +74,22 @@ func (r *LiveKitRoomRepoImpl) Touch(room *LiveKitRoom) error {
 	if !IsNotFound(err) {
 		return err
 	}
-	return r.db.Create(&LiveKitRoom{
-		Name:      room.Name,
-		RoomID:    room.RoomID,
-		SlotID:    room.SlotID,
-		CreatedTS: room.CreatedTS,
-		SeenTS:    room.SeenTS,
-	}).Error
+	if err := r.db.Create(fresh()).Error; IsDuplicate(err) {
+		// The read has forgotten this name and the index has not: a row a sweep deleted is
+		// invisible to every query yet still occupies the unique name, and the LiveKit room name is
+		// derived from (room id, slot id), so the next call in the Matrix room meets exactly that
+		// ghost. Measured on the operator's server: every get_token of every call answered 500
+		// "duplicated key not allowed" from the day the sweep first cleaned that room. This ledger
+		// keeps no history - the row is worth exactly as much as the token that might still be
+		// alive - so the ghost is removed and the write made. Sweeps delete hard from now on
+		// ([Forget]); this half heals the rows a previous release left behind.
+		if purge := r.db.Unscoped().Where("name = ?", room.Name).Delete(&LiveKitRoom{}).Error; purge != nil {
+			return err
+		}
+		return r.db.Create(fresh()).Error
+	} else {
+		return err
+	}
 }
 
 // Get implements [LiveKitRoomRepo].
@@ -94,9 +112,12 @@ func (r *LiveKitRoomRepoImpl) Active(sinceMS int64, limit int) ([]*LiveKitRoom, 
 	return rooms, err
 }
 
-// Forget implements [LiveKitRoomRepo].
+// Forget implements [LiveKitRoomRepo]. A deleted ledger row has no history worth keeping - the SFU
+// closes an empty room by itself, and the row is only worth as much as the token that might still
+// be alive - so it is deleted for real. A soft delete here is a trap that closed every call in a
+// cleaned room: the row vanished from the reads and the unique name stayed in the index.
 func (r *LiveKitRoomRepoImpl) Forget(sinceMS int64) (int64, error) {
-	result := r.db.Where("seen_ts < ?", sinceMS).Delete(&LiveKitRoom{})
+	result := r.db.Unscoped().Where("seen_ts < ?", sinceMS).Delete(&LiveKitRoom{})
 	return result.RowsAffected, result.Error
 }
 
@@ -105,7 +126,7 @@ func (r *LiveKitRoomRepoImpl) Forget(sinceMS int64) (int64, error) {
 // empties, and keeping the row would only keep a stale name being matched against live
 // participants.
 func (r *LiveKitRoomRepoImpl) Drop(name string) (bool, error) {
-	result := r.db.Where("name = ?", name).Delete(&LiveKitRoom{})
+	result := r.db.Unscoped().Where("name = ?", name).Delete(&LiveKitRoom{})
 	return result.RowsAffected > 0, result.Error
 }
 
@@ -176,7 +197,20 @@ func (r *LiveKitSeatRepoImpl) Touch(seat *LiveKitSeat) error {
 	if !IsNotFound(err) {
 		return err
 	}
-	return r.db.Create(seat).Error
+	if err := r.db.Create(seat).Error; IsDuplicate(err) {
+		// The same ghost as [LiveKitRoomRepoImpl.Touch], and the worse of the two because the
+		// caller only logs it: the seat stays invisible, and the reconcile pass reads that
+		// invisibility as "this server never signed for the participant" - a seat whose call ended
+		// is left on the SFU instead of taken. Heal the row, same rule: forgotten means gone.
+		if purge := r.db.Unscoped().
+			Where("room_name = ? AND identity = ?", seat.RoomName, seat.Identity).
+			Delete(&LiveKitSeat{}).Error; purge != nil {
+			return err
+		}
+		return r.db.Create(seat).Error
+	} else {
+		return err
+	}
 }
 
 // Identities implements [LiveKitSeatRepo].
@@ -192,14 +226,16 @@ func (r *LiveKitSeatRepoImpl) Identities(roomName string) ([]string, error) {
 	return identities, nil
 }
 
-// ForgetSeat implements [LiveKitSeatRepo].
+// ForgetSeat implements [LiveKitSeatRepo]. Deleted for real, for the reason given on
+// [LiveKitRoomRepoImpl.Forget]: these rows are bookkeeping, and a soft-deleted one holds the
+// (room, identity) key that a renewed seat needs.
 func (r *LiveKitSeatRepoImpl) ForgetSeat(sinceMS int64) (int64, error) {
-	result := r.db.Where("seen_ts < ?", sinceMS).Delete(&LiveKitSeat{})
+	result := r.db.Unscoped().Where("seen_ts < ?", sinceMS).Delete(&LiveKitSeat{})
 	return result.RowsAffected, result.Error
 }
 
 // ForgetRoom implements [LiveKitSeatRepo].
 func (r *LiveKitSeatRepoImpl) ForgetRoom(roomName string) (int64, error) {
-	result := r.db.Where("room_name = ?", roomName).Delete(&LiveKitSeat{})
+	result := r.db.Unscoped().Where("room_name = ?", roomName).Delete(&LiveKitSeat{})
 	return result.RowsAffected, result.Error
 }

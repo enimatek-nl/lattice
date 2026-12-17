@@ -5002,3 +5002,58 @@ klopte nu dus wél - en de *leeftijd* niet.
   (T101). De fix is niet "voorzichtiger zijn" maar de volgorde: mutaties in een
   *aparte* kopie van het bestand, of committerd werken, en herstellen met `git diff`-bewijs in
   plaats van een terugdraa-commando op een bestand dat ook nieuw werk bevat.
+
+## De veeg die de naam behield (2026-12-17)
+
+"Ik zou graag bellen willen fixen" bleek geen kwaliteit-vraag maar een 500. De levende server
+had het antwoord de hele tijd zelf geschreven: **elke** `POST /_matrix/client/v1/rtc/livekit/get_token`
+sinds de start van het beeld van 12-13 antwoordde `M_UNKNOWN: internal server error: duplicated key
+not allowed` — 42 van de 42 pogingen, en nul daarbuiten. De cliënt noemt dat "Call is not
+supported" / "waiting for media"; de camera had er niets over te zeggen.
+
+De keten, gereconstrueerd uit de tabel en de log:
+
+* `live_kit_rooms` is het ledger van LiveKit-kamers die deze server maakte. De reconcile-veeg
+  (`Forget`, eenmaal per minuut, horizon 24 h) ruimt namen van kamers waar niemand meer naar
+  vroeg. Het model draagt `gorm.Model`, dus `Delete` is een **soft delete**: de rij wordt
+  onzichtbaar voor élke lezing, maar de unieke index op `name` blijft bezet.
+* De LiveKit-kamernaam is een hash van `(room_id, slot_id)` — afgeleid, niet gekozen. De volgende
+  call in dezelfde Matrix-kamer vraagt dus exact die naam opnieuw op: `First` vindt niets (de ghost
+  filtert uit), `Create` botst op de ghost, `Touch` geeft de botsing door als interne fout, en de
+  call is dood vóór de eerste toon.
+* Het veldbewijs staat in de gekopieerde database: de rij van `!phWiIiQPMGzqTLIcJt` is gemaakt
+  12-06 18:07, voor het laatst ververst 12-06 18:40, **ge-delete 12-07 18:40:40** — de veeg die
+  de naam voor altijd bezette. RT-6 bevestigde Web↔Web-calls op 12-06; de calls waren dus niet
+  "instabiel", ze waren sinds 12-07 dood, en niemand las de log van de mislukte pogingen.
+* `live_kit_seats` had dezelfde constructed, nog erger: `ForgetSeat`/`ForgetRoom` hadden géén
+  enkele aanroeper (de comment "bounded to the calls in progress" was een belofte die niets
+  hield), dus dort daar niets — tot de eerste die hem wél aanroept precies dezelfde ghost legt.
+
+De reparatie past in de huisregel die OP-6 alanschreeuwt: **"soft delete is a standing trap."**
+Een ledger-rij van dit soort is niets waard ná de token die hem nodig had — de veeg goes hard
+(`Unscoped`), en `Touch` van beide tabellen geneest een ghost die een ouder beeld achterliet
+(bestaande databases, waaronder deze, hebben die rijen nú). De twee aanroepers die er iets aan
+hebben: `get_token` wordt weer 200, en de reconcile-pass beoordeelt een opnieuw gezette seat weer
+als de zijne in plaats van als die van een vreemde.
+
+Bewijs, rood vóór groen gezien: `TestACallInARoomTheSweepAlreadyForgottenStillGetsAToken` (rood:
+`got status 500 ... want 200`, exact het veld-foutje) en `TestASeatRewrittenAfterTheSweepIsStill-
+Judged` (rood: dezelfde 500; na de ruim-reparatie zou hij falen op "the pass removed []"). De
+klok-beweegbare variant van de LiveKit-opstelling (`liveKitClockServer`) maakt de dag steekproef-
+baar in plaats van gewacht.
+
+Wat de zoektocht verder opleverde, allemaal meetpunt:
+
+* **RT-8 is al waar, en de voorgestelde reparatie was verkeerd.** MSC4354 zoals merged (2026-10-20)
+  zegt letterlijk: "There is no mechanism for sticky events to expire earlier than their timeout
+  value"; vervanging door `(sender, type)` is er expliciet *future work*, en het addendum noemt als
+  remedie dat de cliënt de leave zélf sticky stuurt — wat beide SDKs doen. Synapse meten (PR
+  #19365, `sticky_events`): er wordt niets gedeleted bij een nieuwe sticky event, alleen een
+  achtergrond-ruiming van *verlopen* rijen. De groene `TestReconcileClearsASeatWhoseClaimHasEnded`
+  (ontskipd, en bewezen rood door de claims weer oudst-eerst te lezen) is precies de nieuwste-
+  claim-wint-regel die de pass al sinds 12-06 heeft.
+* **RT-1's aanname is gemeten en valt weg.** Synapse' `/state`-PUT pars geen sticky parameter —
+  stickiness zit daar alleen aan `/send` en aan de delayed-event-body (waar `state_key` +
+  `sticky_duration_ms` juist níét mogen). Element schrijft `org.matrix.msc3401.call.member` op
+  `/state` in het Legacy-dialect, en dat kent geen stickiness; Lattice leest het via L1 met diens
+  eigen `expires`. Een sticky `/state` zou een dialect toevoegen dat de referentie niet spreekt.

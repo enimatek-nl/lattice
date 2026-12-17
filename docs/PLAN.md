@@ -214,11 +214,12 @@ delayed events** — schedule, cancel, restart, list — with the same `txn_id` 
 same `delay_id`, so a client that lost the answer can still cancel the event. Calls have
 been made in this deployment, across federation, from Element Web and Element X.
 
-**Next.** MSC4354 stickiness read on `/state` as well as `/send` (Synapse reads both;
-Element writes `m.call.member` on `/state`, so this is the first thing to measure on a
-real call), and the L8 question the ledger already carries: clients still write
+**Next.** The L8 question the ledger already carries: clients still write
 `org.matrix.msc3401.call.member`, which Lattice reads under row L1 while the operator
-chases the SDKs toward `m.rtc.member`.
+chases the SDKs toward `m.rtc.member`. (The line that used to lead here - reading MSC4354
+stickiness on `/state` too, "as Synapse does" - was measured and dropped 2026-12-17: Synapse
+parses stickiness on `/send` and the delayed-event body only, and the legacy `/state` dialect
+has no stickiness to read; FINDINGS has the measurement.)
 
 **Later.** A call-quality signal worth reading (the SFU's own metrics, forwarded, not
 invented here); 1:1 legacy fallback — explicitly *not* carried, see below.

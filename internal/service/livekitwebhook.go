@@ -486,8 +486,15 @@ func (s *Service) reconcileLiveKitRooms(ctx context.Context) (int, int64, error)
 		}
 	}
 	// Rooms nobody has asked about in a day are finished: the SFU closed them when they emptied,
-	// and a name kept past that is only a name that could be matched against a future call.
-	forgotten, err := s.db.LiveKitRoomRepo.Forget(now - 24*int64(time.Hour/time.Millisecond))
+	// and a name kept past that is only a name that could be matched against a future call. The
+	// seats go with them - the ledger's promise is the size of the calls in progress, and that
+	// promise was a comment until a live ghost showed what an unforgotten seat row costs a server
+	// that later writes it again (tests/compat/livekit_test.go).
+	cutoff := now - 24*int64(time.Hour/time.Millisecond)
+	if _, err := s.db.LiveKitSeatRepo.ForgetSeat(cutoff); err != nil {
+		return removed, 0, matrix.ErrInternal(err)
+	}
+	forgotten, err := s.db.LiveKitRoomRepo.Forget(cutoff)
 	if err != nil {
 		return removed, 0, matrix.ErrInternal(err)
 	}

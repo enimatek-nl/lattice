@@ -187,6 +187,125 @@ func startCallRoom(t *testing.T, server *Server, session *Session, memberID stri
 	return roomID
 }
 
+// liveKitClockServer is liveKitServer with a clock the test moves, which is what lets a test cross
+// the reconcile pass's day without living through it.
+func liveKitClockServer(t *testing.T, c *clock) (*Server, *fakeSFU) {
+	t.Helper()
+	sfu := newFakeSFU(t)
+	server := NewServerWith(t, api.Config{AllowGuests: true},
+		service.WithLiveKit(&service.LiveKitConfig{
+			URL:      liveKitTestURL,
+			Key:      liveKitTestKey,
+			Secret:   liveKitTestSecret,
+			APIURL:   sfu.server.URL,
+			TokenTTL: time.Hour,
+		}),
+		service.WithClock(c.current))
+	return server, sfu
+}
+
+// TestACallInARoomTheSweepAlreadyForgottenStillGetsAToken is the field failure of 2026-12-13, read
+// back out of the operator's server: every POST /rtc/livekit/get_token of every call for four days
+// answered 500 "duplicated key not allowed", and the client showed that as a call that never
+// connects. The cause is the daily sweep and a soft delete. The reconcile pass forgets LiveKit rooms
+// nobody has asked about in a day, and the ledger row is *soft*-deleted, so it disappears from every
+// read while its unique name stays in the index. The LiveKit room name is a hash of (room id, slot
+// id), so the next call in that Matrix room asks for exactly that name again - First finds nothing,
+// Create meets the ghost, and the call is over before it started. The trap is the standing one of
+// docs/TODO.md OP-6: a soft-deleted row is a unique index nobody can see.
+//
+// The sweep is what breaks a live room's row; the name is disposable bookkeeping (the SFU closes an
+// empty room on its own, and a row earns its keep only while a token might be alive), so the answer
+// is a ledger that forgets *completely* - and a Touch that heals a ghost a previous release left
+// behind, because the live database holds those rows right now.
+func TestACallInARoomTheSweepAlreadyForgottenStillGetsAToken(t *testing.T) {
+	c := &clock{now: time.Now()}
+	server, _ := liveKitClockServer(t, c)
+	session := server.Register("ghostroom", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberGhost")
+
+	first := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberGhost",
+	}, http.StatusOK)
+	if first.String("jwt") == "" {
+		t.Fatal("the first token arrived without a jwt")
+	}
+
+	// A day of silence: the pass forgets the room, as it should - nothing can still be seated on
+	// a token that lived at most an hour.
+	c.advance(25 * time.Hour)
+	if _, _, err := server.svc.ReconcileLiveKitRooms(context.Background()); err != nil {
+		t.Fatalf("the reconcile pass failed: %v", err)
+	}
+
+	// And the next call in the same Matrix room asks for the same LiveKit room name, because the
+	// name is derived, not chosen. This is the request that died for four days.
+	second := server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberGhost",
+	}, http.StatusOK)
+	if second.String("jwt") == "" {
+		t.Error("the token after the sweep arrived without a jwt")
+	}
+}
+
+// TestASeatRewrittenAfterTheSweepIsStillJudged is the same trap on the seat ledger, and the reason
+// Touch heals rather than only deletes hard from now on: seats are forgotten with their room (since
+// this test, the pass actually does it - the ledger's comment promised "bounded to the calls in
+// progress" while nothing called ForgetSeat at all), and a seat whose row was forgotten and rewritten
+// has to be judged *ours* again. A ghost there does not fail a request - the seat write only logs -
+// it does worse: the reconcile pass consults the visible rows to tell "their claim ended, take the
+// seat" from "I never signed for this one, leave it alone", and an invisible row makes a seat of ours
+// read as a stranger's. The field shape of that is a participant whose call ended and whose media
+// stays on the SFU until their token dies, because the pass that protects the room declined to act.
+//
+// The assertion is the pass's own verdict: after the sweep and a fresh token, a participant sitting
+// with an expired claim is removed by us, not left alone.
+func TestASeatRewrittenAfterTheSweepIsStillJudged(t *testing.T) {
+	c := &clock{now: time.Now()}
+	server, sfu := liveKitClockServer(t, c)
+	session := server.Register("ghostseat", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberSeat")
+
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberSeat",
+	}, http.StatusOK)
+	ours, err := service.LiveKitParticipantIdentity(session.UserID, "memberSeat")
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
+
+	// A day later the sweep has forgotten the room and its seats; the join claim expired an hour
+	// into that day. A caller who is still sitting is a caller whose call ended.
+	c.advance(25 * time.Hour)
+	if _, _, err := server.svc.ReconcileLiveKitRooms(context.Background()); err != nil {
+		t.Fatalf("the reconcile pass failed: %v", err)
+	}
+
+	// They ask for a fresh token and sit again on the strength of it - the seat row is written
+	// again, and must be visible again, whatever a previous sweep left under the same key.
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberSeat",
+	}, http.StatusOK)
+	sfu.mu.Lock()
+	sfu.participants = []string{ours}
+	sfu.mu.Unlock()
+
+	removed, _, err := server.svc.ReconcileLiveKitRooms(context.Background())
+	if err != nil {
+		t.Fatalf("the reconcile pass failed: %v", err)
+	}
+	_, removals := sfu.snapshot()
+	found := false
+	for _, identity := range removals {
+		if identity == ours {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the pass removed %v and counted %d; this server signed for %s an instant ago and their only claim expired - the seat is ours to take, and an unforgotten ghost made it read as a stranger's", removals, removed, ours)
+	}
+}
+
 // TestRTCTransportsAreAnnouncedOnlyWithAnSFU pins both halves of the announcement: an SFU is
 // listed with the type and URL the specification names, and a server without one does not even
 // have the route.
@@ -991,23 +1110,66 @@ func TestReconcileClearsASeatItSignedAndLeavesAStrangerAlone(t *testing.T) {
 // TestReconcileClearsASeatWhoseClaimHasEnded is the protective half of the same pass: a seat this
 // server signed for, with a token that still has minutes to live and a Matrix claim that does not.
 //
-// It is written and skipped rather than green, because it is not true yet and the reason is not the
-// pass. An MSC4354 claim is a message event whose row carries the moment its stickiness ends, and
-// the events table keeps every event the room wrote: when a member writes the claim that ends their
-// call, the claim it ends is *not* retired, and the sticky read the pass asks still answers with
-// the join. `GET /rooms/{roomID}/state` shows no m.rtc.member at all, so a client cannot see it
-// either, while the SFU gate keeps honouring it for the rest of its lifetime - up to the ten
-// minutes MSC4354 allows, on a call that ended after a minute. Measured on the operator's call on
-// 2026-12-06, where this is the second reason media went black: the room's newest claim said the
-// person was gone and their seat stayed anyway, so the other side kept a participant who could no
-// longer speak and a LiveKit room that would not empty.
+// It was written skipped on 2026-12-06, when the pass honoured the join beneath a newer leave, and
+// it is green since the same day's newest-first read. What the skip comment asked for - retiring
+// the claim a replacement ends, at the moment the replacement is appended - turned out to be the
+// wrong remedy, and un-skipping it says so with a measurement on each side:
 //
-// What it will take: retiring the claim an incoming claim replaces, at the moment the replacement is
-// appended (MSC4354 counts one sticky claim per user, per room, per type), for events written here
-// and for events arriving over federation alike. Until then the pass is only as current as the
-// longest lifetime a client asked for, and the removal that protects a room is delayed by that much.
+//   - MSC4354 as merged (2026-10-20) is blunt: "There is no mechanism for sticky events to expire
+//     earlier than their timeout value." Replacement by `(sender, type)` is future work that needs
+//     a first-class sticky key; the addendum's own remedy is that the client sends the leave as a
+//     sticky event, which is what both SDKs do.
+//   - Synapse measures the same way: its `sticky_events` table (PR #19365) is only ever pruned of
+//     *expired* rows by a background cleanup; appending a new sticky event deletes nothing. And its
+//     `/state` endpoint parses no sticky parameter at all - stickiness rides on `/send` and the
+//     delayed-event body only.
+//
+// So the row's expiry is left exactly as the MSC computes it, and what retires the seat is the
+// read: the newest claim for this slot and member answers, and a leave says leave. The assertion
+// was seen red again by building the original bug in - iterating the claims oldest-first - and the
+// pass then counted 0 removed while the seat of a person who had written their leave stayed.
 func TestReconcileClearsASeatWhoseClaimHasEnded(t *testing.T) {
-	t.Skip("an ended MSC4354 claim is not retired when its replacement arrives, so the sticky read still seats the caller (see the comment above)")
+	server, sfu := liveKitServer(t)
+	session := server.Register("ended", "hunter22")
+	roomID := startCallRoom(t, server, session, "memberEnded")
+
+	// The seat: a token signed into the room is what puts the room on the pass's work list and
+	// the identity on the pass's judgement list.
+	server.MustDo(http.MethodPost, "/_matrix/client/v1/rtc/livekit/get_token", session.As(), map[string]any{
+		"url": liveKitTestURL, "room_id": roomID, "slot_id": "m.call#room", "member_id": "memberEnded",
+	}, http.StatusOK)
+	ours, err := service.LiveKitParticipantIdentity(session.UserID, "memberEnded")
+	if err != nil {
+		t.Fatalf("deriving the participant identity: %v", err)
+	}
+	sfu.mu.Lock()
+	sfu.participants = []string{ours}
+	sfu.mu.Unlock()
+
+	// The call ends the way both SDKs end it: the claim that replaces the join is itself sticky -
+	// MSC4354 offers no earlier expiry, so a leave that is not sticky would not reach the maps of
+	// the clients that track them - and it says leave.
+	server.MustDo(http.MethodPut,
+		"/_matrix/client/v3/rooms/"+roomID+"/send/m.rtc.member/"+txnID("leave")+"?sticky_duration_ms=600000",
+		session.As(), rtcMemberBody("memberEnded", "leave"), http.StatusOK)
+
+	removed, _, err := server.svc.ReconcileLiveKitRooms(context.Background())
+	if err != nil {
+		t.Fatalf("the reconcile pass failed: %v", err)
+	}
+	_, removals := sfu.snapshot()
+	found := false
+	for _, identity := range removals {
+		if identity == ours {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the pass removed %v; their newest claim says leave, so a seat this server signed for stayed on the SFU for the rest of its stickiness", removals)
+	}
+	if removed != 1 {
+		t.Errorf("the pass counted %d removed; one seat had ended", removed)
+	}
 }
 
 // TestWebhookToleratesAParticipantAlreadyGone is the same fact on the path a live SFU took it: the
