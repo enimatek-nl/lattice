@@ -19,6 +19,16 @@ var UnstableFeatures = map[string]bool{
 	// MSC4140's delayed events are served under the unstable path this flag names, and a
 	// client that asks before using one - matrix-rust-sdk among them - reads exactly this.
 	"org.matrix.msc4140": true,
+	// MSC4354's sticky events are served in full - accepted on `/send` under both spellings of
+	// the duration parameter, delivered by `/sync`'s sticky section when the timeline cannot
+	// carry them, and caught up to a peer's newly joined server - and this flag is what a
+	// calling client asks before using them: matrix-js-sdk names it
+	// (`UNSTABLE_MSC4354_STICKY_EVENTS`) and Element Call reads it to choose the sticky-event
+	// mode over the legacy state-event one. Omitting it while implementing the endpoint is not
+	// neutral: measured 2026-12-17, it kept one client in the household writing the legacy
+	// dialect, and the other - sticky-only, and refusing a room with live legacy members -
+	// left the call 160 ms after sitting on the SFU.
+	"org.matrix.msc4354": true,
 	// Simplified sliding sync is served at /v4/sync and under this unstable name. MSC4186
 	// names this flag, and it is what a client that has to ask before using an unstable
 	// path reads.

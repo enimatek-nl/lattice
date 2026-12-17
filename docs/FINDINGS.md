@@ -5057,3 +5057,33 @@ Wat de zoektocht verder opleverde, allemaal meetpunt:
   `sticky_duration_ms` juist níét mogen). Element schrijft `org.matrix.msc3401.call.member` op
   `/state` in het Legacy-dialect, en dat kent geen stickiness; Lattice leest het via L1 met diens
   eigen `expires`. Een sticky `/state` zou een dialect toevoegen dat de referentie niet spreekt.
+
+## De vlag die het dialect bepaalde (2026-12-17, tweede bevinding)
+
+Uitgerold, ghost gerepareerd, en toch: "disconnected from call" zodra Element X op de phone
+joinde. De LiveKit-log gaf de vorm: de phone kreeg token en RTC-sessie (grants correct,
+`CanPublishData: true`), en **160 ms later** vertrok hij uit zichzelf — `CLIENT_REQUEST_LEAVE`,
+`sessionDuration 0s`. De kamertabel ernaast: de Mac (`@pico`) schreef élke claim in het legacy
+dialect `org.matrix.msc3401.call.member`, er bestond géén enkel `m.rtc.member`-event, en de
+roestige state van eerdere vergaderingen stond er nog bij.
+
+De keten was geen bug in de gate maar een **ontbrekend woord in `/versions`**:
+
+* matrix-js-sdk (`UNSTABLE_MSC4354_STICKY_EVENTS`, client.ts:571) en Element Call
+  (`matrix_rtc_modes.md`: "The Matrix 2.0 option is disabled if the homeserver does not support
+  sticky events") schakelen sticky-lidmaatschap pas in als de server `org.matrix.msc4354`
+  noemt. Lattice implementeerde stickiness volledig (ontvangen onder beide spellingen, sync-sectie,
+  federatie-catch-up) maar noemde het niet — en zweeg daarmee zijn eigen beste feature dood.
+* Het gevolg splitste één huiskamer in twee dialecten: de Mac bleef in `compatibility` en
+  schreef legacy state; Element X spreekt alleen sticky en **weigert een kamer met live legacy
+  members** — vandaar de leave na 160 ms. De kamers van 12-06 (RT-5/RT-6, Web↔Web) werkten
+  juist doordat álles legacy was.
+* De vlag is geen cadeau maar een belofte die deze server houdt; de assertie staat in
+  `TestVersions` en is rood gezien vóór de vlag ("unstable_features does not advertise
+  org.matrix.msc4354"), met dit veld-foutje erboven geschreven.
+
+Wat de uitrol hiervan verandert is meetbaar, niet te geloven: schrijven beide kanten
+`m.rtc.member`, verdwijnt de legacy-claim uit de state en begint L1 (LEGACY.md) af te tellen
+naar zijn exit. Wat het niet oplost: een Mac met een te oude Element Web blijft legacy
+schrijven — dan zegt de `/_lattice/legacy`-teller dat, en is de client de volgende die omhoog
+moet, niet de server.

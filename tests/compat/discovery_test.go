@@ -189,6 +189,15 @@ func TestVersions(t *testing.T) {
 			t.Errorf("unstable_features does not advertise %s: %v", flag, features)
 		}
 	}
+	// MSC4354 is the flag the calling stack turns on: matrix-js-sdk names it
+	// (UNSTABLE_MSC4354_STICKY_EVENTS) and Element Call reads it to choose `matrix_2_0` over
+	// `compatibility`. Measured on the operator's deployment on 2026-12-17: a server that
+	// implements sticky events without naming them kept one client writing the legacy dialect,
+	// and the other client - which only speaks sticky and refuses a room with live legacy
+	// members - disconnected itself 160 ms after sitting on the SFU.
+	if features["org.matrix.msc4354"] != true {
+		t.Errorf("unstable_features does not advertise org.matrix.msc4354, which is what tells a calling client this server delivers sticky events: %v", features)
+	}
 }
 
 // TestCapabilities covers GET /v1/capabilities (and its v3 alias), which is how

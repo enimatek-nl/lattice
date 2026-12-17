@@ -425,6 +425,11 @@ release tag goes in — and none of those are code.
       `webhook.urls` is still unset, so a token is never revoked early and a stale participant can
       hold a seat. Proof still wanted after the rollout: one real call that survives its own
       thirty minutes (RT-4), and the same call from a phone on cellular data (RT-10).
+      **Solved on top of it, 2026-12-17 (v0.2.72):** "disconnected immediately" when the
+      sticky-only client joined a call the other side wrote in the legacy dialect was this
+      server not advertising `org.matrix.msc4354` in `/versions` while implementing it — the
+      clients read exactly that flag. FINDINGS 2026-12-17 (tweede bevinding), pinned by
+      `TestVersions`.
 
 * [x] **RT-1 — Read MSC4354 stickiness on `/state` too.** **Gemeten en afgevallen, 2026-12-17:**
       the premise was measured against Synapse develop, and its `RoomStateEventRestServlet` parses
@@ -435,7 +440,11 @@ release tag goes in — and none of those are code.
       Accepting stickiness on `/state` would add a dialect the reference implementation does not
       speak. If a real client is ever measured sending it there, this line comes back.
 * [ ] **RT-2 — Ledger row L1**: `org.matrix.msc3401.call.member` is still the dialect the
-      clients here write. The operator is chasing the SDKs; the row and its counter stay
+      clients here write. **The lever is in since v0.2.72 (2026-12-17): `/versions` now
+      advertises `org.matrix.msc4354`** — the flag matrix-js-sdk and Element Call ask before
+      writing `m.rtc.member` — and the sticky-only client that refused the mixed room
+      (`CLIENT_REQUEST_LEAVE`, FINDINGS 2026-12-17) has no legacy member to refuse once both
+      sides switched. The operator is chasing the SDK versions; the row and its counter stay
       until a real period of calls shows it unused.
 * [ ] **RT-3 — MSC4195 `delegate_delayed_leave`**, so keeping a call alive is the server's job rather
       than the client's timer. Measured 2026-12-06: Element Web knocks on
