@@ -681,12 +681,15 @@ func TestThirdPartyAndTurn(t *testing.T) {
 	}
 
 	turn := server.MustDo(http.MethodGet, "/_matrix/client/v3/voip/turnServer", alice.Token, nil, http.StatusOK)
-	uris, ok := turn.Body["uris"].([]any)
-	if !ok || len(uris) != 0 {
-		t.Errorf("the TURN document has no empty uris list: %s", turn.Raw)
-	}
-	if _, ok := turn.Body["ttl"]; !ok {
-		t.Errorf("the TURN document has no ttl: %s", turn.Raw)
+	// A homeserver without TURN answers with an EMPTY object, exactly as Synapse
+	// does (synapse/rest/client/voip.py returns 200 {}): clients detect "no
+	// TURN" by the document having no keys at all. Answering 200 with empty
+	// values instead is what matrix-js-sdk reads as a configured-but-broken
+	// TURN server, and it builds `{urls: []}` into RTCPeerConnection from it -
+	// which Chrome rejects with "ICE server parsing failed: Empty uri" (measured
+	// 2026-12-17 against an Element Web voice-call attempt on this server).
+	if len(turn.Body) != 0 {
+		t.Errorf("the TURN document must be empty like Synapse's, got: %s", turn.Raw)
 	}
 }
 

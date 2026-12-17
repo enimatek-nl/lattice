@@ -5087,3 +5087,31 @@ Wat de uitrol hiervan verandert is meetbaar, niet te geloven: schrijven beide ka
 naar zijn exit. Wat het niet oplost: een Mac met een te oude Element Web blijft legacy
 schrijven — dan zegt de `/_lattice/legacy`-teller dat, en is de client de volgende die omhoog
 moet, niet de server.
+
+## Het lege object dat de call verstikte (2026-12-17, derde bevinding)
+
+De belknop zelf gaf twee nieuwe storingen, allebei vóórdat er iets de server bereikte
+(in de log geen enkele request meer na 10:14, terwijl de pogingen 12:0x plaatsvonden):
+Element X greyed de knop uit in de DM, en Element Web zei `Couldn't start call!
+Invalid ICE server configuration.: SyntaxError: Failed to construct
+'RTCPeerConnection': ICE server parsing failed: Empty uri.`
+
+* De fouttekst staat in matrix-js-sdk `src/webrtc/call.ts:2248` — dat is het **legacy
+  1:1**-pad, niet MatrixRTC. Dat pad vraagtom TURN-configuratie en botste daar op dit
+  adres.
+* De mechanismen zijn na te lezen in twee bronnen die samen één vonnis vormen.
+  `synapse/rest/client/voip.py`: een Synapse zonder TURN draait antwoordt `200 {}` —
+  een **leeg object**, geen sleutels. `matrix-js-sdk/src/client.ts:6248`: de cliënt test
+  `if (res.uris)`, en een lege array is **truthy** in JavaScript. Lattice antwoordde
+  bewust `{"uris": [], "ttl": 86400, ...}` — dus waar Synapse "geen TURN" fluistert
+  (uris afwezig, falsy) schreeuwde Lattice "TURN geconfigureerd, maar dan leeg", bouwde
+  de cliënt `iceServers: [{urls: []}]` en weigerde Chrome elk ijzer met een lege uri.
+* De fix is dan ook geen reparatie maar een taalcorrectie: `handleTurnServer` schrijft
+  nu `matrix.Object{}`, exact zoals de referentie-implementation. De test die dit afdwingt
+  (`TestThirdPartyAndTurn`) was rood gezien vóór de fix, met de gemeten tekst eronder.
+* Wat dit wel en niet oplost: de ICE-crash is weg — legacy 1:1-bellen van de Mac against
+  dit adres faalt nu rustig zonder knal, en de Group Call (Element Call, LiveKit) raakt
+  dit endpoint nooit. Wat overblijft is de client-kant: een Element X kan een legacy 1:1
+  niet ontvangen (element-x-android #3937), en zolang de Mac het legacy dialect schrijft
+  blijft de telefoon een room met live legacy members weigeren — dat is de versievraag
+  uit het bevinding hiervoor, niet die van dit adres.

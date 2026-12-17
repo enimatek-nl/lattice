@@ -314,8 +314,13 @@ newest standard" bought.
   worth handing to whoever runs it: `MISSING_MATRIX_RTC_TRANSPORT`, "The server is not configured to
   work with Element Call and no other call participant provides a usable transport".
 - **Legacy 1:1 VoIP call control.** `m.call`, `m.call.invite`, `m.call.candidates` are delivered as
-  ordinary events and `GET /_matrix/client/v3/voip/turnServer` is answered, but this server implements
-  no legacy call state machine: `livekit-eturnal` stays in the deployment for that path.
+  ordinary events, but this server implements no legacy call state machine and runs no TURN: it
+  answers `GET /_matrix/client/v3/voip/turnServer` with a completely empty object, the spelling
+  Synapse uses for "none configured" - clients branch on the absence of `uris`, and an empty array
+  is truthy in JavaScript, so answering `{"uris": []}` makes matrix-js-sdk build `{urls: []}` into
+  `RTCPeerConnection` and die on "ICE server parsing failed: Empty uri" before the call starts
+  (measured 2026-12-17, Element Web voice button; the old `livekit-eturnal` that would have served
+  this path is retired and served 0 allocations in life - RT-10).
 - **`LIVEKIT_FULL_ACCESS_HOMESERVERS`.** Not needed: room membership is a local row here, so the
   check is a query rather than a list of trusted servers.
 - **Synapse's database tables that have no Lattice counterpart** (`user_ips`, `user_directory`,

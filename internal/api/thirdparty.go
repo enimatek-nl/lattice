@@ -62,8 +62,14 @@ func (a *App) handleThirdPartyLocation(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTurnServer implements GET /_matrix/client/v3/voip/turnServer. Lattice
-// runs no TURN server, so clients are told to place calls without relays rather
-// than shown an error they cannot act on.
+// runs no TURN server, so it answers with a completely empty object - exactly
+// what Synapse does when none is configured (synapse/rest/client/voip.py).
+// That shape is load-bearing: matrix-js-sdk tests the response with
+// `if (res.uris)` and an empty array is truthy in JavaScript, so answering
+// {"uris": []} makes it build `{urls: []}` into RTCPeerConnection, which
+// Chrome rejects with "ICE server parsing failed: Empty uri" and the call
+// dies before it reaches the server (measured 2026-12-17, Element Web voice
+// button). An absent uris is the only spelling clients read as "no TURN".
 //
 //	@Summary	TURN server credentials for VoIP
 //	@Tags		voip
@@ -71,13 +77,5 @@ func (a *App) handleThirdPartyLocation(w http.ResponseWriter, r *http.Request) {
 //	@Success	200	{object}	map[string]any
 //	@Router		/_matrix/client/v3/voip/turnServer [get]
 func (a *App) handleTurnServer(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, matrix.Object{
-		"username": "",
-		"password": "",
-		"ttl":      turnServerTTL,
-		"uris":     []string{},
-	})
+	writeJSON(w, http.StatusOK, matrix.Object{})
 }
-
-// turnServerTTL is how long a client may cache the (empty) TURN credentials.
-const turnServerTTL = 86400
