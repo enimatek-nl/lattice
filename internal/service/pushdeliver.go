@@ -144,6 +144,10 @@ type pushDelivery struct {
 
 	mu      sync.Mutex
 	running context.Context
+	// badges remembers the unread count every user's gateway group last saw,
+	// so a receipt that changed nothing costs no request; see
+	// [Service.refreshPushBadge] and [Service.changeBadge].
+	badges map[string]int64
 }
 
 // StartPushDelivery drains the push queue until the context is cancelled or the
@@ -436,6 +440,11 @@ func (s *Service) queuePushesForEvent(ctx context.Context, roomID string, event 
 		}
 		for _, key := range order {
 			group := groups[key]
+			// The phone will show one more than any badge this server last
+			// vouched for, so the badge bookkeeping loses its claim on the
+			// group - otherwise a later "read" that lands on the same number
+			// would skip the knock that clears this very notification.
+			s.forgetBadge(recipient.UserID + "\x00" + key)
 			body, err := json.Marshal(map[string]any{
 				"notification": group.notification(event, recipient, facts, counts, highlights),
 			})

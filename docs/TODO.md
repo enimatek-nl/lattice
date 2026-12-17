@@ -291,6 +291,14 @@ release tag goes in — and none of those are code.
       `lattice import-synapse … -only push -force`, or let the app register again. Then read the
       gateway's answer in the log — every path that forgets a pusher now names itself.
 
+* [ ] **PU-2 — De badge die de banner ruimt.** Zie FINDINGS 2026-12-17 (zevende): een receipt of
+      read marker stuurt elke http-pusher nu de nieuwe unread (body zonder event, Synapse-vorm),
+      onthouden per gateway-groep en vergeten bij elke nieuwe notificatie. Op main, nog niet
+      live: pas na deze uitrol verdwijnt een gelezen notificatie van de telefoon zonder de app
+      te openen.
+      *Proof:* `tests/compat/pushbadge_test.go` — badge-null na een receipt, en de tweede nul
+      reist mee nadat er tussendoor een notificatie is geweest.
+
 * [ ] **NT-1 — `TestThreadedReceipts`** — the one threaded-receipt name Complement holds
       red; the MSC4102 in-sync name is green.
 * [ ] **NT-2 — MSC4306/4308 thread subscriptions**, with the `postcontent` push-rule kind.

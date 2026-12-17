@@ -5197,3 +5197,24 @@ braaf - met per kamer alleen `sessions`.
   het antwoord dat ruma verwacht. Wat rest is de vraag of de verificatie de `m.megolm_backup.v1`
   heeft meegedeeld en of Smaltino daarna "zet back-up aan" doet; dat is client- en
   gebruikerswerk, en de console van de cliënt is daar de getuige van.
+
+## De banner die bleef staan (2026-12-17, zevende bevinding)
+
+"Bij Synapse lees je op web een bericht en verdwijnt de notificatie van je mobiel; hier
+blijft-ie staan." Dit is geen client-truc: op het moment dat iemand een receipt of read marker
+zet, klopt de old server opnieuw aan élke push gateway met een body die over géén event gaat -
+`{"id":"", "type":null, "sender":"", "counts":{"unread":N}}` (`HttpPusher._update_badge`,
+aangeroepen door `PusherPool.on_new_receipts`) - en een app die het aantal ziet dalen ruimt
+zijn banner op. Synapse noemt die push in een comment "largely redundant"; de telefoons niet.
+
+* Lattice had de notificatie-kant volledig (regels, tweaks, counts per kamer, retry) en miste
+  deze halve kant volledig: na `POST /receipt/…` en `POST /read_markers` gebeurde er tegen de
+  gateway niets. Een telefoon die voor een bericht was gewekt, toonde de banner tot de app zelf de kamer
+  opende en reconcileerde.
+* Het antwoord is twee minuten werk met een val erin: het aantal wordt opnieuw gerekend uit
+  dezelfde `unacknowledgedCounts` die de notificatie zelf ook gebruikt, en het onthouden van
+  "dat zag de gateway al" mag óveral winnen, behalve ná een nieuwe notificatie - want
+  "alles lezen, nieuw bericht, op web lezen" rekent dan wéér nul, hetzelfde getal dat de map
+  al zag, en dat zou de nieuwe banner laten staan. Dus: onthouden per
+  (gebruiker, gateway, formaat), vergeten zodra er een echte notificatie voor die groep langs
+  komt. Rood gezien: "after the read receipt no badge update reached the gateway".

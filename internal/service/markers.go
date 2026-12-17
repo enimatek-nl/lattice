@@ -93,6 +93,13 @@ func (s *Service) PostReceipt(ctx context.Context, roomID, userID, receiptType, 
 	// message was read is usually on another server.
 	s.queueReceiptForPeers(ctx, roomID, userID, receiptType, eventID, ts, threadID)
 	s.Notify()
+	if fresh {
+		// The phone that rang for these messages deserves to hear that they are
+		// read: the badge drops, and an app clears the banner it posted. Only a
+		// receipt that actually moved marks something read - one that lost to
+		// an earlier, further position changes no count.
+		s.refreshPushBadge(ctx, userID)
+	}
 	return nil
 }
 
@@ -176,6 +183,12 @@ func (s *Service) SetReadMarker(ctx context.Context, roomID, userID, fullyRead, 
 		if err := s.SetAccountData(ctx, userID, userID, roomID, matrix.TypeFullyRead, content); err != nil {
 			return err
 		}
+		// And it is the marker a phone's drawer waits for: the read on one
+		// device has to lower the badge on every other device that was woken.
+		// (A marker carrying only a read receipt refreshed that receipt's own
+		// path inside PostReceipt; one carrying only the fully-read event has
+		// no other path at all.)
+		s.refreshPushBadge(ctx, userID)
 	}
 	s.Notify()
 	return nil

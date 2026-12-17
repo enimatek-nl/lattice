@@ -79,6 +79,14 @@ func (g *pushGateway) count() int {
 	return len(g.calls)
 }
 
+// snapshot copies every request received so far, for tests that have to tell
+// two bodies apart instead of waiting for one shape to appear.
+func (g *pushGateway) snapshot() []gatewayCall {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]gatewayCall(nil), g.calls...)
+}
+
 // await waits for a first request. Delivery is deliberately asynchronous, so a test that
 // wants to assert the body has to wait for it; the timeout is the test saying how long
 // "soon" is allowed to take.
