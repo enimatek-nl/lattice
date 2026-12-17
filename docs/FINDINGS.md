@@ -5149,3 +5149,32 @@ gebruikers/bevoegdheden → @enimatek beheerder), en geen regels code. Test na d
 pas als de telefoon dan nog na 0 s vertrekt, herleeft de vraag uit het tweede bevinding of de
 per-member-encryptie (`m.per_member`, MSC4143) van de sinds 13 december openstaande slot de
 sleuteluitwisseling tussen de twee RTC-stacks haalt.
+
+## Het gesprek draaide op het oude dialect en niemand merkte iets (2026-12-17, vijfde bevinding)
+
+Na de grant van `@enimatek` naar 100 in de pico-kamers (client-call door de brug als @pico, geen
+code): bellen werkt, in beide richtingen, mét video. Dat is de bevestiging van het vierde bevinding —
+en tevens het vonnis over de theorieën die eraan voorafgingen:
+
+* De kamertabel na twee goede gesprekken toont uitsluitend `org.matrix.msc3401.call.member`-events,
+  van beide accountes, en géén enkel `m.rtc.member`. Het hele huishouden draaide dus al die tijd op
+  het **legacy** call-dialect (`compatibility`), web én telefoon.
+* Daarmee is de aanname uit het tweede bevinding — „Element X is sticky-only en weigert een kamer
+  met live legacy members” — **onjuist bewezen**: Element X joinde en belde hier probleemloos tegen,
+  en mét, legacy claims. De `CLIENT_REQUEST_LEAVE` was nooit een dialect-weigering; het was, precies
+  zoals het vierde bevinding mat, het ontbreken van de machtiging om die claim zelf te schrijven.
+* Ook de slot die sinds 13 december open staat met `m.per_member`-encryptie bleek onschuldig: de
+  sleuteluitwissing tussen de twee RTC-stacks werkte gewoon. Wat ik in het derde en vierde bevinding
+  als „volgende verdachte” aanwees (per-member-encryptie, Mac-dialect, Matrix-2.0-modaliteit) is
+  nooit nodig geweest.
+* Les voor de logboek-lezer: drie opeenvolgende bevindingen (dialect-vlag, TURN-vorm, en de
+  aanhoudende dialect- hypotheek) waren stuk voor stuk waardevolle, meetbare correcties aan de
+  server — maar de klacht van de gebruiker werd door géén daarvan opgelost, want die zat in één
+  power-level-rij in de state van de kamer. Wie een disconnect ziet, leest eerst `m.room.power_levels`
+  en de `state_default` van de call-event-types, en dan pas `/versions`.
+
+Wat blijft: de `m.rtc.slot` van 13 december staat nog steeds `open` op nul live members — onschuldig
+voor het bellen, maar het is een spook van dezelfde soort als het `livekit_rooms`-rij uit het eerste
+bevinding. RT-13 sluit hiermee af op de power-level-oorzaak; RT-2 (L1, legacy-dialect) telt verder,
+nu met het bewijs dat deze server het legacy-dialect nog echt nodig heeft: dit hele huishouden belt
+ermee, en het werkt.
