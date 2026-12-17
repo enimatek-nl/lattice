@@ -78,10 +78,12 @@ so read it across days, not minutes.
 **The lever, measured 2026-12-17.** Until v0.2.72 this server implemented MSC4354 without
 advertising `org.matrix.msc4354` in `/versions`, and the flag is precisely what the clients ask:
 matrix-js-sdk gates sticky sending on it (`UNSTABLE_MSC4354_STICKY_EVENTS`, client.ts) and Element
-Call chooses `matrix_2_0` over `compatibility` by reading it. A household therefore split by dialect
-on one server — the sticky-only client (Element X) refusing a room whose other side still wrote
-this row — and the refusal is the clean `CLIENT_REQUEST_LEAVE` of 2026-12-17 (FINDINGS). With the
-flag live, the exit above is a question of client versions and days, not of the homeserver.
+Call chooses `matrix_2_0` over `compatibility` by reading it. With the flag live, the exit above is
+a question of client versions and days, not of the homeserver. (An earlier version of this paragraph
+attributed the mobile `CLIENT_REQUEST_LEAVE` of 2026-12-17 to a sticky-only client refusing a room
+that held this row; the fourth FINDINGS entry of that day measured the real cause - the phone's
+account simply had no power to write either dialect - and the dialect refusal remains unproven in
+the field.)
 
 **Who to chase, and what to ask.** matrix-js-sdk / Element Call and matrix-rust-sdk / Element X: write
 `m.rtc.member` (MSC4143) and stop writing `org.matrix.msc3401.call.member`. One sentence for the

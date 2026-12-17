@@ -412,6 +412,10 @@ release tag goes in — and none of those are code.
 ## Calls (MatrixRTC)
 
 * [ ] **RT-13 - Calls are unstable: "livekit InternalError", both sides on "waiting for media" after a
+      <!-- 2026-12-17: the mobile 0s CLIENT_REQUEST_LEAVEs in the pico DMs were NOT this and not the
+      dialect split: @enimatek is PL 0 in all four pico DMs while call claims need state_default 50
+      (FINDINGS, vierde bevinding). Grant PL 100 from the Mac, retest; this row stays open until a
+      phone-initiated and phone-joined call both hold. -->
       while.** **Root case found and fixed on main 2026-12-17, awaiting rollout** — every
       `get_token` on the live server answered 500 `duplicated key not allowed` since the daily sweep
       soft-deleted the room's ledger row on 12-07 18:40: the row became invisible while its unique

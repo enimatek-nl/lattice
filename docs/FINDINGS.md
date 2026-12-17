@@ -5076,7 +5076,9 @@ De keten was geen bug in de gate maar een **ontbrekend woord in `/versions`**:
   federatie-catch-up) maar noemde het niet — en zweeg daarmee zijn eigen beste feature dood.
 * Het gevolg splitste één huiskamer in twee dialecten: de Mac bleef in `compatibility` en
   schreef legacy state; Element X spreekt alleen sticky en **weigert een kamer met live legacy
-  members** — vandaar de leave na 160 ms. De kamers van 12-06 (RT-5/RT-6, Web↔Web) werkten
+  members** — vandaar de leave na 160 ms. (Deze toedeling hield niet: zie het vierde bevinding
+  verderop — de telefoon-weigering was een machtigingsniveau, geen dialectkeus.) De kamers van
+  12-06 (RT-5/RT-6, Web↔Web) werkten
   juist doordat álles legacy was.
 * De vlag is geen cadeau maar een belofte die deze server houdt; de assertie staat in
   `TestVersions` en is rood gezien vóór de vlag ("unstable_features does not advertise
@@ -5114,4 +5116,36 @@ Invalid ICE server configuration.: SyntaxError: Failed to construct
   dit endpoint nooit. Wat overblijft is de client-kant: een Element X kan een legacy 1:1
   niet ontvangen (element-x-android #3937), en zolang de Mac het legacy dialect schrijft
   blijft de telefoon een room met live legacy members weigeren — dat is de versievraag
-  uit het bevinding hiervoor, niet die van dit adres.
+  uit het bevinding hiervoor, niet die van dit adres. (Ook deze voorspelling werd later die
+  dag vervangen door het vierde bevinding.)
+
+## De machtigingslijst die het belletje verbood (2026-12-17, vierde bevinding)
+
+Na de uitrol van 0.2.73: bellen tussen twee Element Webs werkt, de telefoon blijft disconnecten
+en zijn bel-icoon is ausgegraut. Beide bevindingen hierboven (dialect, en de overgebleven
+legacy-claims) schreven die verschijnselen toe aan de split tussen `org.matrix.msc3401.call.member`
+en `m.rtc.member`. De state van de kamers zelf gaf het antwoord — en dat was geen dialect:
+
+* `m.room.power_levels` van `!gi6f8…:matrix.enimatek.nl`, de DM waarin de telefoon en de Mac
+  bellen: `{"users": {"@pico": 100}, "users_default": 0, "state_default": 50, "events": {}}`.
+  Het account op de telefoon (`@enimatek`) ontbreekt in `users` en staat dus op **0**.
+* Lidmaatschap van een call — sticky `m.rtc.member` óf legacy `org.matrix.msc3401.call.member` —
+  is een **state-event**, dus `state_default` 50 vereist. De telefoon mag geen van beide
+  dialecten schrijven, ongeacht wat de server adverteert.
+* Dat verklaart beide storingen in één: de join via de webcall haalde LiveKit wel (token, grants,
+  sessie — de server poort niet op PL), schreef daarna zijn eigen claim niet (toedeling: de cliënt),
+  en vertrok — `CLIENT_REQUEST_LEAVE`, `sessionDuration 0s`, tweemaal om 10:50:21 en :22 in de
+  SFU-log. En Element X greyt de startknop wanneer de gebruiker `m.call.member` niet mag schrijven
+  (element-meta #2229: „current user power level >= power level required for m.call”).
+* Naar alle vier de pico-DM’s gekeken: in élke ontbreekt `@enimatek` in `users`. De telefoon heeft
+  op deze server dus **nooit** in een call gekund; de Web↔Web-bellen van vandaag werken omdat
+  `@pico` overal 100 is. De state is gemigreerd zoals deze van Synapse meekwam — hier is niets
+  kapotgemaakt, hier is nooit iets gerepareerd.
+* De weigering belandde niet in de log: Lattice schrijft 5xx op zijn stderr, de 403-cliëntfouten
+  van de telefoon zijn er niet. Wie een disconnect onderzoekt die er niet is, moet de state lezen.
+
+Herstel is één kliks in de Mac-Element-Web (gebruiker @pico: kamer → instellingen →
+gebruikers/bevoegdheden → @enimatek beheerder), en geen regels code. Test na die grant opnieuw;
+pas als de telefoon dan nog na 0 s vertrekt, herleeft de vraag uit het tweede bevinding of de
+per-member-encryptie (`m.per_member`, MSC4143) van de sinds 13 december openstaande slot de
+sleuteluitwisseling tussen de twee RTC-stacks haalt.
