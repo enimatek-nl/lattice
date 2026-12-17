@@ -515,7 +515,10 @@ release tag goes in — and none of those are code.
       and an expired token.
 * [ ] **RT-10 - Relay for calls, the modern way.** `livekit-eturnal` only ever served legacy 1:1 ICE (stopped 2026-12-07 after a measurement of 0 allocations in its whole log, so this is now the only relay question left on the box)
       (`turns:turn.example.org` on a port nothing listens on, while eturnal serves 3478) and is retired
-      with Synapse - docs/SWITCHOVER.md 5.4. LiveKit's own TURN sits at `turn: enabled: false`, so the
+      with Synapse - docs/SWITCHOVER.md 5.4. What the client sees meanwhile is measured: turnServer
+      answers `200 {}` exactly like a TURN-less Synapse (FINDINGS 2026-12-17, derde bevinding), so a
+      legacy 1:1 attempt now fails quietly on host candidates instead of crashing ICE construction.
+      LiveKit's own TURN sits at `turn: enabled: false`, so the
       MatrixRTC path has no relay at all today. Measure before configuring: one call from a phone on
       cellular data (not the Wi-Fi); if Wi-Fi works and cellular does not, enable LiveKit's `turn:`
       block (domain + ACME certificate) and retest. Enabling it restarts the SFU and drops live calls,
