@@ -5178,3 +5178,22 @@ voor het bellen, maar het is een spook van dezelfde soort als het `livekit_rooms
 bevinding. RT-13 sluit hiermee af op de power-level-oorzaak; RT-2 (L1, legacy-dialect) telt verder,
 nu met het bewijs dat deze server het legacy-dialect nog echt nodig heeft: dit hele huishouden belt
 ermee, en het werkt.
+
+## De som die twee scholen lazen (2026-12-17, zesde bevinding)
+
+Een niet-te-ontsleutelen voorbeeld-event (`vgTna4rY…` in `!cnHNs…`) leidde naar de back-up: die
+sessie **staat in de server-backup** (`@enimatek`, versie 2, 2233 stuks) en de endpunten antwoorden
+braaf - met per kamer alleen `sessions`.
+
+* De specificatie (en Synapse) lezen een accountsom als `{rooms: {!kamer: {total: N}}}`;
+  ruma - en dus elk rust-apparaat - deserialiseert `{rooms: {!kamer: {sessions: {sid: …}}}}`.
+  Lattice koos ruma's vorm en noemde `total` niet. Een cliënt die op de specificatie bouwt,
+  telt dan overal nul en hoeft de kamer dus nooit op te vragen; een rust-cliënt die `total`
+  mist, er net zo doorheen komt. Het antwoord is nu beide spellen tegelijk, zoals het adres
+  ook `first_known_index` en `first_message_index` allebei schrijft. Test eerst rood gezien.
+* Wat dit op zichzelf niet verklaart: Smaltino heeft na de verificatie de back-upsleutel
+  nooit opgehaald - de gedeeltelijk leesbare geschiedenis is live-delen, geen herstel. De
+  server kant is toen gemeten: met een eigen token op een eigen back-up levert Lattice exact
+  het antwoord dat ruma verwacht. Wat rest is de vraag of de verificatie de `m.megolm_backup.v1`
+  heeft meegedeeld en of Smaltino daarna "zet back-up aan" doet; dat is client- en
+  gebruikerswerk, en de console van de cliënt is daar de getuige van.

@@ -1162,6 +1162,7 @@ func TestImportSynapseCarriesTheKeyBackupWithItsSignaturesIntact(t *testing.T) {
 		bundle := server.MustDo(http.MethodGet, "/_matrix/client/v3/room_keys/keys", session.Token, nil, http.StatusOK)
 		var rooms struct {
 			Rooms map[string]struct {
+				Total    int                        `json:"total"`
 				Sessions map[string]json.RawMessage `json:"sessions"`
 			} `json:"rooms"`
 		}
@@ -1169,8 +1170,15 @@ func TestImportSynapseCarriesTheKeyBackupWithItsSignaturesIntact(t *testing.T) {
 			t.Fatalf("decoding /room_keys/keys: %v (%s)", err, bundle.Raw)
 		}
 		total := 0
-		for _, room := range rooms.Rooms {
+		for roomID, room := range rooms.Rooms {
 			total += len(room.Sessions)
+			// The specification and Synapse answer a whole-account read as a per-room SUMMARY
+			// ("total"), while ruma - and the rust clients built on it - read "sessions". A room
+			// entry naming only one of the two leaves the other school counting nothing, and a
+			// restoring rust client that sees total 0 never asks for the room at all. Answer both.
+			if room.Total != len(room.Sessions) {
+				t.Errorf("room %s says total %d but carries %d sessions: %s", roomID, room.Total, len(room.Sessions), bundle.Raw)
+			}
 		}
 		// Without a version, the endpoint answers the current backup - not the sum of every
 		// version the import carried.

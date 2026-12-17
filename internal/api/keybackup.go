@@ -442,7 +442,8 @@ func backupRoomsResponse(keys []*persist.BackupRoomKey) matrix.Object {
 	}
 	rooms := matrix.Object{}
 	for roomID, rows := range byRoom {
-		rooms[roomID] = matrix.Object{"sessions": backupRoomSessions(rows)}
+		room := backupRoomSessions(rows)
+		rooms[roomID] = matrix.Object{"sessions": room, "total": len(room)}
 	}
 	return matrix.Object{"rooms": rooms}
 }
