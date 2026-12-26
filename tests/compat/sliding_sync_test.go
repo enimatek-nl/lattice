@@ -1671,6 +1671,110 @@ func TestSlidingSyncStrippedStateCarriesAStateKey(t *testing.T) {
 	}
 }
 
+// TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt is about the field name, not the
+// content: MSC4186 renamed the invitation's stripped state to `stripped_state`, but the
+// matrix-rust-sdk shipped in Element X reads `invite_state` and, finding none, files the room
+// as a joined room with no state - it shows up in the list empty, offers no way to accept, and
+// sits on the invitation forever. Seen live 2026-12-26: a member invited by an accepted member
+// appeared in Element X as "in a room she could read nothing of and could not send from", while
+// the inviter watched her name hold at "invited". So the stripped state travels under both
+// names - the one the specification settled on and the one the stock client reads - for an
+// invitation and for a knock, which the same client also reads out of `invite_state`.
+//
+// A room the user turned down keeps its stripped state under the specification's name only:
+// handing it over under `invite_state` too would make the same client file a refused invitation
+// as a fresh one.
+func TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt(t *testing.T) {
+	server := NewServer(t)
+	alice := server.Register("alice", "wonderland")
+	bob := server.Register("bob", "builders")
+	invited := server.CreateRoom(alice, map[string]any{"preset": "private_chat", "name": "BlueRoom"})
+	server.MustDo("POST", "/_matrix/client/v3/rooms/"+invited+"/invite", alice.Token,
+		map[string]any{"user_id": bob.UserID}, 200)
+	knocked := server.CreateRoom(alice, map[string]any{
+		"preset": "private_chat", "name": "KnockRoom",
+		"creation_content": map[string]any{"room_version": "11"},
+		"initial_state": []map[string]any{{
+			"type": "m.room.join_rules", "state_key": "",
+			"content": map[string]any{"join_rule": "knock"},
+		}},
+	})
+	server.MustDo("POST", "/_matrix/client/v3/rooms/"+knocked+"/knock", bob.Token, map[string]any{}, 200)
+	// A turned-down invitation: bob was invited and left without ever joining.
+	refused := server.CreateRoom(alice, map[string]any{"preset": "private_chat", "name": "RefusedRoom"})
+	server.MustDo("POST", "/_matrix/client/v3/rooms/"+refused+"/invite", alice.Token,
+		map[string]any{"user_id": bob.UserID}, 200)
+	server.MustDo("POST", "/_matrix/client/v3/rooms/"+refused+"/leave", bob.Token, map[string]any{}, 200)
+
+	answer := server.MustDo("POST", "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
+		bob.Token, map[string]any{
+			"conn_id": "invites",
+			"lists": map[string]slidingList{
+				"all": {"timeline_limit": 0},
+			},
+		}, 200)
+	rooms := slidingRooms(t, answer.Body)
+	for _, want := range []struct {
+		roomID, membership string
+		wantInviteState    bool
+	}{
+		{invited, "invite", true},
+		{knocked, "knock", true},
+		{refused, "leave", false},
+	} {
+		room, ok := rooms[want.roomID]
+		if !ok {
+			// A room the reader left without ever joining is not in their list at all, which
+			// answers the question just as well: nothing here is filed as an invitation.
+			if !want.wantInviteState {
+				continue
+			}
+			t.Fatalf("%s is not in the answer: %v", want.roomID, answer.Body)
+		}
+		if got := room["membership"]; got != want.membership {
+			t.Errorf("%s reports membership %v, want %s", want.roomID, got, want.membership)
+		}
+		stripped, _ := room["stripped_state"].([]any)
+		if stripped == nil {
+			t.Fatalf("%s carries no stripped state: %v", want.roomID, room)
+		}
+		named, present := room["invite_state"]
+		if !want.wantInviteState {
+			if present {
+				t.Errorf("%s (membership %s) is offered under invite_state too, which a stock "+
+					"client files as a pending invitation: %v", want.roomID, want.membership, room)
+			}
+			continue
+		}
+		if !present {
+			t.Errorf("%s (membership %s) carries no invite_state, so a stock client files it as "+
+				"a joined room with no state and never offers to accept", want.roomID, want.membership)
+			continue
+		}
+		under, _ := named.([]any)
+		if len(under) != len(stripped) {
+			t.Errorf("%s: invite_state carries %d events, stripped_state carries %d",
+				want.roomID, len(under), len(stripped))
+		}
+		// The events the client needs to show and accept the invitation are in it under
+		// both names: the room's create event and the reader's own membership.
+		seen := map[string]bool{}
+		for _, raw := range under {
+			if event, ok := raw.(map[string]any); ok {
+				seen[fmt.Sprint(event["type"])] = true
+			}
+		}
+		for _, typ := range []string{"m.room.create", "m.room.member", "m.room.join_rules"} {
+			if !seen[typ] {
+				t.Errorf("%s: invite_state carries no %s event: %v", want.roomID, typ, named)
+			}
+		}
+	}
+
+	// And accepting works from there: the name was the only thing missing.
+	server.MustDo("POST", "/_matrix/client/v3/join/"+invited, bob.Token, map[string]any{}, 200)
+}
+
 // rawExtensionField reads one field of one extension section as it stands on the wire. Decoded
 // into a Go map an empty list, a null and an absent field all read back as nil, and telling
 // those three apart is exactly what these checks are about.

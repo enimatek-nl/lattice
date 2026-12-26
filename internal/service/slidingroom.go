@@ -72,6 +72,16 @@ func (s *Service) slidingRoomResult(ctx context.Context, userID string, fromPos,
 		// membership event that named them: the room's identity, who invited them, how it is
 		// entered. The joined half - counts, timeline, state deltas - is not theirs to see.
 		room.StrippedState = s.strippedState(ctx, roomID, userID)
+		// An invitation or a knock is also named the way the matrix-rust-sdk shipped in
+		// Element X reads it (invite_state, the name before MSC4186 renamed it): that client
+		// decides "invited" by the presence of the field, and without it the room lands in
+		// its list as a joined room with no state - unreadable, unsendable, with no accept
+		// button - while the inviter watches the name hold at "invited". A room the user
+		// turned down is not repeated under this name: it would file as a fresh invitation.
+		switch plan.entry.membership {
+		case matrix.MembershipInvite, matrix.MembershipKnock:
+			room.InviteState = room.StrippedState
+		}
 		if isDM || initial {
 			flag := isDM
 			room.IsDM = &flag

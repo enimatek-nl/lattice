@@ -265,9 +265,15 @@ release tag goes in — and none of those are code.
       toepassing worden.
       *Proof:* een filter met `"presence": {"not_types": []}` en één met `senders` van alleen de
       lezer zelf, en wat de `/sync` dan draagt.
-* [ ] **SY-4 — Sliding sync as a stock-0.19 client reads it:** `invite_state` where MSC4186
-      writes `stripped_state`, plus MSC4531/4548/4551's remaining rules (initial receipts
-      and list state when an extension first turns on). Tracked as ledger row L6.
+* [ ] **SY-4 — Sliding sync as a stock-0.19 client reads it:** ~~`invite_state` where MSC4186
+      writes `stripped_state`~~ - **dat deel is gedaan** (2026-12-26): een uitnodiging en een
+      knock dragen hun gelaagde staat nu onder beide namen, want de matrix-rust-sdk van Element X
+      beslist "uitgenodigd" alleen aan de aanwezigheid van `invite_state` en archiverde de kamer
+      anders als leeg-binnen (FINDINGS 2026-12-26; getesteld door
+      `TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt`, veldbewijs op
+      `matrix.example.org` na de uitrol). Over zijn nog de
+      MSC4531/4548/4551-regels (initial receipts en list state wanneer een extension voor het
+      eerst aangaat). Tracked as ledger row L6.
 
 ## Receipts, reads and notifications
 * [x] **PU-2 - Een gelezen kamer blijft een badge houden.** **gedaan, live in v0.2.56** (2026-12-07).

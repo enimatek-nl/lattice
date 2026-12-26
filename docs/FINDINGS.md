@@ -5218,3 +5218,33 @@ zijn banner op. Synapse noemt die push in een comment "largely redundant"; de te
   al zag, en dat zou de nieuwe banner laten staan. Dus: onthouden per
   (gebruiker, gateway, formaat), vergeten zodra er een echte notificatie voor die groep langs
   komt. Rood gezien: "after the read receipt no badge update reached the gateway".
+
+## De gast die op "uitgenodigd" bleef staan (2026-12-26)
+
+"Ik heb iemand uitgenodigd in een kamer waar ik zelf eerst in werd uitgenodigd; in Element X
+staat ze bij de leden, maar ze blijft uitgenodigd, kan niets sturen en ziet niets."
+
+* Gemeten op de live server, uit een kopie van de database: kamer `!<room-id>`, de uitnodiging
+  voor `@family-b` om 10:40:55 UTC (`$pOeS70tWQ…`), daarna geen enkele `join` van dat account -
+  en wél een rij in `sliding_sync_rooms` voor haar Element X iOS-verbinding met `sent=1` en een
+  `ack_pos` voorbij de uitnodiging. De uitnodiging was het apparaat dus binnengekomen; de
+  cliënt maakte er geen uitnodiging van.
+* Wat er op de draad stond: de gelaagde staat onder `stripped_state` alleen - de naam die
+  MSC4186 sinds 2026-06-29 (ffc54bc, "Rename invite_state to stripped_state") schrijft.
+  De matrix-rust-sdk die in Element X zit (matrix-sdk-base 0.19,
+  `response_processors/room/msc4186/mod.rs`) leest echter `invite_state`, en zijn regel is:
+  "No invite state events" → `get_or_create_room(room_id, RoomState::Joined)`. Zonder dat veld
+  *archiveren* ze de kamer als binnen met geen enkele staat: een lege kamer in de lijst, waar
+  niets te lezen en niets te sturen is (de server wijst haar berichten terecht af) en dat
+  accepteren wordt nooit aangeboden - bij de uitnodiger blijft de naam op "invited" staan.
+* Dit verklaart waarom dezelfde uitnodiging op een v2-`/sync`-cliënt (Element Web, Smalt)
+  wél zichtbaar en te aanvaarden was: daar heet het veld al jaren `invite_state`.
+* Het antwoord: een uitnodiging én een knock reizen nu onder állebei de namen - de cliënt
+  beslist "uitgenodigd" aan de aanwezigheid van het veld, dus weghalen kan niet; een
+  geweigerde uitnodiging wordt onder `invite_state` níét meegegeven, want dezelfde regel zou
+  die als een verse uitnodiging terug op de lijst zetten. Eerst rood gezien:
+  "carries no invite_state, so a stock client files it as a joined room with no state and
+  never offers to accept". Groen: `TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt`.
+* Veldbewijs na de uitrol nog te leveren: de hangende kamer van `@family-b` moet na een
+  herstart van de app (of één nieuw bericht in die kamer) onder "uitnodigingen" verschijnen
+  met acceptknop, en haar `join` dan slagen.

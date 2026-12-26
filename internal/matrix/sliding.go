@@ -305,6 +305,12 @@ type SlidingRoom struct {
 	// StrippedState is all a room the user is not in can be described by: the state as it
 	// was written into the invite or knock.
 	StrippedState []StrippedStateEvent `json:"stripped_state,omitempty"`
+	// InviteState repeats the stripped state under the name the matrix-rust-sdk shipped in
+	// Element X reads: MSC4186 renamed invite_state to stripped_state, and a stock 0.19
+	// client that finds no invite_state files the room as joined with no state - an empty
+	// room that never offers to accept. Only an invitation or a knock travels under this
+	// name; a refused one would be filed as pending.
+	InviteState []StrippedStateEvent `json:"invite_state,omitempty"`
 }
 
 // Hero is one member a room's name can be built from, with what the client needs to show them.
