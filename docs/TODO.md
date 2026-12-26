@@ -270,8 +270,9 @@ release tag goes in — and none of those are code.
       knock dragen hun gelaagde staat nu onder beide namen, want de matrix-rust-sdk van Element X
       beslist "uitgenodigd" alleen aan de aanwezigheid van `invite_state` en archiverde de kamer
       anders als leeg-binnen (FINDINGS 2026-12-26; getesteld door
-      `TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt`, veldbewijs op
-      `matrix.example.org` na de uitrol). Over zijn nog de
+      `TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt`; veldbewijs geleverd op
+      `matrix.example.org` bij v0.2.76, 2026-12-26: de uitgenodigde krijgt `invite_state`
+      naast `stripped_state` en zijn join slaat). Over zijn nog de
       MSC4531/4548/4551-regels (initial receipts en list state wanneer een extension voor het
       eerst aangaat). Tracked as ledger row L6.
 

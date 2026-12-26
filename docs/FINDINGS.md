@@ -5245,6 +5245,9 @@ staat ze bij de leden, maar ze blijft uitgenodigd, kan niets sturen en ziet niet
   die als een verse uitnodiging terug op de lijst zetten. Eerst rood gezien:
   "carries no invite_state, so a stock client files it as a joined room with no state and
   never offers to accept". Groen: `TestAnInvitationNamesItsStrippedStateAsStockClientsReadIt`.
-* Veldbewijs na de uitrol nog te leveren: de hangende kamer van `@family-b` moet na een
-  herstart van de app (of één nieuw bericht in die kamer) onder "uitnodigingen" verschijnen
-  met acceptknop, en haar `join` dan slagen.
+* Veldbewijs geleverd met de uitrol (v0.2.76, live 2026-12-26 16:45 UTC): twee wegwerp-
+  accounts op `matrix.example.org` - de uitgenodigde ziet de kamer nu onder állebei de namen
+  (`invite_state` met `m.room.create`, `m.room.member`, `m.room.join_rules` naast
+  `stripped_state`) en zijn `join` slaat (200); beide accounts daarna gedeactiveerd. De
+  hangende kamer van `@family-b` herstelt zodra haar Element X opnieuw opent (één nieuw
+  bericht in die kamer werkt ook); dat laatste ooggetuigenverslag is nog tegoed.
